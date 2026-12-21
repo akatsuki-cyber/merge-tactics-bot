@@ -296,6 +296,48 @@ class TestP41LiveFixes(unittest.TestCase):
             self.assertEqual(method, "TM")
             self.assertGreaterEqual(score, 0.95)
 
+    def test_allow_any_1star_never_sells_tracked_2star_even_if_star_badge_occluded(self):
+        adb = _StubADB()
+        reader = MagicMock()
+        reader.phase.return_value = "deploy"
+        reader.occupied_bench_slots.return_value = [0]
+        # Silver badge occluded -> bench_units_detected returns empty (vis_star defaults to 1!)
+        reader.bench_units_detected.return_value = []
+        reader.identify_unit.return_value = "goblin_machine"
+        reader.image_processor = MagicMock()
+        reader.image_processor.find_template.return_value = (450, 1400)
+
+        planner = DeployPlanner(reader, adb)
+        st = RunState(round_num=3, pivoted=True, copies={"goblin_machine": 2})
+        sold = planner._sell_bench_unit(
+            object(),
+            st,
+            protected_slots=set(),
+            empty_slots=set(),
+            allow_isolated_plan=True,
+            allow_any_1star=True,
+        )
+        self.assertIsNone(sold)
+        self.assertEqual(st.copies["goblin_machine"], 2)
+
+    def test_under_fielded_r2_unblocks_dead_high_cost_shop_at_7_elixir(self):
+        planner = ExpectimaxPlanner(None, None, ruler_id="royale_king")
+        st = RunState(round_num=2, pivoted=True, current_hp=10, copies={"magic_archer": 1})
+        cards = [
+            ShopCard("archer_queen", 5, (255, 1460), False),
+            ShopCard("princess", 4, (405, 1460), False),
+        ]
+        pick, tag = planner.choose_action(cards, 7, st)
+        self.assertIsNotNone(pick)
+        self.assertEqual(pick.name, "princess")
+        self.assertEqual(tag, "cycle")
+
+    def test_trait_emblem_ranger_reward_template_exists_and_scores(self):
+        from config.quest_rewards import score_any
+
+        self.assertTrue(os.path.isfile(os.path.join("templates", "rewards", "trait_emblem_ranger.png")))
+        self.assertEqual(score_any("trait_emblem_ranger", tier=2), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

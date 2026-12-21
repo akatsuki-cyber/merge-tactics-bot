@@ -726,9 +726,15 @@ class DeployPlanner:
                 if elixir - cheapest.cost >= reserve:
                     return cheapest, "cycle"
 
-            # Unblock dead all-4/5-cost shops when rich OR in All-In low-HP survival!
+            # Unblock dead all-4/5-cost shops when rich, All-In, OR under-fielded
+            # (empty board slot: never sit on 7 elixir fighting 2v3 on R2/R3!).
+            team_cap_est = min(6, state.round_num + 1) + (
+                1 if getattr(state, "has_extra_team_size", False) else 0
+            )
             if state.current_hp <= w.all_in_hp_threshold or mod.sell_next_round_elixir > 0:
                 rich_floor = 4
+            elif len(active) < team_cap_est:
+                rich_floor = min(w.rich_high_cost_mid, 5)
             elif state.round_num >= w.late_game_round:
                 rich_floor = w.rich_high_cost_late
             else:
@@ -1943,9 +1949,6 @@ class DeployPlanner:
                     cand = (2, idx, cx, cy, name)
                 elif allow_any_1star and vis_star == 1 and state.star(name) <= 1 and not is_avoided:
                     cand = (3, idx, cx, cy, name)
-                elif allow_any_1star and vis_star == 1 and not is_avoided:
-                    # Fallback when state.copies drifted ahead (e.g. Pandora) but unit is visually 1*
-                    cand = (3.5, idx, cx, cy, name)
                 elif allow_any_bench:
                     cand = (4, idx, cx, cy, name)
                 else:
