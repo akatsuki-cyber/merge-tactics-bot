@@ -1,0 +1,50 @@
+name: Tests & Sim Smoke
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile check
+        run: |
+          python -m compileall -q bot.py run_tablet.py config core sim tests utils
+
+      - name: Run unit test suites
+        run: |
+          python tests/test_strategy_sim.py
+          python tests/test_stats_report.py
+          python tests/test_tournament_lab.py
+          python tests/test_round_telemetry.py
+          python tests/test_pool_tracker.py
+          python tests/test_turn_search.py
+          python tests/test_placement_solver.py
+          python tests/test_self_play.py
+          python tests/test_autopsy_rounds.py
+          python tests/test_watchdog.py
+          python tests/test_calibration_and_api.py
+          python tests/test_beam_search.py
+          python tests/test_layout_and_locales.py
+          python tests/test_transport_and_async.py
+
+      - name: Simulator smoke test (50 seeds)
+        run: |
+          python -c "from config.strategy_weights import CHAMPION_WEIGHTS; from sim.tournament_lab import evaluate_config; r = evaluate_config(CHAMPION_WEIGHTS, range(50), opponent_mode='mixed'); assert r['n'] == 50 and 1.0 <= r['avg_place'] <= 4.0; print('SMOKE OK:', round(r['avg_place'], 3), round(r['avg_trophies'], 2))"
