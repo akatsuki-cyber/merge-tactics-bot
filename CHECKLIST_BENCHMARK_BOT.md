@@ -1,7 +1,7 @@
 # Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
 > **Date de la dernière mise à jour** : 2026-12-21 (soir, post-Phases 1–3 & 15+ matchs live)  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **104/104 tests OK**)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **111/111 tests OK**)  
 > **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
@@ -59,7 +59,7 @@
 - `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
 - `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
 - `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
-- `[x]` **[N2]** Suite de tests automatisés (**104/104 tests OK**, 18 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Suite de tests automatisés (**111/111 tests OK**, 19 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
 - `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search}`, `--transport {auto,scrcpy,adb}`).
 - `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
 - `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` sur le flux `scrcpy` 30 FPS remplaçant les `time.sleep()` fixes — **implémenté, 90/90 tests OK, prêt pour validation live 5 matchs**).

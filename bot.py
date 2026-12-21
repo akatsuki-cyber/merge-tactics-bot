@@ -102,11 +102,15 @@ class MergeTacticsBot:
         self._last_deploy_ts = 0.0
         self._last_scan = 0.0
         self._last_quest_ts = 0.0
+        self._last_reward_claimed_ts = 0.0
+        self._last_reward_sig = None
         self._summary_logged = False
         self._pending_round_record = None
         self._modifier_captured_match = None
         self.watchdog = BotWatchdog()
         self._orb_taps = []
+        self._orb_spot_hits = []
+        self._orb_static_blacklist = []
         self.board_roster = {}
         with open("grid_positions.json") as f:
             grid = json.load(f)
@@ -214,11 +218,34 @@ class MergeTacticsBot:
         targets = []
         for x, y in self.game_logic.reader.orbs(screen):
             if any(
+                abs(x - bx) <= 30 and abs(y - by) <= 30
+                for bx, by in self._orb_static_blacklist
+            ):
+                continue
+            if any(
                 (abs(x - tx) < ORB_DEDUP_RADIUS and abs(y - ty) < ORB_DEDUP_RADIUS)
                 or self._is_flying_orb_echo(x, y, tx, ty, now - ts)
                 for tx, ty, ts in self._orb_taps
             ):
                 continue
+            # Persistent static glow guard: a real orb vanishes in < 0.5s after tap.
+            # If the exact same pixel (+-25px) keeps re-appearing across cooldowns
+            # in the same round, blacklist that static combat glow for the round!
+            matched_spot = None
+            for entry in self._orb_spot_hits:
+                if abs(x - entry[0]) <= 25 and abs(y - entry[1]) <= 25:
+                    matched_spot = entry
+                    break
+            if matched_spot is not None:
+                matched_spot[2] += 1
+                if matched_spot[2] >= 2:
+                    self._orb_static_blacklist.append((x, y))
+                    logger.info(
+                        f"[ORB] blacklisting persistent static glow at ({x}, {y}) for this round"
+                    )
+                    continue
+            else:
+                self._orb_spot_hits.append([x, y, 1])
             targets.append((x, y))
             self._orb_taps.append((x, y, now))
         if not targets:
@@ -240,6 +267,10 @@ class MergeTacticsBot:
         self._last_phase = None
         self._last_deploy_ts = 0.0
         self._summary_logged = False
+        self._last_reward_claimed_ts = 0.0
+        self._last_reward_sig = None
+        self._orb_spot_hits = []
+        self._orb_static_blacklist = []
         self.game_logic.start_run()
         time.sleep(2.0)
         return True
@@ -295,6 +326,11 @@ class MergeTacticsBot:
             screen, options = best_box[0], best_box[1]
         self.save_unknown_rewards(screen, options)
         state = self.game_logic.run_state
+        reward_sig = (state.round_num, tuple(options))
+        is_duplicate_panel = (
+            self._last_reward_sig == reward_sig
+            and (time.time() - self._last_reward_claimed_ts) < 4.0
+        )
         tier = min(3, len(state.rewards_taken) + 1)
         best = choose_ids(
             [name for name in options if name],
@@ -306,15 +342,29 @@ class MergeTacticsBot:
             hp=state.current_hp,
         )
         index = options.index(best) if best in options else 0
+        if is_duplicate_panel:
+            logger.info(
+                f"[QUEST] duplicate reward panel {options} seen within 4s; tapping to close without double-credit"
+            )
+            self.adb.tap(*REWARD_OPTION_CENTERS[index])
+            wait_for_frame(
+                self.adb,
+                lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+                timeout_s=0.75,
+                poll_s=0.05,
+                min_wait_s=0.14,
+                fallback_sleep_s=0.35,
+            )
+            return None
         logger.info(f"[QUEST] T{tier} rewards {options} -> row {index} ({best or 'unknown'})")
         t_pick = time.monotonic()
         self.adb.tap(*REWARD_OPTION_CENTERS[index])
         _, closed = wait_for_frame(
             self.adb,
             lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
-            timeout_s=0.68,
+            timeout_s=0.90,
             poll_s=0.05,
-            min_wait_s=0.12,
+            min_wait_s=0.14,
             after_ts=t_pick,
             fallback_sleep_s=0.42,
         )
@@ -323,19 +373,29 @@ class MergeTacticsBot:
             # same row again instead of choosing a second reward.
             t_pick2 = time.monotonic()
             self.adb.tap(*REWARD_OPTION_CENTERS[index])
-            wait_for_frame(
+            _, closed = wait_for_frame(
                 self.adb,
                 lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
-                timeout_s=0.60,
+                timeout_s=0.90,
                 poll_s=0.05,
-                min_wait_s=0.12,
+                min_wait_s=0.14,
                 after_ts=t_pick2,
                 fallback_sleep_s=0.35,
             )
+        if not closed:
+            logger.warning(
+                "[QUEST] reward panel did not close after 2 taps; deferring without double-credit"
+            )
+            return None
+        # Confirm panel stays closed (prevents scrcpy fade-out flicker from re-entering take_reward)
+        if getattr(self.adb, "stream_active", False):
+            time.sleep(0.14)
+        self._last_reward_claimed_ts = time.time()
+        self._last_reward_sig = reward_sig
         if best == "team_size":
             state.has_extra_team_size = True
             logger.info("[QUEST] +1 team size unlocked (max board cap raised to 7)")
-        elif best and best.startswith("troop_copy:"):
+        elif best and best.startswith("troop_copy:") and len(state.rewards_taken) < 3:
             troop = best.split(":", 1)[1]
             gain = 1 if tier == 1 else (2 if tier == 2 else 4)
             state.copies[troop] = state.copies.get(troop, 0) + gain
@@ -442,6 +502,10 @@ class MergeTacticsBot:
                 self._deploy_done_elixir = None
                 self._last_phase = None
                 self._summary_logged = False
+                self._last_reward_claimed_ts = 0.0
+                self._last_reward_sig = None
+                self._orb_spot_hits = []
+                self._orb_static_blacklist = []
                 self.game_logic.start_run()
                 time.sleep(0.8)
                 return "rematch"
@@ -536,6 +600,8 @@ class MergeTacticsBot:
                     hp = self.game_logic.reader.player_hp(screen)
                     self._flush_pending_round(hp_end=hp if hp is not None else self.game_logic.run_state.current_hp)
                     self.game_logic.on_new_round()
+                    self._orb_spot_hits = []
+                    self._orb_static_blacklist = []
                     if hp is not None:
                         self.game_logic.run_state.observe_hp(hp)
                         self.game_logic.run_state.round_start_hp = self.game_logic.run_state.current_hp
@@ -557,13 +623,32 @@ class MergeTacticsBot:
                     and screen is not None
                     and hasattr(self.game_logic.reader, "detect_modifier")
                 ):
-                    mod_id = self.game_logic.reader.detect_modifier(screen)
+                    if hasattr(self.game_logic.reader, "detect_modifier_info"):
+                        mod_id, mod_method, mod_score = self.game_logic.reader.detect_modifier_info(screen)
+                    else:
+                        mod_id, mod_method, mod_score = self.game_logic.reader.detect_modifier(screen), "TM", 1.0
                     if mod_id is not None:
                         st_mod.modifier = mod_id
                         mod_prof = get_modifier(mod_id)
                         logger.info(
-                            f"[MOD] R1 match modifier detected: {mod_id} ({mod_prof.label})"
+                            f"[MOD] R1 match modifier detected: {mod_id} ({mod_prof.label}) "
+                            f"[{mod_method}={mod_score:.2f}]"
                         )
+                        if mod_method == "SIFT":
+                            try:
+                                mod_dir = os.path.join("debug_images", "modifiers")
+                                os.makedirs(mod_dir, exist_ok=True)
+                                verifies = [
+                                    f for f in os.listdir(mod_dir) if f.startswith("verify_")
+                                ]
+                                if len(verifies) < 10:
+                                    v_path = os.path.join(
+                                        mod_dir, f"verify_{mod_id}_{st_mod.match_id}.png"
+                                    )
+                                    cv2.imwrite(v_path, screen)
+                                    logger.info(f"[MOD] saved SIFT verification snapshot to {v_path}")
+                            except Exception:
+                                pass
                     elif (
                         getattr(self, "_modifier_captured_match", None) != st_mod.match_id
                         and self.game_logic.reader.has_modifier_banner(screen)

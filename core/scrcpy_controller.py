@@ -595,8 +595,8 @@ class ScrcpyController(ADBController):
         x2,
         y2,
         duration_ms=220,
-        hold_start_s=0.055,
-        hold_end_s=0.045,
+        hold_start_s=0.070,
+        hold_end_s=0.065,
     ) -> bool:
         """Inject a smooth multi-point drag (grab pause -> 60Hz smoothstep -> settle -> release)."""
         if not self.control_active:
