@@ -378,6 +378,73 @@ class BoardReader:
             return 10 if ratio >= 0.93 else max(1, min(9, int(round(ratio * 10.5))))
         return None
 
+    def all_players_hp(self, screen):
+        """Read all 4 players' HP `[hp0, hp1, hp2, hp3]` and `self_slot` from the top bar (< 2 ms).
+
+        Eliminated players (grey desaturated cards / no HP bar) read as `0`.
+        Returns `(hps_list, self_slot)` or `(None, None)` if top bar is absent.
+        """
+        if screen is None:
+            return None, None
+        h, w = screen.shape[:2]
+        cw = w // 4
+        if cw < 40:
+            return None, None
+        y0 = int(h * 0.080)
+        y1 = max(y0 + 3, int(h * 0.086))
+        band = cv2.cvtColor(screen[y0:y1, :], cv2.COLOR_BGR2HSV)
+        band_h = max(10, int(h * 0.095))
+        full_top = cv2.cvtColor(screen[0:band_h, :], cv2.COLOR_BGR2HSV)
+
+        hps = []
+        self_slot = None
+        best_cyan_px = 0
+        for i in range(4):
+            x0, x1 = i * cw, (i + 1) * cw
+            strip = band[:, x0:x1]
+            cyan = cv2.inRange(strip, (94, 95, 180), (106, 255, 255))
+            red = (
+                cv2.inRange(strip, (0, 120, 140), (10, 255, 255))
+                | cv2.inRange(strip, (168, 120, 140), (180, 255, 255))
+            )
+            c_cols = cyan.mean(axis=0) > 100
+            r_cols = red.mean(axis=0) > 100
+            c_w = int(c_cols.sum())
+            r_w = int(r_cols.sum())
+            if c_w > best_cyan_px and c_w >= 8:
+                best_cyan_px = c_w
+                self_slot = i
+
+            # Check dead desaturated portrait
+            card = full_top[:, x0:x1]
+            inner = card[int(band_h * 0.20) : int(band_h * 0.80), int(cw * 0.22) : int(cw * 0.78)]
+            is_dead = (
+                inner.size > 0
+                and float(inner[:, :, 1].mean()) < 38.0
+                and float(inner[:, :, 2].mean()) < 135.0
+            )
+            if is_dead:
+                hps.append(0)
+                continue
+
+            bar_w = max(c_w, r_w)
+            if bar_w < 6:
+                hps.append(0)
+                continue
+            # Full HP track inside each 225px quarter-slot is ~165px wide (~0.73 * cw)
+            track_ref = max(1.0, cw * 0.73)
+            ratio = min(1.0, bar_w / track_ref)
+            est_hp = 10 if ratio >= 0.90 else max(1, min(9, int(round(ratio * 10.2))))
+            hps.append(est_hp)
+
+        if self_slot is None:
+            return None, None
+        # Refine self HP with exact digit OCR from `player_hp()`
+        exact_self = self.player_hp(screen)
+        if exact_self is not None:
+            hps[self_slot] = exact_self
+        return hps, self_slot
+
     def read(self, screen):
         """Full board state of the current screenshot"""
         return BoardState(

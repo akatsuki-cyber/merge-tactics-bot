@@ -1014,6 +1014,44 @@ class DeployPlanner:
                 # Late-game / All-In dead-bench liquidation: if >= 2 idle 1* units
                 # are clogging the bench while we are low on elixir (<= 4), cash out
                 # an unprotected bench warmer to fuel more merges & shop rolls!
+                # P4 Surrogate-guided unused bench liquidation (R4+, funds live merges/rolls!)
+                if (
+                    not dry_run
+                    and self.ruler.enable_active_selling
+                    and sell_attempts_this_pass < 4
+                    and hasattr(self, "choose_bench_liquidation")
+                    and self.reader.occupied_bench_slots(screen)
+                ):
+                    t_ratio = self.reader.deploy_time_ratio(screen)
+                    if t_ratio is None or t_ratio >= 0.25:
+                        team_cap_now = min(6, state.round_num + 1) + (
+                            1 if state.has_extra_team_size else 0
+                        )
+                        liq_target = self.choose_bench_liquidation(
+                            state.copies, state, cards, elixir, team_cap=team_cap_now
+                        )
+                        if liq_target:
+                            shop_names = {c.name for c in cards}
+                            sell_attempts_this_pass += 1
+                            sold_name = self._sell_bench_unit(
+                                screen,
+                                state,
+                                protected_slots=protected_bench_slots,
+                                empty_slots=empty_bench_slots,
+                                prefer_names={liq_target},
+                                avoid_names=shop_names,
+                                only_preferred=True,
+                                allow_isolated_plan=True,
+                            )
+                            if sold_name:
+                                logger.info(
+                                    f"[SELL] P4 surrogate bench liquidation: {sold_name} -> funding rolls"
+                                )
+                                sold.append(sold_name)
+                                screen = self.adb.screenshot()
+                                elixir = self._read_elixir(screen) or (elixir + sell_value(sold_name))
+                                continue
+
                 if (
                     not dry_run
                     and self.ruler.enable_active_selling

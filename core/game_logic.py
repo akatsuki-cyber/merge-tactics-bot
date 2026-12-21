@@ -11,13 +11,20 @@ import logging
 
 from config.rulers import DEFAULT_RULER
 from core.board_state import BoardReader
+from core.expectimax_planner import ExpectimaxPlanner
 from core.strategy import DeployPlanner, RunState
 from core.turn_search import TurnSearchPlanner
 
 logger = logging.getLogger(__name__)
 
-PLANNER_MODES = ("greedy", "search")
-DEFAULT_PLANNER_MODE = "search"
+PLANNER_MODES = ("greedy", "search", "expectimax")
+DEFAULT_PLANNER_MODE = "expectimax"
+
+_PLANNER_MAP = {
+    "greedy": DeployPlanner,
+    "search": TurnSearchPlanner,
+    "expectimax": ExpectimaxPlanner,
+}
 
 
 class GameLogic:
@@ -37,7 +44,7 @@ class GameLogic:
         self.image_processor = image_processor
         self.reader = BoardReader(image_processor)
         self.planner_mode = planner_mode
-        planner_cls = TurnSearchPlanner if planner_mode == "search" else DeployPlanner
+        planner_cls = _PLANNER_MAP[planner_mode]
         self.planner = planner_cls(
             self.reader,
             self.adb,

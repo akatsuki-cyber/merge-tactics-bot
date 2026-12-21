@@ -125,9 +125,11 @@ class MergeTacticsBot:
             if (perc is not None and perc.enabled)
             else ("SIFT+collect" if collect_dataset else "SIFT")
         )
+        surr = getattr(self.game_logic.planner, "surrogate", None)
+        surr_lbl = " | surrogate: ON" if (surr is not None and surr.ready) else ""
         logger.info(
             f"[BOT] season {SEASON} | ruler: {self.game_logic.planner.ruler.label} | "
-            f"planner: {self.game_logic.planner_mode} | transport: {self.transport_active} | "
+            f"planner: {self.game_logic.planner_mode}{surr_lbl} | transport: {self.transport_active} | "
             f"vision: {vision_lbl} | plan: {', '.join(PLAN)}"
         )
 
@@ -546,6 +548,9 @@ class MergeTacticsBot:
                 elixir_end=summary.get("elixir"),
             )
             self._pending_round_record["planner"] = self.game_logic.planner_mode
+            all_hps = getattr(state, "_all_hps", None)
+            if all_hps:
+                self._pending_round_record["all_hps"] = list(all_hps)
         return summary
 
     def run(self, auto_search=True, duration=None, max_matches=None):
@@ -622,6 +627,15 @@ class MergeTacticsBot:
                 hp = self.game_logic.reader.player_hp(screen)
                 if hp is not None:
                     self.game_logic.run_state.observe_hp(hp)
+
+                # Read all 4 players' HPs from the top bar (< 2 ms) for 4-player ICM equity
+                if screen is not None and hasattr(self.game_logic.reader, "all_players_hp"):
+                    all_hps, self_slot = self.game_logic.reader.all_players_hp(screen)
+                    if all_hps and any(h > 0 for h in all_hps):
+                        st_hp = self.game_logic.run_state
+                        st_hp._all_hps = all_hps
+                        st_hp._self_slot = self_slot
+                        st_hp._alive_count = sum(1 for h in all_hps if h > 0)
 
                 # Live Round 1 match modifier detection (0 taps, < 2ms): identifies
                 # active league modifier from its language-independent hexagonal badge
