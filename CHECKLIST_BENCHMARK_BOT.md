@@ -1,7 +1,7 @@
 # Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
 > **Date de la dernière mise à jour** : 2026-12-21 (soir, post-Phases 1–3 & 15+ matchs live)  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main @ ea4a22c`, **82/82 tests OK**)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main @ a87ba73`, **90/90 tests OK**)  
 > **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
@@ -59,10 +59,10 @@
 - `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
 - `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
 - `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
-- `[x]` **[N2]** Suite de tests automatisés (**82/82 tests OK**, 15 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Suite de tests automatisés (**90/90 tests OK**, 16 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
 - `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search}`, `--transport {auto,scrcpy,adb}`).
 - `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
-- `[ ]` **[N3]** Machine à états UI événementielle (`wait_until(predicate)` sur le flux `scrcpy` 30 FPS au lieu de `time.sleep()` fixes).
+- `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` sur le flux `scrcpy` 30 FPS remplaçant les `time.sleep()` fixes — **implémenté, 90/90 tests OK, prêt pour validation live 5 matchs**).
 - `[ ]` **[N3]** Interface de monitoring web légère (état live, courbes EV, alerte templates/modificateurs inconnus).
 
 ---
@@ -73,7 +73,7 @@
 - `[x]` **[N2]** ADB v37.0.4 (`Google.PlatformTools`) + `scrcpy` v5.0.1 + PyAV v19.1.0 opérationnels sur le PC.
 - `[x]` **[N3]** **Flux `scrcpy` serveur H.264 headless (`core/scrcpy_controller.py`)** (`chmod 0444` Android 14 DCL, `12 Mbps`, `900×1600 @ 30fps`, **`50,8×` plus rapide** qu'ADB `screencap`, fallback ADB transparent).
 - `[x]` **[N3]** **Shell ADB persistant** intégré (`16,1 ms`/commande vs `~220 ms` par spawn Windows `adb.exe`).
-- `[~]` **[N3]** **Calibration des délais UI sous `scrcpy`** : le test live 5 matchs a révélé que `fast-swipe` (`0` réussi), `_sell_bench_unit` (`24` `bench full`), `_identify_cell` et `results_placement` lisaient des frames trop tôt (avant fin d'animation Android). **Priorité immédiate #1.**
+- `[x]` **[N3]** **Calibration des délais UI sous `scrcpy` (P0 livré)** : `wait_until()` événementiel branché sur achats, atterrissage banc + `fast-swipe`, `_sell_bench_unit`, `_identify_cell`, `scout_next_opponent`, `3* verify`, `star_swap`, `results_placement` et quêtes + dédup corridor orbes en vol (`tests/test_p0_ui_wait.py`). À valider sur 5 matchs live.
 - `[ ]` **[N3]** Injection d'événements via le **socket de contrôle binaire `scrcpy`** (`control=true`, `INJECT_TOUCH_EVENT`) pour des taps/drags `< 5 ms` et ultra-précis sans `input swipe`.
 
 ---
@@ -82,7 +82,7 @@
 - `[x]` **[N1]** Détection phases, shop (3 cartes + coût + `is_merge`), élixir, orbes, boutons.
 - `[x]` **[N2]** SIFT parallèle (`ThreadPoolExecutor(3)`), chrono `deploy_time_ratio`, PV `1..10`, cases vides, `results_placement` `#1..#4`, `quest_icon`, `top_bar_matchup` anti-morts (`dead_slots`).
 - `[x]` **[N2]** Lecture étoiles `1★..3★` alliées ET **barres rouges ennemies corrigées** (`is_enemy=True`, marge `6 px`, dominance argent).
-- `[x]` **[N2]** Bibliothèque `templates/rewards/` enrichie (**21 templates**, dont `team_size.png`, `equipment_harpoon/cloak/shield.png`, `trait_emblem_clan/goblin.png`) + protection anti-flash blanc à l'ouverture (`0,55 s` + retry).
+- `[x]` **[N2]** Bibliothèque `templates/rewards/` enrichie (**22 templates**, dont `team_size.png`, `legendary_equipment_lance.png`, `equipment_harpoon/cloak/shield.png`, `trait_emblem_clan/goblin.png`) + protection anti-flash blanc réactive.
 - `[x]` **[N2]** Helpers de coordonnées relatives (`to_normalized_point`, `scale_point`, `scale_rect`) et squelette `config/locales.py` (`es`/`en`/`fr`).
 - `[~]` **[N2]** Capture automatique des **modificateurs R1** (`debug_images/modifiers/r1_*.png`, **10 captures** dont `Negocios Fructíferos`), reconnaissance automatique à brancher ; `templates/rulers/` à compléter au-delà de `dagger_duchess.png` ; 1er équipement légendaire T3 capturé (`unknown_1797871312_1.png` = `legendary_equipment_lance.png`).
 - `[ ]` **[N3]** **Modèle YOLOv8n / v11n ONNX (`< 10 ms`)** entraîné sur captures réelles Saison 12 : détecte **toutes** les unités (nom + étoile + position exacte) sur notre plateau, notre banc et le plateau ennemi en **0 tap** (supprime définitivement toute dérive de `state.copies` et tout scout partiel !).
