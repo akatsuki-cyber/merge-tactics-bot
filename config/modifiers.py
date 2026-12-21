@@ -68,6 +68,11 @@ MODIFIERS = {
         description="Each round, the rightmost bench troop transforms into a random troop of equal cost.",
         pandora_rightmost_bench=True,
     ),
+    "ultimo_esfuerzo": ModifierProfile(
+        id="ultimo_esfuerzo",
+        label="Último esfuerzo",
+        description="The last surviving troop on each side deals +100% damage.",
+    ),
 }
 
 

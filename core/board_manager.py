@@ -49,10 +49,11 @@ def _star_to_copies(star):
 
 
 class BoardManager:
-    def __init__(self, reader, adb, dataset_collector=None):
+    def __init__(self, reader, adb, dataset_collector=None, surrogate=None):
         self.reader = reader
         self.adb = adb
         self.dataset_collector = dataset_collector
+        self.surrogate = surrogate
 
     @staticmethod
     def _preferred_hex_order(role, scout_intel=None, is_assassin=False):
@@ -652,6 +653,32 @@ class BoardManager:
                         state.board_map.pop((target.row, target.col), None)
                     actions["star_swaps"] += 1
                     swapped_any = True
+                    # IMMEDIATE safety pull-back after star swap: if a ranged carry
+                    # (`musketeer`, `magic_archer`, `dart_goblin`, ...) just swapped
+                    # onto row 0-1, tuck it into an open backline hex right away!
+                    if (
+                        bu_name
+                        and troop_role(bu_name) == "back"
+                        and target.row is not None
+                        and target.row <= 1
+                        and time.time() < deadline - 0.5
+                    ):
+                        safe_dest = self._best_empty_hex(
+                            "back", occupied_hexes, scout_intel=state.scout_intel
+                        )
+                        if safe_dest is not None and safe_dest[0] > target.row:
+                            dr, dc, dx, dy = safe_dest
+                            rx, ry = PLAYER_HEX_ROWS[target.row][target.col]
+                            logger.info(
+                                f"[BOARD] immediate pull-back ranged {bu_name} "
+                                f"({target.row},{target.col}) -> back ({dr},{dc})"
+                            )
+                            self._drag(rx, ry, dx, dy)
+                            occupied_hexes.discard((target.row, target.col))
+                            occupied_hexes.add((dr, dc))
+                            state.board_map.pop((target.row, target.col), None)
+                            state.board_map[(dr, dc)] = bu_name
+                            actions["repositions"] += 1
                     break
                 logger.warning(
                     f"[BOARD] star swap FAILED twice: bench[{bu.slot_idx}] -> "
@@ -719,6 +746,36 @@ class BoardManager:
                     continue
                 eff_b_star = max(bu.star, state.star(name)) if name not in board_active else bu.star
                 pwr = combat_power(name, eff_b_star, board_active, carries)
+                # P4 Neural Surrogate live boost: capture non-linear 2/4/6 trait spikes
+                # when swapping `name` onto the known board!
+                if (
+                    self.surrogate is not None
+                    and self.surrogate.ready
+                    and len(state.board_map) >= 3
+                ):
+                    try:
+                        import numpy as np
+                        from core.combat_surrogate import encode_team
+
+                        cur_team = [
+                            (nm, max(1, state.star(nm)))
+                            for nm in dict.fromkeys(state.board_map.values())
+                        ]
+                        embs = [encode_team(cur_team, rounds_lost=state.loss_bonuses)]
+                        for idx_rep in range(len(cur_team)):
+                            if cur_team[idx_rep][1] <= eff_b_star:
+                                alt = list(cur_team)
+                                alt[idx_rep] = (name, eff_b_star)
+                                embs.append(encode_team(alt, rounds_lost=state.loss_bonuses))
+                        if len(embs) > 1:
+                            p_arr, _ = self.surrogate.evaluate_boards_vs_meta(
+                                np.stack(embs, axis=0), round_num=state.round_num
+                            )
+                            best_dp = float(np.max(p_arr[1:]) - p_arr[0])
+                            if best_dp > 0.02:
+                                pwr += 65.0 * best_dp
+                    except Exception:
+                        pass
                 if pwr >= MIN_BENCH_UPGRADE_POWER and (
                     best_bench is None or pwr > best_bench[0]
                 ):
