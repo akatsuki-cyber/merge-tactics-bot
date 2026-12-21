@@ -84,5 +84,32 @@ CHAMPION_WEIGHTS = StrategyWeights(
     sell_weak_c_merges=True,
 )
 
-# Active weights used by live DeployPlanner
-ACTIVE_WEIGHTS = CHAMPION_WEIGHTS
+# P3 CMA-ES gen1_es_1797868765 promoted on calibrated tournament_lab.py:
+#   Holdout (n=1,500)        : +6.24 -> +8.49 (+2.25 +/- 0.54, z=+4.20, hof=+0.93)
+#   Fresh mixed  (n=2,000)   : +8.71 -> +10.11 (Top2 63.8% -> 67.4%, z=+2.92)
+#   Fresh league (n=2,000)   : +7.35 ->  +8.79 (Top2 60.1% -> 63.2%, z=+3.13)
+GEN1_CMA_WEIGHTS = StrategyWeights(
+    w_threshold=8.0495,
+    w_carry_link=1.0,
+    w_board_link=0.4443,
+    w_plan=1.2677,
+    w_tier=2.7175,
+    w_cost_penalty=0.6071,
+    w_goblin_econ=3.7562,
+    min_new_score=3.0191,
+    mid_game_reserve=1,
+    late_game_round=5,
+    all_in_hp_threshold=6,
+    max_cycle_buys=7,
+    rich_high_cost_mid=11,
+    rich_high_cost_late=4,
+    rk_loss_rounds=1,
+    rk_r1_max_buys=1,
+    rk_r1_max_cost=3,
+    rk_pivot_elixir=11,
+    chase_3star_bonus=0.1978,
+    sell_weak_c_merges=True,
+)
+
+# Active weights used by live DeployPlanner / TurnSearchPlanner
+ACTIVE_WEIGHTS = GEN1_CMA_WEIGHTS

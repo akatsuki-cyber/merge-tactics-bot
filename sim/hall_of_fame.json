@@ -44,8 +44,89 @@
         "w_threshold": 10.0,
         "w_tier": 1.2
       }
+    },
+    {
+      "diffs": [
+        "w.w_threshold: 10.000 -> 8.050",
+        "w.w_carry_link: 2.500 -> 1.000",
+        "w.w_board_link: 1.000 -> 0.444",
+        "w.w_plan: 1.500 -> 1.268",
+        "w.w_tier: 1.200 -> 2.717",
+        "w.w_cost_penalty: 0.150 -> 0.607",
+        "w.w_goblin_econ: 4.000 -> 3.756",
+        "w.min_new_score: 3.000 -> 3.019",
+        "w.mid_game_reserve: 2 -> 1",
+        "w.all_in_hp_threshold: 4 -> 6",
+        "w.max_cycle_buys: 3 -> 7",
+        "w.rich_high_cost_mid: 8 -> 11",
+        "w.rich_high_cost_late: 5 -> 4",
+        "w.rk_pivot_elixir: 10 -> 11",
+        "w.chase_3star_bonus: 0.000 -> 0.198",
+        "s.odds_tiebreak_weight: 6.000 -> 10.067",
+        "p.star2_power: 50.000 -> 80.000",
+        "p.star3_power: 120.000 -> 93.436",
+        "p.synergy_weight: 15.000 -> 13.009",
+        "p.cost_weight: 4.500 -> 1.903",
+        "p.tier_weight: 1.000 -> 1.612",
+        "p.carry_link_weight: 3.000 -> 5.889"
+      ],
+      "generation": 1,
+      "id": "gen1_es_1797868765",
+      "metrics": {
+        "avg_place": 2.185,
+        "avg_trophies": 8.49,
+        "delta_vs_prev": 2.253,
+        "n": 1500,
+        "top1": 32.33,
+        "top2": 62.6,
+        "z_vs_prev": 4.205
+      },
+      "note": "Promoted by self_play.py (dev_best=+8.90)",
+      "power_weights": {
+        "carry_link_weight": 5.8887,
+        "cost_weight": 1.9026,
+        "star2_power": 80.0,
+        "star3_power": 93.4362,
+        "star4_power": 240.0,
+        "synergy_weight": 13.0087,
+        "tier_weight": 1.6119
+      },
+      "search_config": {
+        "denial_min_cost": 4,
+        "denial_min_elixir_buffer": 2,
+        "denial_min_round": 5,
+        "denial_only_1v1": false,
+        "enable_dead_copy_gate": true,
+        "enable_denial": false,
+        "enable_pool_cycle_gate": false,
+        "enable_star_spike_order": true,
+        "min_cycle_merge_prob": 0.08,
+        "odds_tiebreak_weight": 10.0669
+      },
+      "weights": {
+        "all_in_hp_threshold": 6,
+        "chase_3star_bonus": 0.1978,
+        "late_game_round": 5,
+        "max_cycle_buys": 7,
+        "mid_game_reserve": 1,
+        "min_new_score": 3.0191,
+        "rich_high_cost_late": 4,
+        "rich_high_cost_mid": 11,
+        "rk_loss_rounds": 1,
+        "rk_pivot_elixir": 11,
+        "rk_r1_max_buys": 1,
+        "rk_r1_max_cost": 3,
+        "sell_weak_c_merges": true,
+        "w_board_link": 0.4443,
+        "w_carry_link": 1.0,
+        "w_cost_penalty": 0.6071,
+        "w_goblin_econ": 3.7562,
+        "w_plan": 1.2677,
+        "w_threshold": 8.0495,
+        "w_tier": 2.7175
+      }
     }
   ],
-  "schema_version": 1,
-  "updated_at": "2026-12-21 03:00:16"
+  "schema_version": 2,
+  "updated_at": "2026-12-21 16:59:25"
 }

@@ -21,13 +21,13 @@ from config.unit_costs import unit_costs
 class PowerWeights:
     """Tunable board-valuation weights for `combat_power()` (P3-exposable)."""
 
-    star2_power: float = 50.0
-    star3_power: float = 120.0
+    star2_power: float = 80.0
+    star3_power: float = 93.4362
     star4_power: float = 240.0
-    synergy_weight: float = 15.0
-    cost_weight: float = 4.5
-    tier_weight: float = 1.0
-    carry_link_weight: float = 3.0
+    synergy_weight: float = 13.0087
+    cost_weight: float = 1.9026
+    tier_weight: float = 1.6119
+    carry_link_weight: float = 5.8887
 
 
 DEFAULT_POWER_WEIGHTS = PowerWeights()
