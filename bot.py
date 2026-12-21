@@ -20,6 +20,7 @@ from core.adb_controller import ADBController
 from core.scrcpy_controller import ScrcpyController
 from core.image_processing import ImageProcessor
 from core.game_logic import DEFAULT_PLANNER_MODE, PLANNER_MODES, GameLogic
+from core.ui_wait import wait_for_frame
 from core.watchdog import BotWatchdog
 from config.paths import ADB_PATH
 from config.board_layout import (
@@ -27,6 +28,8 @@ from config.board_layout import (
     END_BUTTONS,
     END_BUTTON_THRESHOLD,
     ORB_DEDUP_RADIUS,
+    ORB_FLIGHT_COOLDOWN,
+    ORB_FLIGHT_CORRIDOR_PX,
     SEARCH_BUTTON,
     SEARCH_THRESHOLD,
     BENCH_CELLS,
@@ -53,7 +56,13 @@ SEARCH_RETRY_SECONDS = 8.0
 
 # Tighter polling delays for snappy deploy reactions and fast orb sweeps
 DEPLOY_WAIT = 0.20
-BATTLE_POLL_WAIT = 0.20
+BATTLE_POLL_WAIT = 0.26
+
+# Center of the bottom-right elixir drop badge (flying orbs travel here after tap)
+ELIXIR_BADGE_CENTER = (
+    (ELIXIR_RECT[0] + ELIXIR_RECT[2]) // 2,
+    (ELIXIR_RECT[1] + ELIXIR_RECT[3]) // 2,
+)
 
 
 TRANSPORT_MODES = ("auto", "scrcpy", "adb")
@@ -170,6 +179,26 @@ class MergeTacticsBot:
                 time.sleep(0.2)
         return sold
 
+    @staticmethod
+    def _is_flying_orb_echo(x, y, tx, ty, age_s):
+        """True if `(x, y)` is likely the already-tapped orb `(tx, ty)` flying to the elixir bar."""
+        if age_s > ORB_FLIGHT_COOLDOWN:
+            return False
+        ex, ey = ELIXIR_BADGE_CENTER
+        vx, vy = ex - tx, ey - ty
+        seg_len_sq = vx * vx + vy * vy
+        if seg_len_sq <= 1:
+            return False
+        # Projection parameter t along segment (tx, ty) -> (ex, ey)
+        t = ((x - tx) * vx + (y - ty) * vy) / float(seg_len_sq)
+        if t < -0.05 or t > 1.05:
+            return False
+        t_clamped = max(0.0, min(1.0, t))
+        px = tx + t_clamped * vx
+        py = ty + t_clamped * vy
+        dist_sq = (x - px) ** 2 + (y - py) ** 2
+        return dist_sq <= ORB_FLIGHT_CORRIDOR_PX ** 2
+
     def collect_orbs(self, screen):
         """Tap all elixir orbs lying on the arena in a single fast ADB batch."""
         now = time.time()
@@ -179,8 +208,9 @@ class MergeTacticsBot:
         targets = []
         for x, y in self.game_logic.reader.orbs(screen):
             if any(
-                abs(x - tx) < ORB_DEDUP_RADIUS and abs(y - ty) < ORB_DEDUP_RADIUS
-                for tx, ty, _ in self._orb_taps
+                (abs(x - tx) < ORB_DEDUP_RADIUS and abs(y - ty) < ORB_DEDUP_RADIUS)
+                or self._is_flying_orb_echo(x, y, tx, ty, now - ts)
+                for tx, ty, ts in self._orb_taps
             ):
                 continue
             targets.append((x, y))
@@ -235,13 +265,28 @@ class MergeTacticsBot:
         """
         options = self.game_logic.reader.reward_options(screen)
         if None in options:
-            # Wait briefly for the white pop-in flash animation to fade and re-read once
-            time.sleep(0.28)
-            fresh = self.adb.screenshot()
-            if fresh is not None and self.game_logic.reader.reward_panel_open(fresh):
-                retry_opts = self.game_logic.reader.reward_options(fresh)
-                if sum(1 for o in retry_opts if o is not None) > sum(1 for o in options if o is not None):
-                    screen, options = fresh, retry_opts
+            # Wait reactively for the white pop-in flash animation to fade
+            known_before = sum(1 for o in options if o is not None)
+            best_box = [screen, options, known_before]
+
+            def _icons_settled(f):
+                if f is None or not self.game_logic.reader.reward_panel_open(f):
+                    return False
+                opts = self.game_logic.reader.reward_options(f)
+                known_now = sum(1 for o in opts if o is not None)
+                if known_now > best_box[2]:
+                    best_box[0], best_box[1], best_box[2] = f, opts, known_now
+                return known_now >= len(opts) and len(opts) > 0
+
+            wait_for_frame(
+                self.adb,
+                _icons_settled,
+                timeout_s=0.60,
+                poll_s=0.07,
+                min_wait_s=0.12,
+                fallback_sleep_s=0.28,
+            )
+            screen, options = best_box[0], best_box[1]
         self.save_unknown_rewards(screen, options)
         state = self.game_logic.run_state
         tier = min(3, len(state.rewards_taken) + 1)
@@ -256,13 +301,31 @@ class MergeTacticsBot:
         )
         index = options.index(best) if best in options else 0
         logger.info(f"[QUEST] T{tier} rewards {options} -> row {index} ({best or 'unknown'})")
+        t_pick = time.monotonic()
         self.adb.tap(*REWARD_OPTION_CENTERS[index])
-        time.sleep(0.42)
-        if self.game_logic.reader.reward_panel_open(self.adb.screenshot()):
+        _, closed = wait_for_frame(
+            self.adb,
+            lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+            timeout_s=0.68,
+            poll_s=0.05,
+            min_wait_s=0.12,
+            after_ts=t_pick,
+            fallback_sleep_s=0.42,
+        )
+        if not closed:
             # The first tap did not register (live matches are busy), so tap the
             # same row again instead of choosing a second reward.
+            t_pick2 = time.monotonic()
             self.adb.tap(*REWARD_OPTION_CENTERS[index])
-            time.sleep(0.35)
+            wait_for_frame(
+                self.adb,
+                lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+                timeout_s=0.60,
+                poll_s=0.05,
+                min_wait_s=0.12,
+                after_ts=t_pick2,
+                fallback_sleep_s=0.35,
+            )
         if best == "team_size":
             state.has_extra_team_size = True
             logger.info("[QUEST] +1 team size unlocked (max board cap raised to 7)")
@@ -283,10 +346,18 @@ class MergeTacticsBot:
         if not icon:
             return None
         logger.info(f"[QUEST] reward ready, tapping the icon at {icon}")
+        t_q = time.monotonic()
         self.adb.tap(*icon)
-        time.sleep(0.55)
-        screen = self.adb.screenshot()
-        if not self.game_logic.reader.reward_panel_open(screen):
+        screen, is_open = wait_for_frame(
+            self.adb,
+            lambda f: self.game_logic.reader.reward_panel_open(f),
+            timeout_s=0.85,
+            poll_s=0.05,
+            min_wait_s=0.14,
+            after_ts=t_q,
+            fallback_sleep_s=0.55,
+        )
+        if not is_open:
             # The icon opened the quest page instead of a reward: close it.
             self.adb.tap(*PANEL_CLOSE_TAP)
             time.sleep(0.2)
@@ -342,9 +413,14 @@ class MergeTacticsBot:
             if name == "rematch":
                 place = self.game_logic.reader.results_placement(screen)
                 if place is None:
-                    time.sleep(0.4)
-                    fresh_end = self.adb.screenshot()
-                    place = self.game_logic.reader.results_placement(fresh_end)
+                    _, place = wait_for_frame(
+                        self.adb,
+                        lambda f: self.game_logic.reader.results_placement(f),
+                        timeout_s=1.40,
+                        poll_s=0.08,
+                        min_wait_s=0.12,
+                        fallback_sleep_s=0.40,
+                    )
                 if place is not None:
                     self.game_logic.run_state.final_place = place
                     logger.info(f"[END] final placement detected: #{place}/4")

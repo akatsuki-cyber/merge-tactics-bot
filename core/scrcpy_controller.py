@@ -475,6 +475,109 @@ class ScrcpyController(ADBController):
             x1, y1, x2, y2, duration_ms=duration_ms, wait_s=wait_s
         )
 
+    def wait_until(
+        self,
+        predicate,
+        timeout_s=0.65,
+        poll_s=0.04,
+        min_wait_s=0.0,
+        after_ts=None,
+        fallback_sleep_s=None,
+        max_adb_polls=2,
+    ):
+        """Event-driven wait on the live 30 FPS H.264 stream (wakes via `_cond`).
+
+        Evaluates `predicate(frame)` whenever a new decoded frame arrives (rate-
+        limited by `poll_s` so expensive SIFT predicates don't spin CPU) and
+        returns immediately on the first truthy result. Falls back cleanly to
+        `ADBController.wait_until` if the scrcpy stream is inactive.
+        """
+        if not self.stream_active:
+            return super().wait_until(
+                predicate,
+                timeout_s=timeout_s,
+                poll_s=poll_s,
+                min_wait_s=min_wait_s,
+                after_ts=after_ts,
+                fallback_sleep_s=fallback_sleep_s,
+                max_adb_polls=max_adb_polls,
+            )
+
+        t0 = after_ts if after_ts is not None else time.monotonic()
+        deadline = t0 + max(0.05, float(timeout_s))
+        poll_interval = max(0.02, float(poll_s))
+
+        if min_wait_s > 0:
+            rem_min = (t0 + float(min_wait_s)) - time.monotonic()
+            if rem_min > 0:
+                time.sleep(rem_min)
+
+        last_seq = -1
+        last_eval_ts = 0.0
+        last_frame = None
+        last_res = None
+
+        # Wait briefly for at least one frame decoded after `t0` so we never
+        # evaluate a pre-action frame while the UI animation is starting.
+        with self._cond:
+            if self._latest_ts < t0 and self._stream_alive:
+                rem = deadline - time.monotonic()
+                if rem > 0:
+                    self._cond.wait_for(
+                        lambda: self._latest_ts >= t0 or not self._stream_alive,
+                        timeout=min(rem, max(0.12, poll_interval * 2)),
+                    )
+
+        while True:
+            with self._cond:
+                if not self._stream_alive or self._latest_frame is None:
+                    break
+                cur_seq = self._latest_seq
+                frame = self._latest_frame.copy() if cur_seq != last_seq else None
+
+            now = time.monotonic()
+            if frame is not None:
+                last_seq = cur_seq
+                last_frame = frame
+                last_eval_ts = now
+                last_res = predicate(frame)
+                if last_res:
+                    return last_frame, last_res
+
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+
+            # Wait for the next H.264 frame to arrive (zero busy-wait), while
+            # respecting `poll_interval` between successive predicate evaluations.
+            since_eval = time.monotonic() - last_eval_ts
+            if since_eval < poll_interval:
+                sleep_dt = min(rem, poll_interval - since_eval)
+                if sleep_dt > 0:
+                    time.sleep(sleep_dt)
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+
+            with self._cond:
+                if self._latest_seq == last_seq and self._stream_alive:
+                    self._cond.wait_for(
+                        lambda: self._latest_seq != last_seq or not self._stream_alive,
+                        timeout=min(rem, max(0.05, poll_interval)),
+                    )
+
+        # Final check if a newer frame arrived right as we exited the deadline loop
+        with self._cond:
+            if self._stream_alive and self._latest_frame is not None and self._latest_seq != last_seq:
+                last_frame = self._latest_frame.copy()
+                last_res = predicate(last_frame)
+                return last_frame, last_res
+
+        if last_frame is None:
+            last_frame = self.screenshot()
+            last_res = predicate(last_frame)
+        return last_frame, last_res
+
     def close(self):
         if self._closed:
             return

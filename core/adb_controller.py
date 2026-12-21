@@ -5,6 +5,7 @@ Handles all Android Debug Bridge interactions.
 
 import os
 import subprocess
+import time
 import zlib
 import cv2
 import numpy as np
@@ -292,3 +293,47 @@ class ADBController:
         except Exception as e:
             logger.debug(f"swipe_and_screenshot fallback: {e}")
         return self.screenshot()
+
+    def wait_until(
+        self,
+        predicate,
+        timeout_s=0.65,
+        poll_s=0.08,
+        min_wait_s=0.0,
+        after_ts=None,
+        fallback_sleep_s=None,
+        max_adb_polls=2,
+    ):
+        """Poll `predicate(screen)` on ADB screenshots (bounded by `max_adb_polls`).
+
+        Each ADB `screencap` already takes ~300-700 ms, so wait `fallback_sleep_s`
+        (or `min_wait_s`) before the first capture and retry at most `max_adb_polls`
+        times within `timeout_s`.
+        """
+        t0 = after_ts if after_ts is not None else time.monotonic()
+        deadline = t0 + max(0.05, float(timeout_s))
+        initial_sleep = (
+            float(fallback_sleep_s)
+            if fallback_sleep_s is not None
+            else float(min_wait_s)
+        )
+        if initial_sleep > 0:
+            rem = (t0 + initial_sleep) - time.monotonic()
+            if rem > 0:
+                time.sleep(rem)
+
+        screen = None
+        result = None
+        attempts = max(1, int(max_adb_polls))
+        for i in range(attempts):
+            screen = self.screenshot()
+            result = predicate(screen)
+            if result:
+                return screen, result
+            if i + 1 >= attempts:
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            time.sleep(min(rem, max(0.05, float(poll_s))))
+        return screen, result
