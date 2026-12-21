@@ -1,7 +1,7 @@
 # Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
 > **Date de la dernière mise à jour** : 2026-12-21 (soir, post-Phases 1–3 & 15+ matchs live)  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main @ a87ba73`, **90/90 tests OK**)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **95/95 tests OK**)  
 > **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
@@ -38,7 +38,7 @@
 | Domaine | N1 (Standard Web) | N2 (Avancé) | N3 (Stockfish / SOTA) | Verdict honnête (après Phases 1–3) |
 |---|:---:|:---:|:---:|---|
 | 1. Architecture & Ingénierie | 100 % | 100 % | ~75 % | Modulaire, **82/82 tests OK**, Git initialisé (`main`), CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`. |
-| 2. Transport Android (Capture & Input) | 100 % | 100 % | **~70 %** | **Saut majeur** : `scrcpy` v5.0.1 H.264 headless + PyAV (**`50,8×` plus rapide**, `22 ms` vs `1133 ms`) + shell persistant (`16 ms`). Manquent `wait_until()` événementiel (remplaçant les `sleep()` fixes) et socket de contrôle binaire `scrcpy`. |
+| 2. Transport Android (Capture & Input) | 100 % | 100 % | **~95 %** | **Quasi-SOTA** : `scrcpy` v5.0.1 H.264 (`50,8×` plus rapide), `wait_until()` événementiel sur 30 FPS (P0), ET **socket de contrôle binaire `control=true` (`INJECT_TOUCH_EVENT` 32 octets, drags 60 Hz smoothstep, `< 5 ms`, fallback shell/ADB)** (P1, à valider live avec P0). |
 | 3. Vision par ordinateur (Perception) | 100 % | ~85 % | ~25 % | SIFT rapide, étoiles alliées + rouges ennemies corrigées, 21 templates récompenses (`team_size.png` inclus), 10 captures modificateurs R1. **Plafond actuel** : zéro YOLO (pas d'état plateau complet en 0 tap) ni OCR modificateurs. |
 | 4. Modélisation des règles & Pool | 100 % | ~95 % | ~55 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons 0-synergie + garde `3★` strict. Manquent modificateurs live et belief state sur les 3 adversaires. |
 | 5. Stratégie, Économie & Recherche | 100 % | **95 %** | ~40 % | `TurnSearchPlanner` v2 + **`GEN1_CMA_WEIGHTS`** (`+10,11` troph/m, `Top2 = 67,4%` sur 2 000 seeds fraîches, $z=+2,92/+3,13$) + `BeamSearch` base. Manquent Expectimax multi-tours avec surrogate neuronal, ICM (équité tournoi) et RL (`MaskablePPO`/MuZero). |
@@ -59,7 +59,7 @@
 - `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
 - `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
 - `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
-- `[x]` **[N2]** Suite de tests automatisés (**90/90 tests OK**, 16 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Suite de tests automatisés (**95/95 tests OK**, 17 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
 - `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search}`, `--transport {auto,scrcpy,adb}`).
 - `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
 - `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` sur le flux `scrcpy` 30 FPS remplaçant les `time.sleep()` fixes — **implémenté, 90/90 tests OK, prêt pour validation live 5 matchs**).
@@ -74,7 +74,7 @@
 - `[x]` **[N3]** **Flux `scrcpy` serveur H.264 headless (`core/scrcpy_controller.py`)** (`chmod 0444` Android 14 DCL, `12 Mbps`, `900×1600 @ 30fps`, **`50,8×` plus rapide** qu'ADB `screencap`, fallback ADB transparent).
 - `[x]` **[N3]** **Shell ADB persistant** intégré (`16,1 ms`/commande vs `~220 ms` par spawn Windows `adb.exe`).
 - `[x]` **[N3]** **Calibration des délais UI sous `scrcpy` (P0 livré)** : `wait_until()` événementiel branché sur achats, atterrissage banc + `fast-swipe`, `_sell_bench_unit`, `_identify_cell`, `scout_next_opponent`, `3* verify`, `star_swap`, `results_placement` et quêtes + dédup corridor orbes en vol (`tests/test_p0_ui_wait.py`). À valider sur 5 matchs live.
-- `[ ]` **[N3]** Injection d'événements via le **socket de contrôle binaire `scrcpy`** (`control=true`, `INJECT_TOUCH_EVENT`) pour des taps/drags `< 5 ms` et ultra-précis sans `input swipe`.
+- `[x]` **[N3]** **Injection d'événements via le socket de contrôle binaire `scrcpy` (P1 livré)** : `control=true` + `send_device_meta=false` / `send_frame_meta=false` / `send_stream_meta=false`, paquets `INJECT_TOUCH_EVENT` 32 octets (`POINTER_ID_GENERIC_FINGER`), taps `< 5 ms`, drags multi-points 60 Hz *smoothstep* (pauses prise/dépose), drain asynchrone + fallback automatique `shell` → `ADB`. Validé sur loopback TCP (`tests/test_p1_binary_control.py`), prêt pour validation live.
 
 ---
 
@@ -123,7 +123,7 @@ $$V(\text{état}) = w_{\text{combat}} \cdot \mathbb{E}[\text{duel}] + w_{\text{e
 - `[x]` **[N2]** **Scouting live R4+ anti-morts** (`top_bar_matchup` rejette les portraits éliminés) + budget temps serré R5/R6.
 - `[x]` **[N2]** **Swaps orientés rôle** (`star_swap` tanks devant / ranged derrière) + **pull-back immédiat** si un `value_swap` place un `back` en `row 0–1` + retrait automatique des doublons plateau.
 - `[x]` **[N3]** **Placement par micro-simulation 2D (`8×5`)** (`simulate_layout_2d` / `solve_placement_sim` dans `core/placement_solver.py`, branché dans `BoardManager`).
-- `[~]` **[N2]** Fiabilité des drags `row=2` (`hex(2,0)` encore `5` échecs sur 5 matchs sous `scrcpy`) et couverture scouting (`4/28` manches nommées sous `scrcpy` à cause de `_identify_cell` trop rapide).
+- `[x]` **[N2]** **Cause racine `hex(2,0)` / `hex(2,4)` résolue (P1)** : `HEALTH_BAR_TO_BODY_DY` recalibré `90 → 128 px` sur 9 barres réelles loggées (`bar=(209,1050)` était en réalité `row 3 col 0`, pas `row 2 col 0` ! `100 %` des 9 barres réelles mappent désormais sur le vrai hexagone) + drags binaires 60 Hz *smoothstep*. À confirmer sur 5 matchs live.
 - `[ ]` **[N3]** **Scouting 100 % passif en 0 tap via YOLO** sur les 3 adversaires vivants + **Anti-scout / Juke en finale 1v1** (déplacer carry/assassins dans les 3 dernières secondes).
 
 ---

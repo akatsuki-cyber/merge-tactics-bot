@@ -18,6 +18,7 @@ import random
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -29,6 +30,59 @@ from core.adb_controller import ADBController
 logger = logging.getLogger(__name__)
 
 REMOTE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
+
+# scrcpy v2+/v5 binary control protocol constants (`ControlMessageReader.java`)
+SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT = 2
+AMOTION_EVENT_ACTION_DOWN = 0
+AMOTION_EVENT_ACTION_UP = 1
+AMOTION_EVENT_ACTION_MOVE = 2
+POINTER_ID_GENERIC_FINGER = -2  # 0xFFFFFFFFFFFFFFFE (touch finger, no mouse cursor)
+
+
+def encode_touch_event(
+    action: int,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    pointer_id: int = POINTER_ID_GENERIC_FINGER,
+    pressure: float = 1.0,
+    action_button: int = 0,
+    buttons: int = 0,
+) -> bytes:
+    """Serialize a 32-byte big-endian scrcpy `INJECT_TOUCH_EVENT` packet."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    cx = max(0, min(w - 1, int(round(x))))
+    cy = max(0, min(h - 1, int(round(y))))
+    p_u16 = max(0, min(0xFFFF, int(round(float(pressure) * 0xFFFF))))
+    return struct.pack(
+        ">BBqiiHHHII",
+        SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT,
+        int(action) & 0xFF,
+        int(pointer_id),
+        cx,
+        cy,
+        w & 0xFFFF,
+        h & 0xFFFF,
+        p_u16,
+        int(action_button) & 0xFFFFFFFF,
+        int(buttons) & 0xFFFFFFFF,
+    )
+
+
+def _interpolate_drag_points(x1, y1, x2, y2, steps):
+    """Smoothstep-eased intermediate `(x, y)` coordinates for fluid touch drags."""
+    n = max(2, int(steps))
+    pts = []
+    for i in range(1, n + 1):
+        t = i / float(n)
+        # Smoothstep easing: gentle lift-off & precise landing on target hex
+        eased = t * t * (3.0 - 2.0 * t)
+        px = x1 + (x2 - x1) * eased
+        py = y1 + (y2 - y1) * eased
+        pts.append((px, py))
+    return pts
 
 
 def find_scrcpy_server():
@@ -98,6 +152,7 @@ class ScrcpyController(ADBController):
         local_port=None,
         start_stream=True,
         persistent_shell=True,
+        enable_control=True,
     ):
         super().__init__(adb_path, serial=serial)
         self.max_fps = int(max_fps)
@@ -106,6 +161,12 @@ class ScrcpyController(ADBController):
         self._scid = f"{random.randint(1, 0x7FFFFFFF):08x}"
         self._server_proc = None
         self._sock = None
+        self._ctrl_sock = None
+        self._ctrl_lock = threading.Lock()
+        self._ctrl_drain_thread = None
+        self._control_requested = bool(enable_control)
+        self._control_alive = False
+        self._stream_size = (900, 1600)  # updated dynamically from live H.264 frames
         self._reader_thread = None
         self._stop_event = threading.Event()
         self._cond = threading.Condition()
@@ -115,7 +176,7 @@ class ScrcpyController(ADBController):
         self._stream_alive = False
         self._target_size = None  # optional (w, h) sanity resize if stream differs
 
-        # Persistent shell pipe for fast tap/swipe without Windows adb.exe spawn lag
+        # Persistent shell pipe fallback for fast tap/swipe if binary control is unavailable
         self._use_persistent_shell = bool(persistent_shell)
         self._shell_lock = threading.Lock()
         self._shell_proc = None
@@ -125,12 +186,16 @@ class ScrcpyController(ADBController):
 
         if start_stream and self.serial:
             self.start_scrcpy()
-            if self._use_persistent_shell:
+            if self._use_persistent_shell and not self._control_alive:
                 self._start_input_shell()
 
     @property
     def stream_active(self):
         return bool(self._stream_alive and self._latest_frame is not None)
+
+    @property
+    def control_active(self):
+        return bool(self._control_alive and self._ctrl_sock is not None)
 
     def connect(self) -> bool:
         """Reconnect ADB serial and (re)start the headless scrcpy stream."""
@@ -145,7 +210,7 @@ class ScrcpyController(ADBController):
         return True
 
     def start_scrcpy(self, wait_first_frame_s=4.5) -> bool:
-        """Push & launch headless `scrcpy-server`, connect TCP H.264 stream, wait for frame 1."""
+        """Push & launch headless `scrcpy-server`, connect video (+ binary control), wait for frame 1."""
         if not self.serial:
             return False
         try:
@@ -159,6 +224,19 @@ class ScrcpyController(ADBController):
             logger.warning("[SCRCPY] scrcpy-server binary not found; falling back to ADB screencap")
             return False
 
+        if self._control_requested:
+            if self._start_scrcpy_mode(
+                srv_path, version, with_control=True, wait_first_frame_s=wait_first_frame_s
+            ):
+                return True
+            logger.warning(
+                "[SCRCPY] binary control startup failed; retrying video-only + persistent shell"
+            )
+        return self._start_scrcpy_mode(
+            srv_path, version, with_control=False, wait_first_frame_s=wait_first_frame_s
+        )
+
+    def _start_scrcpy_mode(self, srv_path, version, with_control=True, wait_first_frame_s=4.5) -> bool:
         self.stop_scrcpy()
         self._stop_event.clear()
 
@@ -198,6 +276,22 @@ class ScrcpyController(ADBController):
                 logger.warning(f"[SCRCPY] adb forward failed: {fwd.stderr.strip()}")
                 return False
 
+            major = int(str(version).split(".", 1)[0]) if str(version)[0].isdigit() else 5
+            stream_meta_opt = "send_stream_meta=false" if major >= 4 else "send_codec_meta=false"
+            if with_control:
+                mode_args = [
+                    "control=true",
+                    "send_device_meta=false",
+                    "send_frame_meta=false",
+                    stream_meta_opt,
+                    "send_dummy_byte=true",
+                ]
+            else:
+                mode_args = [
+                    "control=false",
+                    "raw_stream=true",
+                ]
+
             server_cmd = self._adb_cmd(
                 "shell",
                 f"CLASSPATH={REMOTE_SERVER_PATH}",
@@ -209,8 +303,7 @@ class ScrcpyController(ADBController):
                 "log_level=error",
                 "tunnel_forward=true",
                 "audio=false",
-                "control=false",
-                "raw_stream=true",
+                *mode_args,
                 "video_codec=h264",
                 f"max_fps={self.max_fps}",
                 f"video_bit_rate={self.bit_rate}",
@@ -221,7 +314,7 @@ class ScrcpyController(ADBController):
                 stderr=subprocess.PIPE,
             )
 
-            # Retry TCP connect until server binds its localabstract socket
+            # 1. Connect video socket and read dummy byte proving server accepted
             sock = None
             deadline = time.monotonic() + 3.5
             while time.monotonic() < deadline:
@@ -247,12 +340,34 @@ class ScrcpyController(ADBController):
                 self.stop_scrcpy()
                 return False
 
+            # 2. If binary control enabled, open second socket immediately (order: video -> control)
+            ctrl_sock = None
+            if with_control:
+                try:
+                    cs = socket.create_connection(("127.0.0.1", self.local_port), timeout=2.0)
+                    cs.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    cs.settimeout(1.0)
+                    ctrl_sock = cs
+                except OSError as e:
+                    logger.warning(f"[SCRCPY] control socket connect failed: {e}")
+                    sock.close()
+                    self.stop_scrcpy()
+                    return False
+
             self._sock = sock
+            self._ctrl_sock = ctrl_sock
+            self._control_alive = ctrl_sock is not None
             self._stream_alive = True
             self._reader_thread = threading.Thread(
                 target=self._decode_loop, name="scrcpy-h264-reader", daemon=True
             )
             self._reader_thread.start()
+
+            if self._control_alive:
+                self._ctrl_drain_thread = threading.Thread(
+                    target=self._ctrl_drain_loop, name="scrcpy-ctrl-drain", daemon=True
+                )
+                self._ctrl_drain_thread.start()
 
             with self._cond:
                 got_frame = self._cond.wait_for(
@@ -260,22 +375,38 @@ class ScrcpyController(ADBController):
                     timeout=wait_first_frame_s,
                 )
             if not got_frame or self._latest_frame is None:
-                # Some devices wait for a screen redraw to emit the first keyframe:
-                # nudge with a harmless status check or short wait.
-                logger.warning("[SCRCPY] no initial H.264 frame received; falling back to ADB")
+                logger.warning("[SCRCPY] no initial H.264 frame received; falling back")
                 self.stop_scrcpy()
                 return False
 
             fh, fw = self._latest_frame.shape[:2]
+            self._stream_size = (int(fw), int(fh))
+            ctrl_lbl = "binary-control" if self._control_alive else "shell-input"
             logger.info(
                 f"[SCRCPY] live H.264 stream active ({fw}x{fh} @ {self.max_fps}fps, "
-                f"v{version}, port={self.local_port})"
+                f"v{version}, {ctrl_lbl}, port={self.local_port})"
             )
             return True
         except Exception as e:
-            logger.warning(f"[SCRCPY] startup error ({e}); falling back to ADB screencap")
+            logger.warning(f"[SCRCPY] startup error ({e}); falling back")
             self.stop_scrcpy()
             return False
+
+    def _ctrl_drain_loop(self):
+        """Drain device->client control messages (e.g. clipboard) so socket never stalls."""
+        cs = self._ctrl_sock
+        try:
+            while not self._stop_event.is_set() and cs is not None and self._control_alive:
+                try:
+                    data = cs.recv(4096)
+                except socket.timeout:
+                    continue
+                if not data:
+                    break
+        except Exception:
+            pass
+        finally:
+            self._control_alive = False
 
     def _decode_loop(self):
         """Continuously parse raw Annex-B H.264 from TCP socket into BGR numpy frames."""
@@ -302,10 +433,12 @@ class ScrcpyController(ADBController):
                     for frame in frames:
                         bgr = frame.to_ndarray(format="bgr24")
                         now = time.monotonic()
+                        fh, fw = bgr.shape[:2]
                         with self._cond:
                             self._latest_frame = bgr
                             self._latest_ts = now
                             self._latest_seq += 1
+                            self._stream_size = (int(fw), int(fh))
                             self._cond.notify_all()
         except Exception as e:
             if not self._stop_event.is_set():
@@ -316,9 +449,16 @@ class ScrcpyController(ADBController):
                 self._cond.notify_all()
 
     def stop_scrcpy(self):
-        """Shut down H.264 stream, server process, and port forward."""
+        """Shut down H.264 stream, control socket, server process, and port forward."""
         self._stop_event.set()
         self._stream_alive = False
+        self._control_alive = False
+        if self._ctrl_sock is not None:
+            try:
+                self._ctrl_sock.close()
+            except Exception:
+                pass
+            self._ctrl_sock = None
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -416,6 +556,72 @@ class ScrcpyController(ADBController):
                 self._close_input_shell_locked()
                 return False
 
+    # --- Binary scrcpy control socket injection (< 5 ms latency) ---
+
+    def _send_touch_packet(self, action, x, y, pressure=1.0) -> bool:
+        """Send one 32-byte `INJECT_TOUCH_EVENT` packet over the binary control socket."""
+        if not self._control_alive or self._ctrl_sock is None:
+            return False
+        w, h = self._stream_size
+        pkt = encode_touch_event(action, x, y, w, h, pressure=pressure)
+        try:
+            self._ctrl_sock.sendall(pkt)
+            return True
+        except OSError as e:
+            logger.warning(f"[SCRCPY] binary control send failed ({e}); falling back to shell")
+            self._control_alive = False
+            try:
+                self._ctrl_sock.close()
+            except Exception:
+                pass
+            self._ctrl_sock = None
+            return False
+
+    def _ctrl_tap(self, x, y, hold_s=0.032) -> bool:
+        """Inject a crisp touch DOWN -> UP tap over binary control socket."""
+        if not self.control_active:
+            return False
+        with self._ctrl_lock:
+            if not self._send_touch_packet(AMOTION_EVENT_ACTION_DOWN, x, y, pressure=1.0):
+                return False
+            if hold_s > 0:
+                time.sleep(hold_s)
+            return self._send_touch_packet(AMOTION_EVENT_ACTION_UP, x, y, pressure=0.0)
+
+    def _ctrl_swipe(
+        self,
+        x1,
+        y1,
+        x2,
+        y2,
+        duration_ms=220,
+        hold_start_s=0.055,
+        hold_end_s=0.045,
+    ) -> bool:
+        """Inject a smooth multi-point drag (grab pause -> 60Hz smoothstep -> settle -> release)."""
+        if not self.control_active:
+            return False
+        dur_s = max(0.06, float(duration_ms) / 1000.0)
+        steps = max(8, min(40, int(round(dur_s * 60.0))))
+        step_dt = dur_s / float(steps)
+        pts = _interpolate_drag_points(x1, y1, x2, y2, steps)
+        with self._ctrl_lock:
+            if not self._send_touch_packet(AMOTION_EVENT_ACTION_DOWN, x1, y1, pressure=1.0):
+                return False
+            if hold_start_s > 0:
+                time.sleep(hold_start_s)
+            t_start = time.monotonic()
+            for i, (px, py) in enumerate(pts, 1):
+                if not self._send_touch_packet(AMOTION_EVENT_ACTION_MOVE, px, py, pressure=1.0):
+                    return False
+                target_t = t_start + i * step_dt
+                rem = target_t - time.monotonic()
+                if rem > 0:
+                    time.sleep(rem)
+            if hold_end_s > 0:
+                time.sleep(hold_end_s)
+            return self._send_touch_packet(AMOTION_EVENT_ACTION_UP, x2, y2, pressure=0.0)
+
     # --- TransportBackend + ADBController overrides ---
 
     def screenshot(self, fresh_after_ts=None, max_wait_s=0.12):
@@ -433,6 +639,8 @@ class ScrcpyController(ADBController):
         return super().screenshot()
 
     def tap(self, x, y):
+        if self._ctrl_tap(x, y):
+            return
         if self._run_shell_fast(f"input tap {int(x)} {int(y)}"):
             return
         super().tap(x, y)
@@ -443,6 +651,16 @@ class ScrcpyController(ADBController):
         if len(points) == 1:
             self.tap(*points[0])
             return
+        if self.control_active:
+            all_ok = True
+            for idx, (x, y) in enumerate(points):
+                if not self._ctrl_tap(x, y, hold_s=0.024):
+                    all_ok = False
+                    break
+                if delay_s > 0 and idx + 1 < len(points):
+                    time.sleep(delay_s)
+            if all_ok:
+                return
         cmds = [f"input tap {int(x)} {int(y)}" for x, y in points]
         sep = f" && sleep {delay_s:.2f} && " if delay_s > 0 else " && "
         if self._run_shell_fast(sep.join(cmds)):
@@ -450,6 +668,8 @@ class ScrcpyController(ADBController):
         super().tap_many(points, delay_s=delay_s)
 
     def swipe(self, x1, y1, x2, y2, duration_ms=220):
+        if self._ctrl_swipe(x1, y1, x2, y2, duration_ms=duration_ms):
+            return
         cmd = f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}"
         if self._run_shell_fast(cmd, timeout_s=max(4.0, duration_ms / 1000.0 + 2.5)):
             return

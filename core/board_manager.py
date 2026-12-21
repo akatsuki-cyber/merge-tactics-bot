@@ -276,8 +276,18 @@ class BoardManager:
         return name
 
     def _drag(self, x1, y1, x2, y2, duration_ms=DRAG_DURATION_MS):
-        self.adb.swipe(x1, y1, x2, y2, duration_ms=duration_ms)
-        time.sleep(0.35)
+        # Binary scrcpy control drags include built-in grab/drop pauses at 60Hz,
+        # so they can run crisply (~340ms) without needing the 520ms shell padding.
+        eff_ms = (
+            min(duration_ms, 360)
+            if getattr(self.adb, "control_active", False)
+            else duration_ms
+        )
+        self.adb.swipe(x1, y1, x2, y2, duration_ms=eff_ms)
+        if not is_fast_transport(self.adb):
+            time.sleep(0.35)
+        else:
+            time.sleep(0.10)
 
     @staticmethod
     def _duplicate_board_hexes(board_units, board_map):
@@ -538,16 +548,16 @@ class BoardManager:
                     )
                     if not settled1:
                         # Retry directly onto the troop body derived from its live
-                        # health bar (handles tall troops snapped from row 3 -> row 2).
+                        # health bar (centered on the hex feet at bar_y + 132).
                         retry_x = int(target.bar_x + 30) if target.bar_x else tx
-                        retry_y = min(1210, int(target.bar_y + 128)) if target.bar_y else (ty + 28)
+                        retry_y = min(1215, int(target.bar_y + 132)) if target.bar_y else (ty + 24)
                         logger.info(
                             f"[BOARD] star swap retry (slower drag to body): "
                             f"bench[{bu.slot_idx}] -> hex({target.row},{target.col}) "
                             f"({retry_x},{retry_y})"
                         )
                         t_drag2 = time.monotonic()
-                        self._drag(bx, by - 30, retry_x, retry_y, duration_ms=680)
+                        self._drag(bx, by - 30, retry_x, retry_y, duration_ms=520)
                         _, swapped_ok = wait_for_frame(
                             self.adb,
                             _swap_settled,
