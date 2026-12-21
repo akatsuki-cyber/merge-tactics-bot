@@ -48,8 +48,8 @@ class TurnSearchConfig:
     denial_min_round: int = 5
     denial_min_cost: int = 4
     denial_min_elixir_buffer: int = 2
-    # Keep high-odds 3* chase slightly ahead of low-odds 3* chase
-    odds_tiebreak_weight: float = 6.0
+    # Keep high-odds 3* chase ahead of low-odds 3* chase (promoted by CMA-ES gen1)
+    odds_tiebreak_weight: float = 10.0669
 
 
 DEFAULT_SEARCH_CONFIG = TurnSearchConfig()
