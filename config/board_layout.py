@@ -77,7 +77,7 @@ BENCH_RECT = (168, 1248, 630, 1345)
 # 33..41 and V>=212 on warm/green hues eliminates grass false positives while
 # catching gold, green, cyan/blue, magenta and rose orbs cleanly.
 ORB_RANGES = [
-    {"low": (14, 40, 212), "high": (32, 215, 255)},    # gold / amber
+    {"low": (14, 40, 212), "high": (32, 255, 255)},    # gold / amber (incl. saturated gold orbs!)
     {"low": (42, 45, 212), "high": (72, 195, 255)},    # green
     {"low": (73, 45, 195), "high": (119, 215, 255)},   # cyan / blue
     {"low": (120, 45, 190), "high": (174, 215, 255)},  # magenta / violet

@@ -280,6 +280,8 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         self.surrogate = (
             surrogate if surrogate is not None else get_shared_surrogate(surrogate_path)
         )
+        if self.board_manager is not None:
+            self.board_manager.surrogate = self.surrogate
 
     def _icm_for(self, state):
         all_hps = getattr(state, "_all_hps", None)

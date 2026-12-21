@@ -181,6 +181,7 @@ class RunState:
             self.round_peak_total_elixir = total
         if (
             self.round_num >= 2
+            and self.current_hp < 10
             and not self._loss_bonus_counted_this_round
             and self.last_round_end_elixir is not None
         ):
@@ -1011,75 +1012,59 @@ class DeployPlanner:
                             elixir = self._read_elixir(screen) or (elixir + sell_value(sold_name))
                             continue
 
-                # Late-game / All-In dead-bench liquidation: if >= 2 idle 1* units
-                # are clogging the bench while we are low on elixir (<= 4), cash out
-                # an unprotected bench warmer to fuel more merges & shop rolls!
-                # P4 Surrogate-guided unused bench liquidation (R4+, funds live merges/rolls!)
+                # Proactive bench liquidation (R3+ / R4+ / All-In):
+                # Never sit idle with 2-4 useless 1* units rotting on the bench while
+                # low on elixir! Consult P4 `choose_bench_liquidation` for priority
+                # targeting, with `only_preferred=False` so untracked/Pandora 1* bench
+                # warmers are ALSO liquidated to fund merges, rolls, and open a slot
+                # for gold troop orbs!
                 if (
                     not dry_run
                     and self.ruler.enable_active_selling
-                    and sell_attempts_this_pass < 4
-                    and hasattr(self, "choose_bench_liquidation")
-                    and self.reader.occupied_bench_slots(screen)
+                    and state.round_num >= 3
+                    and elixir <= 5
+                    and sell_attempts_this_pass < 7
                 ):
-                    t_ratio = self.reader.deploy_time_ratio(screen)
-                    if t_ratio is None or t_ratio >= 0.25:
-                        team_cap_now = min(6, state.round_num + 1) + (
-                            1 if state.has_extra_team_size else 0
-                        )
-                        liq_target = self.choose_bench_liquidation(
-                            state.copies, state, cards, elixir, team_cap=team_cap_now
-                        )
-                        if liq_target:
+                    occ_now = self.reader.occupied_bench_slots(screen) if screen is not None else []
+                    min_bench_needed = 2 if (state.round_num >= 4 or self.is_all_in(state)) else 3
+                    if len(occ_now) >= min_bench_needed:
+                        t_ratio = self.reader.deploy_time_ratio(screen)
+                        if t_ratio is None or t_ratio >= 0.22:
                             shop_names = {c.name for c in cards}
+                            liq_pref = set()
+                            if hasattr(self, "choose_bench_liquidation"):
+                                team_cap_now = min(6, state.round_num + 1) + (
+                                    1 if state.has_extra_team_size else 0
+                                )
+                                liq_target = self.choose_bench_liquidation(
+                                    state.copies, state, cards, elixir, team_cap=team_cap_now
+                                )
+                                if liq_target:
+                                    liq_pref.add(liq_target)
                             sell_attempts_this_pass += 1
                             sold_name = self._sell_bench_unit(
                                 screen,
                                 state,
                                 protected_slots=protected_bench_slots,
                                 empty_slots=empty_bench_slots,
-                                prefer_names={liq_target},
+                                prefer_names=liq_pref or None,
                                 avoid_names=shop_names,
-                                only_preferred=True,
+                                only_preferred=False,
                                 allow_isolated_plan=True,
+                                allow_any_1star=(len(occ_now) >= 3 or self.is_all_in(state)),
                             )
                             if sold_name:
+                                tag_src = "P4 surrogate" if sold_name in liq_pref else "crowded-bench"
                                 logger.info(
-                                    f"[SELL] P4 surrogate bench liquidation: {sold_name} -> funding rolls"
+                                    f"[SELL] {tag_src} bench liquidation ({len(occ_now)}/5 bench): "
+                                    f"{sold_name} -> funding rolls & freeing slot"
                                 )
                                 sold.append(sold_name)
                                 screen = self.adb.screenshot()
+                                if orb_collector is not None and screen is not None:
+                                    orb_collector(screen)
                                 elixir = self._read_elixir(screen) or (elixir + sell_value(sold_name))
                                 continue
-
-                if (
-                    not dry_run
-                    and self.ruler.enable_active_selling
-                    and self.is_all_in(state)
-                    and elixir <= 4
-                    and sell_attempts_this_pass < 4
-                    and len(self.reader.occupied_bench_slots(screen)) >= 2
-                ):
-                    t_ratio = self.reader.deploy_time_ratio(screen)
-                    if t_ratio is None or t_ratio >= 0.25:
-                        shop_names = {c.name for c in cards}
-                        sell_attempts_this_pass += 1
-                        sold_name = self._sell_bench_unit(
-                            screen,
-                            state,
-                            protected_slots=protected_bench_slots,
-                            empty_slots=empty_bench_slots,
-                            avoid_names=shop_names,
-                            allow_isolated_plan=True,
-                        )
-                        if sold_name:
-                            logger.info(
-                                f"[SELL] late-game bench liquidation: {sold_name} -> funding rolls"
-                            )
-                            sold.append(sold_name)
-                            screen = self.adb.screenshot()
-                            elixir = self._read_elixir(screen) or (elixir + sell_value(sold_name))
-                            continue
 
                 if not bought and not self.is_controlled_loss_phase(state, elixir):
                     state.stall += 1
@@ -1110,6 +1095,11 @@ class DeployPlanner:
 
             elixir_before = elixir
             occ_before = set(self.reader.occupied_bench_slots(screen))
+            bench_2star_before = {
+                bu.slot_idx
+                for bu in self.reader.bench_units_detected(screen)
+                if bu.slot_idx is not None and bu.star >= 2
+            } if screen is not None else set()
             before_buy_screen = screen
             slot_idx = SHOP_CENTERS.index(choice.center) if choice.center in SHOP_CENTERS else None
             buy_ev = None
@@ -1305,22 +1295,46 @@ class DeployPlanner:
 
                     if read is not None and read == elixir_before and still_offered:
                         is_junk_buy = tag in ("cycle", "spear_cycle")
+                        is_high_value = tag in ("merge", "spear_merge", "merge_sell", "synergy")
+                        allow_1star_sacrifice = is_high_value or elixir >= 6
                         logger.info(
                             f"[SHOP] bench full while buying [{tag}] {choice.name}; "
-                            f"looking for {'off-comp' if is_junk_buy else 'unprotected'} bench unit"
+                            f"looking for {'off-comp' if is_junk_buy else 'unprotected/1*'} bench unit"
                         )
                         empty_bench_slots.clear()
+                        shop_names = {c.name for c in cards}
+                        victim_pref = set()
+                        if hasattr(self, "choose_sell_victim"):
+                            cand_1s = [
+                                n for n, cnt in state.copies.items()
+                                if cnt == 1 and n != choice.name and n not in shop_names
+                            ]
+                            if cand_1s:
+                                best_v = self.choose_sell_victim(
+                                    cand_1s,
+                                    state.copies,
+                                    state,
+                                    team_cap=min(6, state.round_num + 1)
+                                    + (1 if state.has_extra_team_size else 0),
+                                )
+                                if best_v:
+                                    victim_pref.add(best_v)
                         sold_name = self._sell_bench_unit(
                             screen,
                             state,
                             protected_slots=protected_bench_slots,
                             empty_slots=empty_bench_slots,
-                            allow_isolated_plan=not is_junk_buy,
+                            prefer_names=victim_pref or None,
+                            avoid_names=shop_names,
+                            allow_isolated_plan=not is_junk_buy or elixir >= 6,
+                            allow_any_1star=allow_1star_sacrifice,
                             allow_any_bench=False,
                         )
                         if sold_name:
                             sold.append(sold_name)
                             screen = self.adb.screenshot()
+                            if orb_collector is not None and screen is not None:
+                                orb_collector(screen)
                             elixir = self._read_elixir(screen) or elixir
                             reason = "bench full"
                             continue
@@ -1387,10 +1401,13 @@ class DeployPlanner:
             # - spear_cycle (1* Spear Goblin) unless another Spear popped in shop
             # Under low-latency scrcpy, wait briefly for a newly bought cycle/sell
             # troop to physically land on its wooden bench plank before fast-swipe.
+            # Under low-latency scrcpy, wait briefly for a newly bought 1* cycle
+            # troop to physically land on its wooden bench plank before fast-swipe.
+            # (Do NOT wait on merge_sell / spear_merge: merges reuse an existing slot!)
             if (
                 is_fast_transport(self.adb)
                 and screen is not None
-                and tag in ("cycle", "spear_cycle", "merge_sell", "spear_merge")
+                and tag in ("cycle", "spear_cycle")
                 and not (set(self.reader.occupied_bench_slots(screen)) - occ_before)
             ):
                 landed_screen, _ = wait_for_frame(
@@ -1398,7 +1415,7 @@ class DeployPlanner:
                     lambda f: bool(set(self.reader.occupied_bench_slots(f)) - occ_before)
                     if f is not None
                     else False,
-                    timeout_s=0.38,
+                    timeout_s=0.35,
                     poll_s=0.04,
                     min_wait_s=0.04,
                 )
@@ -1430,17 +1447,29 @@ class DeployPlanner:
             if (
                 should_cashout_now
                 and self.ruler.enable_active_selling
-                and sell_attempts_this_pass < 6
+                and sell_attempts_this_pass < 8
                 and (screen is None or self.reader.phase(screen) == "deploy")
             ):
                 sell_attempts_this_pass += 1
                 sold_name = None
-                # TURBO SWIPE-SELL (~0.5s vs ~1.8s!): if the just-bought card
-                # populated ONE exact new bench slot, drag it straight down to
-                # SELL_DROP_POINT with zero SIFT / zero bench scanning!
+                # TURBO SWIPE-SELL (~0.45s vs ~1.8s!):
+                # 1. New cycle card -> populated ONE exact new bench slot
+                # 2. merge_sell / spear_merge -> upgraded ONE exact bench slot to 2*!
                 new_slots = set(bench_occ_after) - occ_before
+                fast_slot = None
                 if len(new_slots) == 1 and tag in ("cycle", "spear_cycle", "merge_sell", "spear_merge"):
-                    ns = next(iter(new_slots))
+                    fast_slot = next(iter(new_slots))
+                elif tag in ("merge_sell", "spear_merge") and screen is not None:
+                    bench_2star_after = {
+                        bu.slot_idx
+                        for bu in self.reader.bench_units_detected(screen)
+                        if bu.slot_idx is not None and bu.star >= 2
+                    }
+                    upgraded = bench_2star_after - bench_2star_before
+                    if len(upgraded) == 1:
+                        fast_slot = next(iter(upgraded))
+                if fast_slot is not None:
+                    ns = fast_slot
                     sx, sy = BENCH_CELLS[ns]
                     elix_pre_sell = elixir
                     if is_fast_transport(self.adb):
@@ -1554,6 +1583,8 @@ class DeployPlanner:
                         screen = self.adb.screenshot()
                         elixir = self._read_elixir(screen) or (elixir + sell_value(sold_name))
                         state.last_round_end_elixir = elixir
+                if orb_collector is not None and screen is not None:
+                    orb_collector(screen)
 
         units_after = self.reader.own_units(screen) if screen is not None else 0
         state.round_buys_list.extend(bought)
@@ -1836,7 +1867,7 @@ class DeployPlanner:
             cx, cy = BENCH_CELLS[idx]
             if idx in empty_slots:
                 continue
-            if idx in protected_slots and not allow_any_bench and not allow_any_1star:
+            if idx in protected_slots and not allow_any_bench and not allow_any_1star and not prefer_names:
                 continue
 
             shot, name = _inspect_slot(cx, cy)
@@ -1910,8 +1941,11 @@ class DeployPlanner:
                     cand = (1, idx, cx, cy, name)
                 elif not is_protected and allow_isolated_plan:
                     cand = (2, idx, cx, cy, name)
-                elif allow_any_1star and state.star(name) == 1 and not is_avoided:
+                elif allow_any_1star and vis_star == 1 and state.star(name) <= 1 and not is_avoided:
                     cand = (3, idx, cx, cy, name)
+                elif allow_any_1star and vis_star == 1 and not is_avoided:
+                    # Fallback when state.copies drifted ahead (e.g. Pandora) but unit is visually 1*
+                    cand = (3.5, idx, cx, cy, name)
                 elif allow_any_bench:
                     cand = (4, idx, cx, cy, name)
                 else:

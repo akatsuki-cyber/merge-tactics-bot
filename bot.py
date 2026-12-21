@@ -221,15 +221,22 @@ class MergeTacticsBot:
         dist_sq = (x - px) ** 2 + (y - py) ** 2
         return dist_sq <= ORB_FLIGHT_CORRIDOR_PX ** 2
 
-    def collect_orbs(self, screen):
-        """Tap all elixir orbs lying on the arena in a single fast ADB batch."""
+    def collect_orbs(self, screen, is_battle=None):
+        """Tap all elixir / gold orbs lying on the arena in a single fast ADB batch.
+
+        Static-glow blacklisting is restricted to `battle` phase so a real gold/troop
+        orb waiting during `deploy` (e.g. while freeing a full bench slot) is NEVER
+        blacklisted for the round!
+        """
+        if is_battle is None:
+            is_battle = getattr(self, "_last_phase", None) != "deploy"
         now = time.time()
         self._orb_taps = [
             (x, y, ts) for x, y, ts in self._orb_taps if now - ts < ORB_TAP_COOLDOWN
         ]
         targets = []
         for x, y in self.game_logic.reader.orbs(screen):
-            if any(
+            if is_battle and any(
                 abs(x - bx) <= 30 and abs(y - by) <= 30
                 for bx, by in self._orb_static_blacklist
             ):
@@ -240,24 +247,24 @@ class MergeTacticsBot:
                 for tx, ty, ts in self._orb_taps
             ):
                 continue
-            # Persistent static glow guard: a real orb vanishes in < 0.5s after tap.
-            # If the exact same pixel (+-25px) keeps re-appearing across cooldowns
-            # in the same round, blacklist that static combat glow for the round!
-            matched_spot = None
-            for entry in self._orb_spot_hits:
-                if abs(x - entry[0]) <= 25 and abs(y - entry[1]) <= 25:
-                    matched_spot = entry
-                    break
-            if matched_spot is not None:
-                matched_spot[2] += 1
-                if matched_spot[2] >= 2:
-                    self._orb_static_blacklist.append((x, y))
-                    logger.info(
-                        f"[ORB] blacklisting persistent static glow at ({x}, {y}) for this round"
-                    )
-                    continue
-            else:
-                self._orb_spot_hits.append([x, y, 1])
+            if is_battle:
+                # Persistent static glow guard (battle only): combat VFX at fixed
+                # pixels reappear across cooldowns and should be blacklisted.
+                matched_spot = None
+                for entry in self._orb_spot_hits:
+                    if abs(x - entry[0]) <= 25 and abs(y - entry[1]) <= 25:
+                        matched_spot = entry
+                        break
+                if matched_spot is not None:
+                    matched_spot[2] += 1
+                    if matched_spot[2] >= 2:
+                        self._orb_static_blacklist.append((x, y))
+                        logger.info(
+                            f"[ORB] blacklisting persistent static glow at ({x}, {y}) for this round"
+                        )
+                        continue
+                else:
+                    self._orb_spot_hits.append([x, y, 1])
             targets.append((x, y))
             self._orb_taps.append((x, y, now))
         if not targets:
@@ -369,38 +376,54 @@ class MergeTacticsBot:
             )
             return None
         logger.info(f"[QUEST] T{tier} rewards {options} -> row {index} ({best or 'unknown'})")
+        options_before = tuple(options)
+
+        def _reward_accepted(f):
+            if f is None:
+                return False
+            if not self.game_logic.reader.reward_panel_open(f):
+                return "closed"
+            # When a heavy HP drop unlocks T1 & T2 simultaneously, claiming T1
+            # transitions directly into T2's panel without closing in between!
+            new_opts = tuple(self.game_logic.reader.reward_options(f))
+            if new_opts != options_before and any(o is not None for o in new_opts):
+                return "chained"
+            return False
+
         t_pick = time.monotonic()
         self.adb.tap(*REWARD_OPTION_CENTERS[index])
-        _, closed = wait_for_frame(
+        _, acc_ev = wait_for_frame(
             self.adb,
-            lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+            _reward_accepted,
             timeout_s=0.90,
             poll_s=0.05,
             min_wait_s=0.14,
             after_ts=t_pick,
             fallback_sleep_s=0.42,
         )
-        if not closed:
+        if not acc_ev:
             # The first tap did not register (live matches are busy), so tap the
             # same row again instead of choosing a second reward.
             t_pick2 = time.monotonic()
             self.adb.tap(*REWARD_OPTION_CENTERS[index])
-            _, closed = wait_for_frame(
+            _, acc_ev = wait_for_frame(
                 self.adb,
-                lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+                _reward_accepted,
                 timeout_s=0.90,
                 poll_s=0.05,
                 min_wait_s=0.14,
                 after_ts=t_pick2,
                 fallback_sleep_s=0.35,
             )
-        if not closed:
+        if not acc_ev:
             logger.warning(
                 "[QUEST] reward panel did not close after 2 taps; deferring without double-credit"
             )
             return None
+        if acc_ev == "chained":
+            logger.info("[QUEST] chained next-tier reward panel detected immediately after claim")
         # Confirm panel stays closed (prevents scrcpy fade-out flicker from re-entering take_reward)
-        if getattr(self.adb, "stream_active", False):
+        elif getattr(self.adb, "stream_active", False):
             time.sleep(0.14)
         self._last_reward_claimed_ts = time.time()
         self._last_reward_sig = reward_sig
@@ -541,6 +564,13 @@ class MergeTacticsBot:
             self.last_elixir_value = summary["elixir"]
         if summary.get("reason") != "no_cards":
             state = self.game_logic.run_state
+            if getattr(state, "_all_hps", None) is None and hasattr(self.game_logic.reader, "all_players_hp"):
+                fresh_hp_frame = self.adb.screenshot() if hasattr(self.adb, "screenshot") else screen
+                ah, ss = self.game_logic.reader.all_players_hp(fresh_hp_frame)
+                if ah and any(h > 0 for h in ah):
+                    state._all_hps = ah
+                    state._self_slot = ss
+                    state._alive_count = sum(1 for h in ah if h > 0)
             self._pending_round_record = state.build_round_record(
                 ruler_id=self.game_logic.planner.ruler.id,
                 board_actions=summary.get("board_actions"),
@@ -767,7 +797,7 @@ class MergeTacticsBot:
                 self._deploy_done_elixir = None
                 # Stay responsive for elixir orbs all battle long (no 8s
                 # blocking board scan that steals deploy time).
-                self.collect_orbs(screen)
+                self.collect_orbs(screen, is_battle=True)
                 time.sleep(BATTLE_POLL_WAIT)
 
             else:
