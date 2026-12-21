@@ -59,6 +59,7 @@ from config.traits import (
 from config.unit_costs import is_free_cycle_troop, sell_value, unit_costs
 from config.unit_roles import troop_role
 from core.board_manager import BoardManager
+from core.ui_wait import is_fast_transport, wait_for_frame
 
 logger = logging.getLogger(__name__)
 
@@ -976,9 +977,37 @@ class DeployPlanner:
 
             elixir_before = elixir
             occ_before = set(self.reader.occupied_bench_slots(screen))
-            # Single combined ADB roundtrip (tap + wait + gzip-1 screencap): ~250ms faster!
-            screen = self.adb.tap_and_screenshot(*choice.center, wait_s=self.tap_delay)
-            read = self._read_elixir(screen)
+            if is_fast_transport(self.adb):
+                t_tap = time.monotonic()
+                self.adb.tap(*choice.center)
+
+                def _buy_settled(f):
+                    if f is None:
+                        return False
+                    if self.reader.phase(f) != "deploy":
+                        return ("phase", None)
+                    r = self._read_elixir(f)
+                    if r is not None and r != elixir_before:
+                        return ("elixir", r)
+                    return False
+
+                screen, buy_ev = wait_for_frame(
+                    self.adb,
+                    _buy_settled,
+                    timeout_s=0.62,
+                    poll_s=0.04,
+                    min_wait_s=0.08,
+                    after_ts=t_tap,
+                )
+                read = (
+                    buy_ev[1]
+                    if (buy_ev and buy_ev[0] == "elixir")
+                    else self._read_elixir(screen)
+                )
+            else:
+                # Single combined ADB roundtrip (tap + wait + gzip-1 screencap): ~250ms faster!
+                screen = self.adb.tap_and_screenshot(*choice.center, wait_s=self.tap_delay)
+                read = self._read_elixir(screen)
             if read is not None:
                 state.observe_elixir(read, self.ruler.loss_bonus_delta_min)
 
@@ -990,8 +1019,8 @@ class DeployPlanner:
                     c.name == choice.name and c.cost == choice.cost
                     for c in self.reader.shop_cards(screen)
                 )
-                if still_offered:
-                    # First re-read once after a short settle so a slow UI/elixir
+                if still_offered and not is_fast_transport(self.adb):
+                    # Under ADB, re-read once after a short settle so a slow UI/elixir
                     # animation on Android never triggers a false abort or double-buy.
                     time.sleep(0.25)
                     settle_screen = self.adb.screenshot()
@@ -1013,8 +1042,25 @@ class DeployPlanner:
                             f"[SHOP] tap not registered on [{tag}] {choice.name} "
                             f"(bench {len(occ_after)}/{len(BENCH_CELLS)}), retrying once"
                         )
-                        screen = self.adb.tap_and_screenshot(*choice.center, wait_s=0.24)
-                        read = self._read_elixir(screen)
+                        if is_fast_transport(self.adb):
+                            t_retry = time.monotonic()
+                            self.adb.tap(*choice.center)
+                            screen, buy_ev = wait_for_frame(
+                                self.adb,
+                                _buy_settled,
+                                timeout_s=0.65,
+                                poll_s=0.04,
+                                min_wait_s=0.08,
+                                after_ts=t_retry,
+                            )
+                            read = (
+                                buy_ev[1]
+                                if (buy_ev and buy_ev[0] == "elixir")
+                                else self._read_elixir(screen)
+                            )
+                        else:
+                            screen = self.adb.tap_and_screenshot(*choice.center, wait_s=0.24)
+                            read = self._read_elixir(screen)
                         if read is not None:
                             state.observe_elixir(read, self.ruler.loss_bonus_delta_min)
                         still_offered = (
@@ -1069,7 +1115,7 @@ class DeployPlanner:
                 from_merge_arrow=choice.is_merge,
             )
             # Live visual 3* sanity check (at most once per troop per match):
-            # wait briefly for the gold 3* merge animation to settle before checking!
+            # wait reactively for the gold 3* merge animation to settle before clamping!
             if (
                 not dry_run
                 and new_copies == 4
@@ -1081,13 +1127,27 @@ class DeployPlanner:
                     self.reader.bench_units_detected(screen)
                 )
                 if vis_units and not any(u.star >= 3 for u in vis_units):
-                    time.sleep(0.35)
-                    post_merge = self.adb.screenshot()
+                    def _saw_3star(f):
+                        if f is None:
+                            return False
+                        units_now = list(self.reader.board_units(f)) + list(
+                            self.reader.bench_units_detected(f)
+                        )
+                        return any(u.star >= 3 for u in units_now)
+
+                    post_merge, saw_3 = wait_for_frame(
+                        self.adb,
+                        _saw_3star,
+                        timeout_s=0.95,
+                        poll_s=0.06,
+                        min_wait_s=0.12,
+                        fallback_sleep_s=0.35,
+                    )
                     if post_merge is not None:
                         vis_units = list(self.reader.board_units(post_merge)) + list(
                             self.reader.bench_units_detected(post_merge)
                         )
-                    if vis_units and not any(u.star >= 3 for u in vis_units):
+                    if not saw_3 and vis_units and not any(u.star >= 3 for u in vis_units):
                         state.copies[choice.name] = 3
                         state.clamped_3star_once.add(choice.name)
                         logger.info(
@@ -1104,6 +1164,26 @@ class DeployPlanner:
             # - ANY cheap `cycle` buy when bench already has >= 3 occupied slots
             #   (or in R5+/All-In!) so dead cycle junk never chokes the bench!
             # - spear_cycle (1* Spear Goblin) unless another Spear popped in shop
+            # Under low-latency scrcpy, wait briefly for a newly bought cycle/sell
+            # troop to physically land on its wooden bench plank before fast-swipe.
+            if (
+                is_fast_transport(self.adb)
+                and screen is not None
+                and tag in ("cycle", "spear_cycle", "merge_sell", "spear_merge")
+                and not (set(self.reader.occupied_bench_slots(screen)) - occ_before)
+            ):
+                landed_screen, _ = wait_for_frame(
+                    self.adb,
+                    lambda f: bool(set(self.reader.occupied_bench_slots(f)) - occ_before)
+                    if f is not None
+                    else False,
+                    timeout_s=0.38,
+                    poll_s=0.04,
+                    min_wait_s=0.04,
+                )
+                if landed_screen is not None:
+                    screen = landed_screen
+
             bench_occ_after = self.reader.occupied_bench_slots(screen) if screen is not None else []
             bench_crowded = len(bench_occ_after) >= 3
             should_cashout_now = (
@@ -1132,10 +1212,38 @@ class DeployPlanner:
                     ns = next(iter(new_slots))
                     sx, sy = BENCH_CELLS[ns]
                     elix_pre_sell = elixir
-                    after_swipe = self.adb.swipe_and_screenshot(
-                        sx, sy - 20, *SELL_DROP_POINT, duration_ms=280, wait_s=0.18
-                    )
-                    elix_post = self._read_elixir(after_swipe)
+                    if is_fast_transport(self.adb):
+                        t_sw = time.monotonic()
+                        self.adb.swipe(sx, sy - 20, *SELL_DROP_POINT, duration_ms=300)
+
+                        def _swipe_sold(f):
+                            if f is None:
+                                return False
+                            if self.reader.phase(f) != "deploy":
+                                return ("phase", None)
+                            e = self._read_elixir(f)
+                            if e is not None and e > elix_pre_sell:
+                                return ("sold", e)
+                            return False
+
+                        after_swipe, sw_ev = wait_for_frame(
+                            self.adb,
+                            _swipe_sold,
+                            timeout_s=0.72,
+                            poll_s=0.04,
+                            min_wait_s=0.10,
+                            after_ts=t_sw,
+                        )
+                        elix_post = (
+                            sw_ev[1]
+                            if (sw_ev and sw_ev[0] == "sold")
+                            else self._read_elixir(after_swipe)
+                        )
+                    else:
+                        after_swipe = self.adb.swipe_and_screenshot(
+                            sx, sy - 20, *SELL_DROP_POINT, duration_ms=280, wait_s=0.18
+                        )
+                        elix_post = self._read_elixir(after_swipe)
                     if elix_post is not None and elix_post > elix_pre_sell:
                         logger.info(
                             f"[SELL] fast-swipe sold {choice.name} from bench[{ns}] "
@@ -1233,13 +1341,35 @@ class DeployPlanner:
         )
         return summary
 
-    def _execute_sell(self, cx, cy, shot):
+    def _execute_sell(self, cx, cy, shot, elixir_before=None):
         """Sell the currently selected unit via 'Vender' button, or drag-down fallback."""
         ip = self.reader.image_processor
         pos = ip.find_template(shot, SELL_BUTTON, SELL_THRESHOLD)
         if pos:
+            t_tap = time.monotonic()
             self.adb.tap(*pos)
-            time.sleep(0.18)
+            if is_fast_transport(self.adb):
+                def _sell_confirmed(f):
+                    if f is None:
+                        return False
+                    if self.reader.phase(f) != "deploy":
+                        return True
+                    if elixir_before is not None:
+                        e = self._read_elixir(f)
+                        if e is not None and e > elixir_before:
+                            return True
+                    return self.reader.identify_unit(f) is None
+
+                wait_for_frame(
+                    self.adb,
+                    _sell_confirmed,
+                    timeout_s=0.65,
+                    poll_s=0.05,
+                    min_wait_s=0.08,
+                    after_ts=t_tap,
+                )
+            else:
+                time.sleep(0.18)
             return "button"
         try:
             os.makedirs("debug_images", exist_ok=True)
@@ -1247,9 +1377,36 @@ class DeployPlanner:
         except Exception:
             pass
         self.adb.tap(*PANEL_CLOSE_TAP)
-        time.sleep(0.10)
-        self.adb.swipe(cx, cy, *SELL_DROP_POINT, duration_ms=200)
-        time.sleep(0.20)
+        if is_fast_transport(self.adb):
+            wait_for_frame(
+                self.adb,
+                lambda f: f is None or self.reader.identify_unit(f) is None,
+                timeout_s=0.35,
+                poll_s=0.05,
+                min_wait_s=0.06,
+            )
+        else:
+            time.sleep(0.10)
+        t_sw = time.monotonic()
+        self.adb.swipe(cx, cy, *SELL_DROP_POINT, duration_ms=280)
+        if is_fast_transport(self.adb):
+            wait_for_frame(
+                self.adb,
+                lambda f: f is not None
+                and (
+                    self.reader.phase(f) != "deploy"
+                    or (
+                        elixir_before is not None
+                        and (self._read_elixir(f) or -1) > elixir_before
+                    )
+                ),
+                timeout_s=0.65,
+                poll_s=0.05,
+                min_wait_s=0.10,
+                after_ts=t_sw,
+            )
+        else:
+            time.sleep(0.20)
         return "drag"
 
     def _sell_bench_unit(
@@ -1304,6 +1461,48 @@ class DeployPlanner:
             candidate_indices = list(reversed(candidate_indices))
 
         fallback_candidate = None  # (priority, idx, cx, cy, name)
+        elixir_before = (
+            self._read_elixir(screen)
+            if (screen is not None and is_fast_transport(self.adb))
+            else None
+        )
+
+        def _inspect_slot(tx, ty):
+            t_tap = time.monotonic()
+            self.adb.tap(tx, ty)
+            if is_fast_transport(self.adb):
+                def _panel_ready(f):
+                    if f is None:
+                        return False
+                    if self.reader.phase(f) != "deploy":
+                        return ("battle", None)
+                    nm = self.reader.identify_unit(f)
+                    if nm is not None:
+                        return ("unit", nm)
+                    if allow_any_bench and self.reader.image_processor.find_template(
+                        f, SELL_BUTTON, SELL_THRESHOLD
+                    ):
+                        return ("sell_btn", None)
+                    return False
+
+                s_frame, ev = wait_for_frame(
+                    self.adb,
+                    _panel_ready,
+                    timeout_s=0.65,
+                    poll_s=0.06,
+                    min_wait_s=0.10,
+                    after_ts=t_tap,
+                )
+                if ev and ev[0] == "battle":
+                    return s_frame, "__battle__"
+                if ev and ev[0] == "unit":
+                    return s_frame, ev[1]
+                return s_frame, self.reader.identify_unit(s_frame)
+            time.sleep(0.20)
+            s_frame = self.adb.screenshot()
+            if self.reader.phase(s_frame) != "deploy":
+                return s_frame, "__battle__"
+            return s_frame, self.reader.identify_unit(s_frame)
 
         for idx in candidate_indices:
             cx, cy = BENCH_CELLS[idx]
@@ -1312,18 +1511,15 @@ class DeployPlanner:
             if idx in protected_slots and not allow_any_bench and not allow_any_1star:
                 continue
 
-            self.adb.tap(cx, cy)
-            time.sleep(0.20)
-            shot = self.adb.screenshot()
-            if self.reader.phase(shot) != "deploy":
+            shot, name = _inspect_slot(cx, cy)
+            if name == "__battle__":
                 return None
-            name = self.reader.identify_unit(shot)
 
             if name is None:
                 if allow_any_bench and self.reader.image_processor.find_template(
                     shot, SELL_BUTTON, SELL_THRESHOLD
                 ):
-                    method = self._execute_sell(cx, cy, shot)
+                    method = self._execute_sell(cx, cy, shot, elixir_before=elixir_before)
                     logger.info(f"[SELL] emergency bench[{idx}] unknown unit via {method}")
                     empty_slots.add(idx)
                     return "unknown"
@@ -1342,7 +1538,7 @@ class DeployPlanner:
 
             # Immediate sell: explicitly marked pending_sell / excess 3* duplicate / preferred
             if is_preferred:
-                method = self._execute_sell(cx, cy, shot)
+                method = self._execute_sell(cx, cy, shot, elixir_before=elixir_before)
                 tag_lbl = "excess 3* duplicate " if is_excess_dup else ""
                 logger.info(f"[SELL] sold {tag_lbl}{name} from bench[{idx}] via {method}")
                 state.sold(name, keep_3star=is_excess_dup)
@@ -1352,7 +1548,7 @@ class DeployPlanner:
             if not only_preferred:
                 # Off-plan isolated 1* not currently offered as a duplicate in shop
                 if not is_protected and not is_plan and not is_avoided:
-                    method = self._execute_sell(cx, cy, shot)
+                    method = self._execute_sell(cx, cy, shot, elixir_before=elixir_before)
                     logger.info(f"[SELL] sold off-synergy {name} from bench[{idx}] via {method}")
                     state.sold(name)
                     empty_slots.add(idx)
@@ -1380,14 +1576,23 @@ class DeployPlanner:
                 protected_slots.add(idx)
 
             self.adb.tap(*PANEL_CLOSE_TAP)
-            time.sleep(0.12)
+            if is_fast_transport(self.adb):
+                wait_for_frame(
+                    self.adb,
+                    lambda f: f is None or self.reader.identify_unit(f) is None,
+                    timeout_s=0.35,
+                    poll_s=0.05,
+                    min_wait_s=0.06,
+                )
+            else:
+                time.sleep(0.12)
 
         if fallback_candidate is not None:
             _, idx, cx, cy, name = fallback_candidate
-            self.adb.tap(cx, cy)
-            time.sleep(0.25)
-            shot = self.adb.screenshot()
-            method = self._execute_sell(cx, cy, shot)
+            shot, fb_name = _inspect_slot(cx, cy)
+            if fb_name == "__battle__":
+                return None
+            method = self._execute_sell(cx, cy, shot, elixir_before=elixir_before)
             logger.info(f"[SELL] sold {name} from bench[{idx}] via {method}")
             state.sold(name)
             empty_slots.add(idx)

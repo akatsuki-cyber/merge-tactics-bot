@@ -93,7 +93,9 @@ ORB_MIN_ASPECT = 0.72
 ORB_MAX_ASPECT = 1.38
 # Cooldown avoids re-tapping orbs already flying into the elixir bar
 ORB_TAP_COOLDOWN = 1.6
-ORB_DEDUP_RADIUS = 30
+ORB_DEDUP_RADIUS = 48
+ORB_FLIGHT_CORRIDOR_PX = 55
+ORB_FLIGHT_COOLDOWN = 0.90
 
 # "Fase de despliegue" / "Fase de batalla" label (top left)
 PHASE_LABEL_RECT = (0, 190, 300, 260)

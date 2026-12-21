@@ -25,6 +25,7 @@ from config.board_layout import BENCH_CELLS, PANEL_CLOSE_TAP, PLAYER_HEX_ROWS
 from config.traits import TROOP_TRAITS
 from config.unit_roles import PREFERRED_HEXES, combat_power, troop_role
 from core.placement_solver import solve_placement_sim
+from core.ui_wait import is_fast_transport, wait_for_frame
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +130,18 @@ class BoardManager:
         our_units = self.reader.board_units(screen)
         our_power = sum(u.star * u.star for u in our_units)
 
+        t_opp = time.monotonic()
         self.adb.tap(*matchup["opp_center"])
-        time.sleep(0.38)
-        opp_shot = self.adb.screenshot()
-        enemies = self.reader.enemy_units_detected(opp_shot)
+        opp_shot, enemies_res = wait_for_frame(
+            self.adb,
+            lambda f: self.reader.enemy_units_detected(f) or None,
+            timeout_s=0.80,
+            poll_s=0.05,
+            min_wait_s=0.16,
+            after_ts=t_opp,
+            fallback_sleep_s=0.38,
+        )
+        enemies = enemies_res or []
 
         # Live Blackjack scouting: identify highest-star enemy troops strictly
         # capped by `effective_max_id` and `identify_budget`.
@@ -161,12 +170,29 @@ class BoardManager:
                 opp_copies[name] = opp_copies.get(name, 0) + copies
 
         # Always return immediately to our own board!
+        t_back = time.monotonic()
         self.adb.tap(*matchup["self_center"])
-        time.sleep(0.30)
-        back_shot = self.adb.screenshot()
+        back_shot, _ = wait_for_frame(
+            self.adb,
+            lambda f: bool(self.reader.board_units(f)) if our_units else (f is not None),
+            timeout_s=0.75,
+            poll_s=0.05,
+            min_wait_s=0.12,
+            after_ts=t_back,
+            fallback_sleep_s=0.30,
+        )
         if back_shot is not None and not self.reader.board_units(back_shot) and our_units:
+            t_back2 = time.monotonic()
             self.adb.tap(*matchup["self_center"])
-            time.sleep(0.25)
+            wait_for_frame(
+                self.adb,
+                lambda f: bool(self.reader.board_units(f)),
+                timeout_s=0.60,
+                poll_s=0.05,
+                min_wait_s=0.10,
+                after_ts=t_back2,
+                fallback_sleep_s=0.25,
+            )
 
         state.scouted_round = state.round_num
         if not enemies:
@@ -224,13 +250,29 @@ class BoardManager:
 
     def _identify_cell(self, x, y):
         """Tap a unit cell, read its troop portrait via SIFT, and close the panel."""
+        t_tap = time.monotonic()
         self.adb.tap(x, y)
-        time.sleep(0.22)
-        shot = self.adb.screenshot()
-        name = self.reader.identify_unit(shot)
+        _, name = wait_for_frame(
+            self.adb,
+            lambda f: self.reader.identify_unit(f),
+            timeout_s=0.65,
+            poll_s=0.07,
+            min_wait_s=0.10,
+            after_ts=t_tap,
+            fallback_sleep_s=0.22,
+        )
         if name is not None:
             self.adb.tap(*PANEL_CLOSE_TAP)
-            time.sleep(0.12)
+            if is_fast_transport(self.adb):
+                wait_for_frame(
+                    self.adb,
+                    lambda f: f is None or self.reader.identify_unit(f) is None,
+                    timeout_s=0.35,
+                    poll_s=0.06,
+                    min_wait_s=0.06,
+                )
+            else:
+                time.sleep(0.12)
         return name
 
     def _drag(self, x1, y1, x2, y2, duration_ms=DRAG_DURATION_MS):
@@ -470,34 +512,51 @@ class BoardManager:
                 )
                 # Aim slightly below hex centre (troop feet/base) where Merge Tactics
                 # reliably accepts bench->board swap drops.
+                t_drag1 = time.monotonic()
                 self._drag(bx, by + BENCH_GRAB_DY, tx, ty + 16, duration_ms=DRAG_DURATION_MS)
                 swapped_ok = True
                 if time.time() < deadline - 0.5:
-                    check_shot = self.adb.screenshot()
-                    if check_shot is not None and self.reader.phase(check_shot) == "deploy":
-                        after_units = self.reader.board_units(check_shot)
-                        still_low = any(
+                    def _swap_settled(f):
+                        if f is None:
+                            return True
+                        if self.reader.phase(f) != "deploy":
+                            return True
+                        after_u = self.reader.board_units(f)
+                        return not any(
                             u.row == target.row and u.col == target.col and u.star < bu.star
-                            for u in after_units
+                            for u in after_u
                         )
-                        if still_low:
-                            # Retry directly onto the troop body derived from its live
-                            # health bar (immune to row-2 vs row-3 nearest-hex snapping!).
-                            retry_x = int(target.bar_x + 30) if target.bar_x else tx
-                            retry_y = int(target.bar_y + 118) if target.bar_y else (ty + 28)
-                            logger.info(
-                                f"[BOARD] star swap retry (slower drag to body): "
-                                f"bench[{bu.slot_idx}] -> hex({target.row},{target.col}) "
-                                f"({retry_x},{retry_y})"
-                            )
-                            self._drag(bx, by - 30, retry_x, retry_y, duration_ms=680)
-                            retry_shot = self.adb.screenshot()
-                            if retry_shot is not None and self.reader.phase(retry_shot) == "deploy":
-                                retry_units = self.reader.board_units(retry_shot)
-                                swapped_ok = not any(
-                                    u.row == target.row and u.col == target.col and u.star < bu.star
-                                    for u in retry_units
-                                )
+
+                    _, settled1 = wait_for_frame(
+                        self.adb,
+                        _swap_settled,
+                        timeout_s=0.65,
+                        poll_s=0.05,
+                        min_wait_s=0.08 if is_fast_transport(self.adb) else 0.0,
+                        after_ts=t_drag1,
+                        fallback_sleep_s=0.0,
+                    )
+                    if not settled1:
+                        # Retry directly onto the troop body derived from its live
+                        # health bar (handles tall troops snapped from row 3 -> row 2).
+                        retry_x = int(target.bar_x + 30) if target.bar_x else tx
+                        retry_y = min(1210, int(target.bar_y + 128)) if target.bar_y else (ty + 28)
+                        logger.info(
+                            f"[BOARD] star swap retry (slower drag to body): "
+                            f"bench[{bu.slot_idx}] -> hex({target.row},{target.col}) "
+                            f"({retry_x},{retry_y})"
+                        )
+                        t_drag2 = time.monotonic()
+                        self._drag(bx, by - 30, retry_x, retry_y, duration_ms=680)
+                        _, swapped_ok = wait_for_frame(
+                            self.adb,
+                            _swap_settled,
+                            timeout_s=0.70,
+                            poll_s=0.05,
+                            min_wait_s=0.08 if is_fast_transport(self.adb) else 0.0,
+                            after_ts=t_drag2,
+                            fallback_sleep_s=0.0,
+                        )
                 used_board_hexes.add((target.row, target.col))
                 if swapped_ok:
                     used_bench_slots.add(bu.slot_idx)
