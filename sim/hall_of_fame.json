@@ -1,0 +1,51 @@
+{
+  "entries": [
+    {
+      "generation": 0,
+      "id": "gen0_p1_champion",
+      "metrics": {
+        "avg_place": 2.23,
+        "avg_trophies": 7.7,
+        "n": 200,
+        "top1": 29.5,
+        "top2": 61.5
+      },
+      "note": "Initial validated incumbent (CHAMPION_WEIGHTS + TurnSearchPlanner v2)",
+      "search_config": {
+        "denial_min_cost": 4,
+        "denial_min_elixir_buffer": 2,
+        "denial_min_round": 5,
+        "enable_dead_copy_gate": true,
+        "enable_denial": false,
+        "enable_pool_cycle_gate": false,
+        "enable_star_spike_order": true,
+        "min_cycle_merge_prob": 0.08,
+        "odds_tiebreak_weight": 6.0
+      },
+      "weights": {
+        "all_in_hp_threshold": 4,
+        "chase_3star_bonus": 0.0,
+        "late_game_round": 5,
+        "max_cycle_buys": 3,
+        "mid_game_reserve": 2,
+        "min_new_score": 3.0,
+        "rich_high_cost_late": 5,
+        "rich_high_cost_mid": 8,
+        "rk_loss_rounds": 1,
+        "rk_pivot_elixir": 10,
+        "rk_r1_max_buys": 1,
+        "rk_r1_max_cost": 3,
+        "sell_weak_c_merges": true,
+        "w_board_link": 1.0,
+        "w_carry_link": 2.5,
+        "w_cost_penalty": 0.15,
+        "w_goblin_econ": 4.0,
+        "w_plan": 1.5,
+        "w_threshold": 10.0,
+        "w_tier": 1.2
+      }
+    }
+  ],
+  "schema_version": 1,
+  "updated_at": "2026-12-21 03:00:16"
+}

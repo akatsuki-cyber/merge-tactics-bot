@@ -1,0 +1,78 @@
+{
+    "season": 12,
+    "source": "https://mergetactics.gg/troops",
+    "fetched": "2026-12-09",
+    "note": "Season 12 pool (29 troops). CrownStats still ranks Season 11, so this list comes from Merge Tactics GG.",
+    "tiers": {
+        "S": [
+            "mega_knight",
+            "musketeer"
+        ],
+        "A": [
+            "executioner",
+            "giant_skeleton",
+            "dark_prince",
+            "princess",
+            "pekka",
+            "bandit",
+            "valkyrie",
+            "magic_archer",
+            "skeleton_king",
+            "boss_bandit",
+            "golden_knight"
+        ],
+        "B": [
+            "dart_goblin",
+            "archer_queen",
+            "witch",
+            "giant",
+            "goblin_machine",
+            "firecracker",
+            "royal_giant",
+            "bomber",
+            "knight",
+            "spear_goblin",
+            "mini_pekka"
+        ],
+        "C": [
+            "goblin_demolisher",
+            "archer",
+            "goblin",
+            "barbarian"
+        ],
+        "D": [
+            "royal_ghost"
+        ]
+    },
+    "order": [
+        "mega_knight",
+        "musketeer",
+        "executioner",
+        "giant_skeleton",
+        "dark_prince",
+        "princess",
+        "pekka",
+        "bandit",
+        "valkyrie",
+        "magic_archer",
+        "skeleton_king",
+        "boss_bandit",
+        "golden_knight",
+        "dart_goblin",
+        "archer_queen",
+        "witch",
+        "giant",
+        "goblin_machine",
+        "firecracker",
+        "royal_giant",
+        "bomber",
+        "knight",
+        "spear_goblin",
+        "mini_pekka",
+        "goblin_demolisher",
+        "archer",
+        "goblin",
+        "barbarian",
+        "royal_ghost"
+    ]
+}
