@@ -1,0 +1,490 @@
+"""
+Low-latency headless `scrcpy` H.264 stream + persistent input shell transport.
+
+Replaces blocking `adb exec-out screencap | gzip -1` (~250-400 ms per frame)
+with a live in-memory H.264 stream decoded via PyAV (`< 5 ms` frame reads) and
+a persistent `adb shell` input pipe (eliminates ~150 ms Windows `adb.exe`
+process-spawn overhead on every tap/swipe).
+
+Automatically falls back to `ADBController` whenever `scrcpy-server` or `av`
+is unavailable or the stream disconnects, so existing setups never break.
+"""
+
+import atexit
+import glob
+import logging
+import os
+import random
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+
+import cv2
+
+from core.adb_controller import ADBController
+
+logger = logging.getLogger(__name__)
+
+REMOTE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
+
+
+def find_scrcpy_server():
+    """Locate `(server_path, version_str)` for the installed `scrcpy` binary, or `(None, None)`."""
+    candidates = []
+    env_srv = os.environ.get("SCRCPY_SERVER_PATH", "").strip()
+    if env_srv and os.path.isfile(env_srv):
+        candidates.append(env_srv)
+
+    which_exe = shutil.which("scrcpy")
+    if which_exe:
+        near = os.path.join(os.path.dirname(os.path.realpath(which_exe)), "scrcpy-server")
+        if os.path.isfile(near):
+            candidates.append(near)
+
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        pattern = os.path.join(
+            local_app,
+            "Microsoft",
+            "WinGet",
+            "Packages",
+            "Genymobile.scrcpy*",
+            "*",
+            "scrcpy-server",
+        )
+        candidates.extend(sorted(glob.glob(pattern), reverse=True))
+
+    for srv in candidates:
+        version = _detect_scrcpy_version(srv)
+        if version:
+            return srv, version
+    return None, None
+
+
+def _detect_scrcpy_version(server_path):
+    """Infer exact `scrcpy` version (`X.Y.Z`) matching `server_path`."""
+    folder = os.path.dirname(server_path)
+    exe = os.path.join(folder, "scrcpy.exe" if os.name == "nt" else "scrcpy")
+    if os.path.isfile(exe):
+        try:
+            res = subprocess.run(
+                [exe, "--version"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5,
+            )
+            m = re.search(r"scrcpy\s+(\d+\.\d+(?:\.\d+)?)", res.stdout + res.stderr)
+            if m:
+                return m.group(1)
+        except Exception:
+            pass
+    m = re.search(r"v(\d+\.\d+(?:\.\d+)?)", folder)
+    return m.group(1) if m else None
+
+
+class ScrcpyController(ADBController):
+    """Drop-in low-latency upgrade to `ADBController` using headless `scrcpy-server`."""
+
+    def __init__(
+        self,
+        adb_path,
+        serial=None,
+        max_fps=30,
+        bit_rate=12_000_000,
+        local_port=None,
+        start_stream=True,
+        persistent_shell=True,
+    ):
+        super().__init__(adb_path, serial=serial)
+        self.max_fps = int(max_fps)
+        self.bit_rate = int(bit_rate)
+        self.local_port = local_port or random.randint(27200, 27900)
+        self._scid = f"{random.randint(1, 0x7FFFFFFF):08x}"
+        self._server_proc = None
+        self._sock = None
+        self._reader_thread = None
+        self._stop_event = threading.Event()
+        self._cond = threading.Condition()
+        self._latest_frame = None
+        self._latest_ts = 0.0
+        self._latest_seq = 0
+        self._stream_alive = False
+        self._target_size = None  # optional (w, h) sanity resize if stream differs
+
+        # Persistent shell pipe for fast tap/swipe without Windows adb.exe spawn lag
+        self._use_persistent_shell = bool(persistent_shell)
+        self._shell_lock = threading.Lock()
+        self._shell_proc = None
+
+        self._closed = False
+        atexit.register(self.close)
+
+        if start_stream and self.serial:
+            self.start_scrcpy()
+            if self._use_persistent_shell:
+                self._start_input_shell()
+
+    @property
+    def stream_active(self):
+        return bool(self._stream_alive and self._latest_frame is not None)
+
+    def connect(self) -> bool:
+        """Reconnect ADB serial and (re)start the headless scrcpy stream."""
+        if not self.serial:
+            self.serial = self._detect_serial()
+        if not self.serial:
+            return False
+        if not self._stream_alive:
+            self.start_scrcpy()
+        if self._use_persistent_shell and self._shell_proc is None:
+            self._start_input_shell()
+        return True
+
+    def start_scrcpy(self, wait_first_frame_s=4.5) -> bool:
+        """Push & launch headless `scrcpy-server`, connect TCP H.264 stream, wait for frame 1."""
+        if not self.serial:
+            return False
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            logger.warning("[SCRCPY] PyAV (`av`) not installed; falling back to ADB screencap")
+            return False
+
+        srv_path, version = find_scrcpy_server()
+        if not srv_path or not version:
+            logger.warning("[SCRCPY] scrcpy-server binary not found; falling back to ADB screencap")
+            return False
+
+        self.stop_scrcpy()
+        self._stop_event.clear()
+
+        try:
+            push = subprocess.run(
+                self._adb_cmd("push", srv_path, REMOTE_SERVER_PATH),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=15,
+            )
+            if push.returncode != 0:
+                logger.warning(f"[SCRCPY] adb push failed: {push.stderr.strip()}")
+                return False
+
+            # Android 14+ enforces read-only DEX/JAR for app_process (DCL security);
+            # without chmod 0444, ART immediately aborts the server process!
+            subprocess.run(
+                self._adb_cmd("shell", "chmod", "0444", REMOTE_SERVER_PATH),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+
+            fwd = subprocess.run(
+                self._adb_cmd(
+                    "forward",
+                    f"tcp:{self.local_port}",
+                    f"localabstract:scrcpy_{self._scid}",
+                ),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10,
+            )
+            if fwd.returncode != 0:
+                logger.warning(f"[SCRCPY] adb forward failed: {fwd.stderr.strip()}")
+                return False
+
+            server_cmd = self._adb_cmd(
+                "shell",
+                f"CLASSPATH={REMOTE_SERVER_PATH}",
+                "app_process",
+                "/",
+                "com.genymobile.scrcpy.Server",
+                version,
+                f"scid={self._scid}",
+                "log_level=error",
+                "tunnel_forward=true",
+                "audio=false",
+                "control=false",
+                "raw_stream=true",
+                "video_codec=h264",
+                f"max_fps={self.max_fps}",
+                f"video_bit_rate={self.bit_rate}",
+            )
+            self._server_proc = subprocess.Popen(
+                server_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            # Retry TCP connect until server binds its localabstract socket
+            sock = None
+            deadline = time.monotonic() + 3.5
+            while time.monotonic() < deadline:
+                if self._server_proc.poll() is not None:
+                    err = (self._server_proc.stderr.read() or b"").decode(errors="replace").strip()
+                    logger.warning(f"[SCRCPY] server exited early: {err}")
+                    self.stop_scrcpy()
+                    return False
+                try:
+                    s = socket.create_connection(("127.0.0.1", self.local_port), timeout=1.0)
+                    s.settimeout(1.0)
+                    # scrcpy tunnel_forward sends 1 dummy byte as soon as server accepts
+                    first = s.recv(1)
+                    if first:
+                        sock = s
+                        break
+                    s.close()
+                except OSError:
+                    time.sleep(0.08)
+
+            if sock is None:
+                logger.warning("[SCRCPY] timed out waiting for H.264 socket")
+                self.stop_scrcpy()
+                return False
+
+            self._sock = sock
+            self._stream_alive = True
+            self._reader_thread = threading.Thread(
+                target=self._decode_loop, name="scrcpy-h264-reader", daemon=True
+            )
+            self._reader_thread.start()
+
+            with self._cond:
+                got_frame = self._cond.wait_for(
+                    lambda: self._latest_frame is not None or not self._stream_alive,
+                    timeout=wait_first_frame_s,
+                )
+            if not got_frame or self._latest_frame is None:
+                # Some devices wait for a screen redraw to emit the first keyframe:
+                # nudge with a harmless status check or short wait.
+                logger.warning("[SCRCPY] no initial H.264 frame received; falling back to ADB")
+                self.stop_scrcpy()
+                return False
+
+            fh, fw = self._latest_frame.shape[:2]
+            logger.info(
+                f"[SCRCPY] live H.264 stream active ({fw}x{fh} @ {self.max_fps}fps, "
+                f"v{version}, port={self.local_port})"
+            )
+            return True
+        except Exception as e:
+            logger.warning(f"[SCRCPY] startup error ({e}); falling back to ADB screencap")
+            self.stop_scrcpy()
+            return False
+
+    def _decode_loop(self):
+        """Continuously parse raw Annex-B H.264 from TCP socket into BGR numpy frames."""
+        import av
+
+        codec = av.CodecContext.create("h264", "r")
+        codec.thread_type = "AUTO"
+        sock = self._sock
+        try:
+            while not self._stop_event.is_set() and sock is not None:
+                try:
+                    chunk = sock.recv(65536)
+                except socket.timeout:
+                    if self._server_proc is not None and self._server_proc.poll() is not None:
+                        break
+                    continue
+                if not chunk:
+                    break
+                for packet in codec.parse(chunk):
+                    try:
+                        frames = codec.decode(packet)
+                    except av.AVError:
+                        continue
+                    for frame in frames:
+                        bgr = frame.to_ndarray(format="bgr24")
+                        now = time.monotonic()
+                        with self._cond:
+                            self._latest_frame = bgr
+                            self._latest_ts = now
+                            self._latest_seq += 1
+                            self._cond.notify_all()
+        except Exception as e:
+            if not self._stop_event.is_set():
+                logger.debug(f"[SCRCPY] decode loop ended: {e}")
+        finally:
+            with self._cond:
+                self._stream_alive = False
+                self._cond.notify_all()
+
+    def stop_scrcpy(self):
+        """Shut down H.264 stream, server process, and port forward."""
+        self._stop_event.set()
+        self._stream_alive = False
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        if self._server_proc is not None:
+            try:
+                self._server_proc.terminate()
+                self._server_proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self._server_proc.kill()
+                except Exception:
+                    pass
+            self._server_proc = None
+        if self.serial:
+            try:
+                subprocess.run(
+                    self._adb_cmd("forward", "--remove", f"tcp:{self.local_port}"),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        with self._cond:
+            self._latest_frame = None
+            self._latest_ts = 0.0
+            self._cond.notify_all()
+
+    # --- Persistent ADB shell for low-latency input commands ---
+
+    def _start_input_shell(self):
+        with self._shell_lock:
+            self._close_input_shell_locked()
+            try:
+                self._shell_proc = subprocess.Popen(
+                    self._adb_cmd("shell"),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=0,
+                )
+            except Exception as e:
+                logger.debug(f"[SCRCPY] persistent shell failed: {e}")
+                self._shell_proc = None
+
+    def _close_input_shell_locked(self):
+        if self._shell_proc is not None:
+            try:
+                self._shell_proc.terminate()
+            except Exception:
+                pass
+            self._shell_proc = None
+
+    def _run_shell_fast(self, cmd_str, timeout_s=4.0) -> bool:
+        """Execute a single Android shell command over the persistent pipe."""
+        if not self._use_persistent_shell:
+            return False
+        marker = f"__AGY_{random.randint(100000, 999999)}__"
+        with self._shell_lock:
+            if self._shell_proc is None or self._shell_proc.poll() is not None:
+                self._close_input_shell_locked()
+                try:
+                    self._shell_proc = subprocess.Popen(
+                        self._adb_cmd("shell"),
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        bufsize=0,
+                    )
+                except Exception:
+                    self._shell_proc = None
+                    return False
+            proc = self._shell_proc
+            try:
+                payload = f"{cmd_str}; echo {marker}\n".encode("utf-8")
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+                deadline = time.monotonic() + timeout_s
+                buf = b""
+                m_bytes = marker.encode("utf-8")
+                while time.monotonic() < deadline:
+                    line = proc.stdout.readline()
+                    if not line:
+                        self._close_input_shell_locked()
+                        return False
+                    buf += line
+                    if m_bytes in line:
+                        return True
+                self._close_input_shell_locked()
+                return False
+            except Exception:
+                self._close_input_shell_locked()
+                return False
+
+    # --- TransportBackend + ADBController overrides ---
+
+    def screenshot(self, fresh_after_ts=None, max_wait_s=0.12):
+        """Return latest BGR frame from live H.264 stream (< 5ms) or fall back to ADB."""
+        if self._stream_alive:
+            with self._cond:
+                if fresh_after_ts is not None and self._latest_ts < fresh_after_ts:
+                    self._cond.wait_for(
+                        lambda: self._latest_ts >= fresh_after_ts or not self._stream_alive,
+                        timeout=max(0.01, float(max_wait_s)),
+                    )
+                frame = self._latest_frame
+            if frame is not None:
+                return frame.copy()
+        return super().screenshot()
+
+    def tap(self, x, y):
+        if self._run_shell_fast(f"input tap {int(x)} {int(y)}"):
+            return
+        super().tap(x, y)
+
+    def tap_many(self, points, delay_s=0.04):
+        if not points:
+            return
+        if len(points) == 1:
+            self.tap(*points[0])
+            return
+        cmds = [f"input tap {int(x)} {int(y)}" for x, y in points]
+        sep = f" && sleep {delay_s:.2f} && " if delay_s > 0 else " && "
+        if self._run_shell_fast(sep.join(cmds)):
+            return
+        super().tap_many(points, delay_s=delay_s)
+
+    def swipe(self, x1, y1, x2, y2, duration_ms=220):
+        cmd = f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}"
+        if self._run_shell_fast(cmd, timeout_s=max(4.0, duration_ms / 1000.0 + 2.5)):
+            return
+        super().swipe(x1, y1, x2, y2, duration_ms=duration_ms)
+
+    def tap_and_screenshot(self, x, y, wait_s=0.14):
+        if self.stream_active:
+            self.tap(x, y)
+            t_after = time.monotonic()
+            if wait_s > 0:
+                time.sleep(wait_s)
+            return self.screenshot(fresh_after_ts=t_after, max_wait_s=0.10)
+        return super().tap_and_screenshot(x, y, wait_s=wait_s)
+
+    def swipe_and_screenshot(self, x1, y1, x2, y2, duration_ms=180, wait_s=0.12):
+        if self.stream_active:
+            self.swipe(x1, y1, x2, y2, duration_ms=duration_ms)
+            t_after = time.monotonic()
+            if wait_s > 0:
+                time.sleep(wait_s)
+            return self.screenshot(fresh_after_ts=t_after, max_wait_s=0.12)
+        return super().swipe_and_screenshot(
+            x1, y1, x2, y2, duration_ms=duration_ms, wait_s=wait_s
+        )
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.stop_scrcpy()
+        with self._shell_lock:
+            self._close_input_shell_locked()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
