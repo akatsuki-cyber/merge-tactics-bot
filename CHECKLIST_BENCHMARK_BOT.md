@@ -1,22 +1,22 @@
-# Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs SOTA)
+# Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
-> **Date de l'audit** : 2026-12-21  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal)  
-> **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines vision/input Android), et (3) le code réel du dépôt local (`README.md`, `REPRISE_PROJET.md`, `ROADMAP_STOCKFISH.md`, `core/`, `config/`, `sim/`).
+> **Date de la dernière mise à jour** : 2026-12-21 (soir, post-Phases 1–3 & 15+ matchs live)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main @ ea4a22c`, **82/82 tests OK**)  
+> **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
 
 ## 0. Légende & Échelle d'évaluation
 
 ### Statuts de la checklist
-- `[x]` — **Validé & présent** dans le code local (vérifié dans le dépôt).
-- `[~]` — **Partiellement implémenté** (base fonctionnelle présente, mais couverture incomplète ou non validée en live).
-- `[ ]` — **Absent** (à construire ou écart assumé).
+- `[x]` — **Validé & présent** dans le code local (vérifié en tests et/ou en live).
+- `[~]` — **Partiellement implémenté** (base fonctionnelle présente, mais calibration/couverture à finir).
+- `[ ]` — **Absent** (écart identifié vers le niveau « Stockfish »).
 
 ### Niveaux de référence
-- **N1 — Standard Web (*Merge Tactics* public)** : ce que propose l'existant open-source *Merge Tactics* ([`AdriaGual/merge-tactics-bot`](https://github.com/AdriaGual/merge-tactics-bot), datasets [Roboflow Universe](https://universe.roboflow.com/), trackers/planners comme [mergetacticsbuild.com](https://mergetacticsbuild.com/), [`merge-tactics-tracker`](https://github.com/andrelsjunior/merge-tactics-tracker), [`merge-tactics-vue`](https://github.com/wai-doi/merge-tactics-vue)).
-- **N2 — Avancé (dépasse l'existant *Merge Tactics*)** : ingénierie de compétition propre à un fork sérieux (modélisation probabiliste exacte, simulateur headless, télémétrie, tests statistiques hors-échantillon).
-- **N3 — SOTA / « Stockfish » (aligné sur les meilleurs bots TFT / CR / mobiles)** : [`sacha9214/clash-ai`](https://github.com/sacha9214/clash-ai), [`silverlight6/TFTMuZeroAgent`](https://github.com/silverlight6/TFTMuZeroAgent), [`MielPopsssssss/TFT_GOAT`](https://github.com/MielPopsssssss/TFT_GOAT), [`manhua-man/tft-bot`](https://github.com/manhua-man/tft-bot), streaming `scrcpy`, search/RL profond.
+- **N1 — Standard Web (*Merge Tactics* public)** : [`AdriaGual/merge-tactics-bot`](https://github.com/AdriaGual/merge-tactics-bot), datasets [Roboflow Universe](https://universe.roboflow.com/), trackers/planners ([mergetacticsbuild.com](https://mergetacticsbuild.com/), [`merge-tactics-tracker`](https://github.com/andrelsjunior/merge-tactics-tracker), [`merge-tactics-vue`](https://github.com/wai-doi/merge-tactics-vue)).
+- **N2 — Avancé (dépasse l'existant *Merge Tactics*)** : ingénierie de compétition (pool hypergéométrique exact, simulateur calibré Sim-to-Real, CMA-ES, télémétrie EV, CI/tests).
+- **N3 — SOTA / « Stockfish » (auto-battler & mobile gaming)** : [`sacha9214/clash-ai`](https://github.com/sacha9214/clash-ai), [`silverlight6/TFTMuZeroAgent`](https://github.com/silverlight6/TFTMuZeroAgent), [`MielPopsssssss/TFT_GOAT`](https://github.com/MielPopsssssss/TFT_GOAT), [`manhua-man/tft-bot`](https://github.com/manhua-man/tft-bot), `scrcpy` + YOLO temps réel + contrôle binaire + surrogate neuronal + MCTS/Expectimax + RL/PBT.
 
 ---
 
@@ -27,196 +27,194 @@
 | **Bot *Merge Tactics* direct** | [`AdriaGual/merge-tactics-bot`](https://github.com/AdriaGual/merge-tactics-bot) | Python, OpenCV (template/SIFT), ADB, CLI headless, UI espagnole `900x1600`, plan fixe 6 troupes, *merge-first*, orbes, quêtes de leader. | Pas de tracker de pool partagé, pas de scouting ennemi, pas de simulateur, pas de solveur de placement, pas de télémétrie EV, dépendance langue ES + résolution fixe. |
 | **Datasets CV *Merge Tactics*** | Roboflow Universe (`merge-tactics-board-v2`, `Merge Tactics Card Detection`, `merge-tactics-shop`, `Merge Tactics AI`) | Bounding boxes annotées exportables YOLOv8/v9/v11 pour cartes du shop et unités sur le plateau. | Souvent figés sur d'anciennes saisons ; qualité variable selon les skins et effets visuels. |
 | **Compagnons / Trackers** | [mergetacticsbuild.com](https://mergetacticsbuild.com/), [`andrelsjunior/merge-tactics-tracker`](https://github.com/andrelsjunior/merge-tactics-tracker), [`wai-doi/merge-tactics-vue`](https://github.com/wai-doi/merge-tactics-vue) | Tier lists dynamiques, synergies, leaderboards Top 10k, suivi de placements via deltas de trophées sur l'API officielle Clash Royale. | Outils d'analyse passive (aucune boucle de jeu autonome). |
-| **Bots Clash Royale SOTA** | [`sacha9214/clash-ai`](https://github.com/sacha9214/clash-ai), [`mcp-scrcpy-vision`](https://github.com/invidtiv/mcp-scrcpy-vision), [`scrcpy-mcp`](https://github.com/JuanCF/scrcpy-mcp) | Serveur `scrcpy` (flux H.264 30–60 FPS, latence ~30–50 ms), socket binaire d'injection d'inputs, YOLO temps réel + OpenCV ROIs. | Complexité d'intégration supérieure à `adb screencap` (`av`/`ffmpeg`). |
+| **Bots Clash Royale SOTA** | [`sacha9214/clash-ai`](https://github.com/sacha9214/clash-ai), [`mcp-scrcpy-vision`](https://github.com/invidtiv/mcp-scrcpy-vision), [`scrcpy-mcp`](https://github.com/JuanCF/scrcpy-mcp) | Serveur `scrcpy` (flux H.264 30–60 FPS, latence ~20–50 ms), socket binaire d'injection d'inputs, YOLO temps réel + OpenCV ROIs. | Complexité d'intégration supérieure à `adb screencap` (`av`/`ffmpeg`). |
 | **Bots Auto-battler RL SOTA (TFT)** | [`silverlight6/TFTMuZeroAgent`](https://github.com/silverlight6/TFTMuZeroAgent), [`MielPopsssssss/TFT_GOAT`](https://github.com/MielPopsssssss/TFT_GOAT), [`manhua-man/tft-bot`](https://github.com/manhua-man/tft-bot) | Moteur headless rapide (Rust/C++/Python), `PettingZoo`, `MaskablePPO` (action masking), `MuZero` (*self-play* + *frame stacking*), surrogate neuronal de combat. | Coût de fidélité simulateur élevé ; sensibilité extrême aux artefacts du simulateur (*reward hacking*). |
 | **Contexte anti-triche / ToS** | Politique *Safe and Fair Play* Supercell & vagues de bans rapportées ([timesaver.gg](https://timesaver.gg/)) | Supercell sanctionne activement les bots tiers, scripts ADB et exploits de lobbies bots (bans définitifs et rollbacks leaderboard). | **Risque critique** sur tout compte principal si l'automatisation viole les CGU. |
 
 ---
 
-## 2. Scorecard globale — Où se situe ton bot aujourd'hui ?
+## 2. Scorecard globale — Où se situe ton bot aujourd'hui ? (Évolution 2026-12-21)
 
-| Domaine | N1 (Standard Web *Merge Tactics*) | N2 (Avancé) | N3 (SOTA Auto-battler) | Verdict honnête |
+| Domaine | N1 (Standard Web) | N2 (Avancé) | N3 (Stockfish / SOTA) | Verdict honnête (après Phases 1–3) |
 |---|:---:|:---:|:---:|---|
-| 1. Architecture & Ingénierie | 100 % | 100 % | ~55 % | Très propre et modulaire (`config/core/sim/tests/utils`). |
-| 2. Transport Android (Capture & Input) | 100 % | ~80 % | 0 % | `gzip-1` + fusion `tap_and_screenshot` excellents pour ADB, mais aucun `scrcpy`. |
-| 3. Vision par ordinateur (Perception) | 100 % | ~75 % | ~20 % | SIFT parallèle + étoiles + orbes + portraits solides ; zéro YOLO/OCR, langue ES & `900x1600`. |
-| 4. Modélisation des règles & Pool | 100 % | ~90 % | ~50 % | `PoolTracker` hypergéométrique exact ; manque modificateurs et multi-leaders. |
-| 5. Stratégie, Économie & Recherche | 100 % | ~80 % | ~20 % | `TurnSearchPlanner` v2 validé OOS ; pas encore de vrai Beam/Expectimax profond ni RL. |
-| 6. Scouting & Placement tactique | 100 % | ~85 % | ~25 % | Scouting R4+ SIFT + `PlacementSolver` `4×5` ; pas encore de micro-sim 2D des placements. |
-| 7. Simulateur & Calibration statistique | 100 % | ~90 % | ~35 % | `tournament_lab.py` + `z-score` apparié ; simulateur encore Python (non Rust/C++), vérités terrain à finir. |
-| 8. Optimisation / IA / Self-Play | 100 % | ~75 % | ~20 % | `(1+λ)` évolutif + Hall of Fame ; pas encore CMA-ES, PPO ou MuZero. |
-| 9. Télémétrie, Autopsie & Monitoring | 100 % | ~95 % | ~40 % | `rounds.jsonl` + `stats_report.py` + `autopsy_rounds.py` ; pas de UI web ni d'API officielle CR. |
-| 10. Résilience, Multi-device & Scalabilité | ~70 % | ~40 % | 0 % | `run_tablet.py` sûr (`wm size reset`), mais pas d'auto-reconnect ADB ni multi-instances. |
+| 1. Architecture & Ingénierie | 100 % | 100 % | ~75 % | Modulaire, **82/82 tests OK**, Git initialisé (`main`), CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`. |
+| 2. Transport Android (Capture & Input) | 100 % | 100 % | **~70 %** | **Saut majeur** : `scrcpy` v5.0.1 H.264 headless + PyAV (**`50,8×` plus rapide**, `22 ms` vs `1133 ms`) + shell persistant (`16 ms`). Manquent `wait_until()` événementiel (remplaçant les `sleep()` fixes) et socket de contrôle binaire `scrcpy`. |
+| 3. Vision par ordinateur (Perception) | 100 % | ~85 % | ~25 % | SIFT rapide, étoiles alliées + rouges ennemies corrigées, 21 templates récompenses (`team_size.png` inclus), 10 captures modificateurs R1. **Plafond actuel** : zéro YOLO (pas d'état plateau complet en 0 tap) ni OCR modificateurs. |
+| 4. Modélisation des règles & Pool | 100 % | ~95 % | ~55 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons 0-synergie + garde `3★` strict. Manquent modificateurs live et belief state sur les 3 adversaires. |
+| 5. Stratégie, Économie & Recherche | 100 % | **95 %** | ~40 % | `TurnSearchPlanner` v2 + **`GEN1_CMA_WEIGHTS`** (`+10,11` troph/m, `Top2 = 67,4%` sur 2 000 seeds fraîches, $z=+2,92/+3,13$) + `BeamSearch` base. Manquent Expectimax multi-tours avec surrogate neuronal, ICM (équité tournoi) et RL (`MaskablePPO`/MuZero). |
+| 6. Scouting & Placement tactique | 100 % | ~90 % | ~45 % | Scouting anti-morts + `PlacementSolver` avec **micro-sim 2D `8×5`**, pull-back immédiat `back`, swaps orientés rôle. Plafonne à cause du scout partiel (`1–2` noms vs YOLO complet) et du timing `scrcpy`. |
+| 7. Simulateur & Calibration statistique | 100 % | **100 %** | ~50 % | **`tournament_lab.py` validé Sim-to-Real** (**`88,9%` W/L, `MAE 0,99 PV`, `biais -0,34 PV`** sur Phase 2 ; `33` manches réelles cumulées). Reste Python pur (`51,6 lobbies/s`, pas encore Rust/C++). |
+| 8. Optimisation / IA / Self-Play | 100 % | **95 %** | ~40 % | **CMA-ES 23 gènes** + Hall of Fame multi-cœurs validé ($z=+4,20$ holdout, $z=+2,92/+3,13$ OOS). Pas encore PBT co-évolutif multi-leaders ni RL profond. |
+| 9. Télémétrie, Autopsie & Monitoring | 100 % | **100 %** | ~55 % | `rounds.jsonl` (avec `copies` par étape), `stats_report.py`, `autopsy_rounds.py` (EV), `calibrate_lab.py` (complétion par puissance), `cr_api_sync.py`. Pas de UI web temps réel. |
+| 10. Résilience, Multi-device & Scalabilité | 100 % | ~80 % | ~20 % | `BotWatchdog` (`frozen_frame`/`stale_round`/`reconnect`), `--matches N` exact, `wm size reset` fiable, `scrcpy` fallback ADB. Pas de multi-instances ni recovery popups serveur. |
 | 11. Humanisation / Anti-détection (audit) | — | 0 % | 0 % | **Totalement absent** (inputs linéaires/déterministes). Voir avertissement § 3.11. |
 
-> **Constat central** : sur le **cerveau stratégique, la rigueur statistique et la télémétrie**, ton bot dépasse déjà très largement tout ce qui est public en ligne sur *Merge Tactics*. Ses vraies faiblesses par rapport à l'état de l'art général sont : (1) la couche **transport/vision** (`adb screencap` au lieu de `scrcpy`, pas de YOLO/OCR, ES/`900x1600`), (2) la **vérité terrain live** (seulement 6 matchs enregistrés avant le dernier lot de correctifs, ADB absent sur ce PC), (3) la **profondeur algorithmique** (pas encore Expectimax/Beam multi-étapes ni micro-sim 2D de combat pour le placement), et (4) la **couverture méta** (un seul leader optimisé, modificateurs de ligue absents).
+> **Constat actualisé** : le bot est désormais un **N2+ solide déjà partiellement N3** (`scrcpy` 50×, micro-sim 2D, CMA-ES promu OOS, simulateur calibré à `88,9%` W/L). Le saut **prototype → niveau « Stockfish »** ne passe plus par du bricolage de seuils : il repose sur **4 verrous structurels** détaillés en § 4 : (1) **synchronisation événementielle `wait_until()` sous `scrcpy`** (qui corrige immédiatement les `0` `fast-swipe` et `24` `bench full` du test live), (2) **YOLO nano ONNX** (perception 100% du plateau/banc/ennemis en 0 tap, fin définitive des dérives d'état), (3) **Surrogate neuronal `< 0,5 ms` + Expectimax/ICM multi-tours + Modificateurs R1**, et (4) **Moteur Rust (`PyO3`) ×200 + Ligue PBT / `MaskablePPO`**.
 
 ---
 
-## 3. Checklist ultra-détaillée par pilier
+## 3. Checklist ultra-détaillée par pilier (actualisée)
 
 ### 3.1 Architecture & Qualité logicielle
-- `[x]` **[N1]** Boucle principale *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
-- `[x]` **[N1]** Exécution headless en CLI (`python bot.py`, `--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`).
-- `[x]` **[N1]** Séparation stricte des données de configuration (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`).
-- `[x]` **[N2]** Suite de tests unitaires automatisés couvrant logique, vision/rapports, pool, recherche, placement, self-play et autopsie (**50/50 tests OK**).
-- `[x]` **[N2]** Documentation opérationnelle et gouvernance d'itération (`README.md`, `REPRISE_PROJET.md`, `ROADMAP_STOCKFISH.md`, `sim/README.md`).
-- `[x]` **[N2]** Bascule A/B live intégrée (`--planner {greedy,search}` tracé dans `logs/rounds.jsonl`).
-- `[ ]` **[N3]** Découplage complet en worker asynchrone (calcul de décision + perception en parallèle des animations ADB de `280–460 ms` — **P4**).
-- `[ ]` **[N3]** Interface de contrôle/monitoring web ou tray légère (start/stop, état temps réel, courbes EV, alertes templates inconnus).
+- `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
+- `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
+- `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
+- `[x]` **[N2]** Suite de tests automatisés (**82/82 tests OK**, 15 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search}`, `--transport {auto,scrcpy,adb}`).
+- `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
+- `[ ]` **[N3]** Machine à états UI événementielle (`wait_until(predicate)` sur le flux `scrcpy` 30 FPS au lieu de `time.sleep()` fixes).
+- `[ ]` **[N3]** Interface de monitoring web légère (état live, courbes EV, alerte templates/modificateurs inconnus).
 
 ---
 
 ### 3.2 Transport Android — Capture & Injection d'inputs
-- `[x]` **[N1]** Connexion ADB automatique multi-endpoints BlueStacks (`127.0.0.1:5555`, `:5556`, `:5565`) + override `ADB_SERIAL` / `ADB_ENDPOINTS` / `ADB_AUTO_CONNECT`.
-- `[x]` **[N1]** Fallback de capture `screencap -p` (PNG) opérationnel.
-- `[x]` **[N2]** Capture accélérée `exec-out "screencap | gzip -1"` + `zlib.decompress` (~2,2× plus rapide que raw RGBA, ~0,30 s en `900x1600`).
-- `[x]` **[N2]** Commandes fusionnées `tap_and_screenshot()` et `swipe_and_screenshot()` (1 seul spawn `adb.exe` + shell Android par action, gain ~200–300 ms/achat).
-- `[x]` **[N2]** Batch d'actions `tap_many()` pour ramasser plusieurs orbes en 1 appel ADB.
-- `[x]` **[N2]** Gestion propre d'une tablette physique (`run_tablet.py` passe `1600x2560 → 900x1600` et restaure `wm size reset` via `atexit`/`finally`/`Ctrl+C`).
-- `[~]` **[N2]** ADB fonctionnel sur le poste courant (noté **absent du `PATH`** sur ce PC dans l'audit P0 — à installer pour tests live).
-- `[ ]` **[N3]** Pipeline **`scrcpy` serveur H.264** (`av`/`ffmpeg`) pour un flux 30–60 FPS à ~30–50 ms de latence au lieu de ~300 ms (`adb screencap`).
-- `[ ]` **[N3]** Injection d'événements via le **socket de contrôle binaire `scrcpy`** (ou écriture bas niveau `/dev/input/event*`) pour supprimer complètement la latence `adb shell input`.
+- `[x]` **[N1]** Connexion ADB automatique + `screencap -p` fallback.
+- `[x]` **[N2]** `exec-out "screencap | gzip -1"`, `tap_and_screenshot()`, `swipe_and_screenshot()`, `tap_many()`, `run_tablet.py` (`wm size reset`).
+- `[x]` **[N2]** ADB v37.0.4 (`Google.PlatformTools`) + `scrcpy` v5.0.1 + PyAV v19.1.0 opérationnels sur le PC.
+- `[x]` **[N3]** **Flux `scrcpy` serveur H.264 headless (`core/scrcpy_controller.py`)** (`chmod 0444` Android 14 DCL, `12 Mbps`, `900×1600 @ 30fps`, **`50,8×` plus rapide** qu'ADB `screencap`, fallback ADB transparent).
+- `[x]` **[N3]** **Shell ADB persistant** intégré (`16,1 ms`/commande vs `~220 ms` par spawn Windows `adb.exe`).
+- `[~]` **[N3]** **Calibration des délais UI sous `scrcpy`** : le test live 5 matchs a révélé que `fast-swipe` (`0` réussi), `_sell_bench_unit` (`24` `bench full`), `_identify_cell` et `results_placement` lisaient des frames trop tôt (avant fin d'animation Android). **Priorité immédiate #1.**
+- `[ ]` **[N3]** Injection d'événements via le **socket de contrôle binaire `scrcpy`** (`control=true`, `INJECT_TOUCH_EVENT`) pour des taps/drags `< 5 ms` et ultra-précis sans `input swipe`.
 
 ---
 
 ### 3.3 Vision par ordinateur & Perception de l'état de jeu
-- `[x]` **[N1]** Détection des phases de jeu (déploiement, bataille, fin de partie, écran de récompenses).
-- `[x]` **[N1]** Lecture du shop (3 cartes + coût + détection de la flèche verte de fusion `is_merge`).
-- `[x]` **[N1]** Lecture du badge d'élixir doré et collecte des orbes sur l'arène (vert, cyan, magenta, or) avec filtrage HSV anti-herbe.
-- `[x]` **[N1]** Lecture des templates de boutons (`Batalla`, `Vender`, `Jugar de nuevo`, `Abandonar`).
-- `[x]` **[N2]** Identification SIFT optimisée (`nfeatures=180`, pré-tri HSV `0,1 ms`, limité aux 29 troupes actives Saison 12) + parallélisation `ThreadPoolExecutor(3)` (**48–64 ms** vs 255 ms).
-- `[x]` **[N2]** Lecture fine des **étoiles (`1★..3★`) alliées ET ennemies** avec ROI à gauche de la barre de vie (anti-confusion armures grises type PEKKA `1★`).
-- `[x]` **[N2]** Lecture continue du **chrono de déploiement** (`deploy_time_ratio`, `0,2 ms`, invariant à la durée du round 20 s / 40 s).
-- `[x]` **[N2]** Détection des **PV exacts (`1..10`)**, des **cases vides** du banc et des hexagones (`is_hex_empty`), et du **classement final `#1..#4`** (`results_placement`).
-- `[x]` **[N2]** Détection indépendante des chiffres pour l'icône de quête dorée (`quest_icon`) et reconnaissance template + SIFT des offres de récompenses (`templates/rewards/`).
-- `[x]` **[N2]** Repérage du **prochain adversaire** (`top_bar_matchup`, halo cyan vs rose) et identification de portrait de leader (`dagger_duchess.png`).
-- `[x]` **[N2]** Outils de capture/diagnostic vision (`utils/diagnose.py`, `utils/card_sync.py`, sauvegarde auto des icônes inconnues `debug_images/rewards/`).
-- `[~]` **[N2]** Bibliothèque de portraits de leaders (`templates/rulers/`) : seule **`dagger_duchess.png`** est calibrée (manquent Roi Barbare, Impératrice Spirituelle, Reine Gobeline, Elixir Loong, Duchesse classique, etc.).
-- `[~]` **[N2]** Bibliothèque de récompenses (`templates/rewards/`) : 16 fichiers présents, mais de nouvelles icônes `unknown_*.png` peuvent encore apparaître en live.
-- `[ ]` **[N2]** Support **multi-langues** (au moins anglais + français en plus de l'espagnol).
-- `[ ]` **[N2]** Coordonnées **relatives / normalisées** (indépendantes du ratio et de la résolution fixe `900x1600`).
-- `[ ]` **[N3]** Détection **YOLO (YOLOv8/v11)** fine-tunée (ex. datasets Roboflow *Merge Tactics* + captures live Saison 12) pour identifier simultanément **toutes** les unités alliées et ennemies sur le plateau malgré animations, VFX et superpositions.
-- `[ ]` **[N3]** **OCR moderne** (ex. PaddleOCR / EasyOCR / modèle léger ONNX) pour lire dynamiquement les modificateurs de ligue, noms de troupes, coûts et compteurs de PV sans templates rigides.
-- `[ ]` **[N3]** Détection live du **modificateur de ligue** en Round 1 et de l'**inventaire d'équipements** (et sur quelles unités ils sont équipés).
+- `[x]` **[N1]** Détection phases, shop (3 cartes + coût + `is_merge`), élixir, orbes, boutons.
+- `[x]` **[N2]** SIFT parallèle (`ThreadPoolExecutor(3)`), chrono `deploy_time_ratio`, PV `1..10`, cases vides, `results_placement` `#1..#4`, `quest_icon`, `top_bar_matchup` anti-morts (`dead_slots`).
+- `[x]` **[N2]** Lecture étoiles `1★..3★` alliées ET **barres rouges ennemies corrigées** (`is_enemy=True`, marge `6 px`, dominance argent).
+- `[x]` **[N2]** Bibliothèque `templates/rewards/` enrichie (**21 templates**, dont `team_size.png`, `equipment_harpoon/cloak/shield.png`, `trait_emblem_clan/goblin.png`) + protection anti-flash blanc à l'ouverture (`0,55 s` + retry).
+- `[x]` **[N2]** Helpers de coordonnées relatives (`to_normalized_point`, `scale_point`, `scale_rect`) et squelette `config/locales.py` (`es`/`en`/`fr`).
+- `[~]` **[N2]** Capture automatique des **modificateurs R1** (`debug_images/modifiers/r1_*.png`, **10 captures** dont `Negocios Fructíferos`), reconnaissance automatique à brancher ; `templates/rulers/` à compléter au-delà de `dagger_duchess.png` ; 1er équipement légendaire T3 capturé (`unknown_1797871312_1.png` = `legendary_equipment_lance.png`).
+- `[ ]` **[N3]** **Modèle YOLOv8n / v11n ONNX (`< 10 ms`)** entraîné sur captures réelles Saison 12 : détecte **toutes** les unités (nom + étoile + position exacte) sur notre plateau, notre banc et le plateau ennemi en **0 tap** (supprime définitivement toute dérive de `state.copies` et tout scout partiel !).
+- `[ ]` **[N3]** **OCR léger ONNX** (modificateurs, noms/PV, multi-langues `es/en/fr` sans templates rigides).
+- `[ ]` **[N3]** Lecture de l'**inventaire d'équipements** (quels items sont possédés et sur quelle troupe les glisser).
 
 ---
 
 ### 3.4 Modélisation des règles, Économie & Pool partagé
-- `[x]` **[N1]** Tables saisonnières alignées (29 troupes actives, coûts en élixir, 2 traits par troupe, seuils `2/4/6`, exclusion des troupes uniquement débloquables par quête).
-- `[x]` **[N1]** Mise à jour semi-automatisée de la tier list (`utils/fetch_tier_list.py` → `config/season_tier.json`).
-- `[x]` **[N2]** **`PoolTracker` exact** (`core/pool_tracker.py`) avec comptes réels par coût `{2: 8, 3: 6, 4: 4, 5: 4}`, exclusion du shop visible et des troupes verrouillées (`LOCKED_TROOPS`).
-- `[x]` **[N2]** Probabilités **hypergéométriques exactes** de tirage sans remise (`draw_prob`, `hit_prob_in_refreshes`, `expected_shop_merge_prob`, `next_star_odds`).
-- `[x]` **[N2]** Modélisation du **cycle économique Gobelin à lances** (`spear_goblin` : `2★` vendu `5 + 1` fusion = `+2` profit pur) et de la mécanique `merge_sell`.
-- `[~]` **[N2]** **Vérification des règles patchées contre le jeu réel** : plusieurs hypothèses de `sim/tournament_lab.py` restent à confirmer via `logs/rounds.jsonl` (règle `is_summon` / `is_dummy` pour **Undead**, multiplicateurs d'étoiles exacts, stats `1★` réelles, effets exacts d'équipements).
-- `[ ]` **[N2]** **Détection & prise en compte des modificateurs de ligue** (actuellement retirés du lab et non lus en live) : *Chaos Chaos*, *Coaching*, *Pandora's Bench*, modificateurs de leader, etc.
-- `[ ]` **[N2]** **Suivi multi-adversaires complet du pool** : aujourd'hui, `PoolTracker` reçoit uniquement le snapshot partiel (max `4` unités) du *prochain* adversaire en R4+ ; un tracker SOTA maintient une croyance (*belief state*) sur les **3 adversaires** et libère les copies dès qu'un joueur est éliminé.
-- `[ ]` **[N3]** Détection/mise à jour automatique des **équilibrages (patchs)** via scraping structuré + alertes de dérive si le winrate simulé diverge du winrate live.
+- `[x]` **[N1]** Tables Saison 12 alignées (29 troupes, coûts, traits, seuils `2/4/6`, `LOCKED_TROOPS`, `fetch_tier_list.py`).
+- `[x]` **[N2]** **`PoolTracker` hypergéométrique exact** + `eliminate_opponent()` + `prune_stale_opponents()`.
+- `[x]` **[N2]** Gestion des **doublons 0-synergie sur le plateau** (`_duplicate_board_hexes()`, `excess_sell_bench`, `sold(..., keep_3star=True)`), protection visuelle des `2★/3★` sur banc, et blocage strict de la 5e copie morte sur `3★`.
+- `[x]` **[N2]** Cycle économique `spear_goblin` (`+2` profit pur) et `merge_sell`.
+- `[~]` **[N2]** **Modificateurs de ligue** : 10 captures réelles collectées (dont `Negocios Fructíferos` : vente → +1 élixir manche suivante), à détecter en R1 et modéliser dans `strategy.py` et `tournament_lab.py`.
+- `[ ]` **[N3]** **Belief state bayésien sur les 3 adversaires vivants** (suivi continu des 3 plateaux + estimation d'élixir/synergies adverses, libération exacte à chaque KO).
+- `[ ]` **[N3]** Détection automatique de dérive de patch (alerte si `calibrate_lab.py` dévie > 15 % sur 15 manches).
 
 ---
 
 ### 3.5 Stratégie, Décision & Recherche intra-tour
-- `[x]` **[N1]** Stratégie *merge-first* et respect d'une composition cible cohérente issue de la tier list saisonnière.
-- `[x]` **[N1]** Gestion multi-phases (déploiement / bataille / récompenses / fin de match) et collecte de quêtes de leader.
-- `[x]` **[N2]** Courbe **Roi Royal** dédiée (perte contrôlée R1, pivot permanent R2, exception anti-**Duchesse des Dagues** détectée en R1).
-- `[x]` **[N2]** **Priorité absolue `3★` immédiate** (`copies == 3`) avec autorisation de vendre n'importe quelle `1★` du banc pour la financer.
-- `[x]` **[N2]** Protection anti-piège (`dead_copy_gate` bloquant une 3e copie morte lorsque le pool ne peut plus finir `3★`, et interdiction Tier D `royal_ghost`).
-- `[x]` **[N2]** **`TurnSearchPlanner` v2** (`core/turn_search.py`), sous-classe monotone de `DeployPlanner` validée hors-échantillon (`2 000` seeds × 2 modes : `mixed +0,35 troph/m`, `legacy +0,40 troph/m`, 4/4 tranches positives).
-- `[x]` **[N2]** **Vente éclair (`fast-swipe`)** et gestion stricte du budget chrono (coupure des cycles payants à `< 18 %`, réserve `13 %` pour `BoardManager`, urgence `3★` jusqu'à `3 %`).
-- `[x]` **[N2]** Ordre optimal des **Quêtes de Leader** validé par tournoi causal apparié (`steady_income` remonté `#5 → #2` en T1, `team_size` `#1` en T3).
-- `[~]` **[N2]** **Denial / Hate-drafting** : implémenté dans `TurnSearchPlanner` mais désactivé par défaut car négatif à 4 joueurs (`-0,22 troph/m`, `z = -1,31`) ; **reste à valider spécifiquement en finale 1v1** (`denial_only_1v1=True`).
-- `[~]` **[N2]** **Multi-Rulers** : seul `royale_king` a un profil finement optimisé (+ profil générique `standard`). Manquent profils dédiés pour *Spirit Empress*, *Goblin Queen*, *Elixir Loong*, *Barbarian King*, *Battle Machine*, *Dagger Duchess*.
-- `[ ]` **[N2]** **Pivots dynamiques souples** : sortir d'un plan figé dès qu'une synergie est fortement contestée dans le pool (au lieu de s'accrocher au plan initial).
-- `[ ]` **[N3]** **Vrai solveur intra-tour (Beam Search / Expectimax, `< 50 ms`)** évaluant des séquences complètes `(acheter, vendre, roller, garder élixir)` avec une fonction de valeur rigoureuse :
+- `[x]` **[N1]** Stratégie *merge-first*, composition cible, gestion quêtes.
+- `[x]` **[N2]** Courbe **Roi Royal** + exception anti-**Duchesse des Dagues** R1 + profils multi-leaders de base (`barbarian_king`, `spirit_empress`, `dagger_duchess`).
+- `[x]` **[N2]** **Priorité `0` absolue `3★`/`4★`**, `dead_copy_gate`, interdiction Tier D `royal_ghost`, denial 1v1 tranché définitivement (`enable_denial=False`, `n=2 000`).
+- `[x]` **[N2]** **`TurnSearchPlanner` v2 + `GEN1_CMA_WEIGHTS`** (`+10,11` troph/m, `Top2 = 67,4%` sur `2 000` seeds fraîches, $z = +2,92$ `mixed` / $z = +3,13$ `league`).
+- `[x]` **[N2]** Quêtes contextuelles (`round_num`, `hp`) et `core/beam_search.py` (base validée non-régressive sur `2 000` seeds).
+- `[ ]` **[N3]** **Vrai Expectimax / MCTS intra-tour (`< 50 ms`) avec Surrogate neuronal** évaluant des séquences complètes `(buy, sell, roll, hold, pivot)` via :
 
 $$V(\text{état}) = w_{\text{combat}} \cdot \mathbb{E}[\text{duel}] + w_{\text{econ}} \cdot E_{\text{net}} + w_{\text{out}} \cdot \mathbb{E}[\text{fusion / synergie}] - w_{\text{risk}} \cdot \mathbb{P}(\text{KO})$$
 
-- `[ ]` **[N3]** **Quêtes contextuelles** $Q(r \mid \text{manche}, \text{PV}, \text{copies}, \text{synergies})$ au lieu d'une table de priorité quasi-statique + **affectation optimale des équipements** par unité.
-- `[ ]` **[N3]** **Politique apprise (RL)** : `MaskablePPO` (masquage dynamique des actions illégales, cf. `TFT_GOAT` / `manhua-man/tft-bot`) ou **Stochastic MuZero** avec *frame stacking* (cf. `TFTMuZeroAgent`).
+- `[ ]` **[N3]** **ICM / Équité de tournoi (Top 2 vs Top 1)** : adapter l'agressivité (All-In préservation PV vs greedy `3★` pour `#1`) selon les PV des 4 joueurs restants dans la barre supérieure.
+- `[ ]` **[N3]** **Pivots dynamiques souples** pilotés par la contestation réelle du pool (abandonner un plan contesté dès R3) + **affectation optimale des équipements** sur le meilleur carry (et non aléatoire).
+- `[ ]` **[N3]** **Politique apprise (RL)** : `MaskablePPO` (action masking dynamique) ou **Stochastic MuZero** avec *frame stacking*.
 
 ---
 
 ### 3.6 Scouting & Placement tactique
-- `[x]` **[N1]** Placement de base par rôle (tanks devant, distance derrière).
-- `[x]` **[N2]** **Scouting live R4+** (`BoardManager.scout_next_opponent`) : clic portrait rose, mesure `heavy_side` / `backline_side` / `enemy_power` + signal `scout_threat_high` déclenchant l'All-In, puis retour immédiat sur notre plateau.
-- `[x]` **[N2]** **Scouting des noms ennemis via SIFT** (jusqu'à `4` unités triées par étoiles décroissantes, budget `2,2 s`) alimentant à la fois `PlacementSolver` et `PoolTracker.update_opponent()`.
-- `[x]` **[N2]** **Solveur géométrique `4×5`** (`core/placement_solver.py`, `< 10 ms`) : miroir `heavy_side`, *corner-dodge* des carries, bonus distance *Blaster*, alignement *Assassin* sur `backline_side`, pénalités anti-AoE et anti-perforation, swaps minimaux (`≤ 2` drags).
-- `[x]` **[N2]** **Triple verrou anti-écrasement `2★/3★`** + retry visuel auto (`460 ms → 560 ms`) sur les drags plateau.
-- `[~]` **[N2]** **Couverture du scouting** : limité à `4` unités du *prochain* adversaire (en R4+ et si chrono `≥ 50 %`). Les 2 autres adversaires vivants et les rounds 1–3 ne sont pas scannés pour le pool.
-- `[ ]` **[N3]** **Placement par micro-simulation 2D** : évaluer 15–30 placements candidats directement dans un moteur de combat rapide (`~25–50 ms`) pour maximiser le winrate exact puis les PV préservés (au lieu d'une heuristique géométrique pure).
-- `[ ]` **[N3]** **Anti-scout / Juke en finale 1v1** : ne placer ou déplacer le carry / les assassins que dans les dernières secondes du chrono pour empêcher un adversaire humain (ou bot) de contre-placer.
+- `[x]` **[N1]** Placement de base par rôle.
+- `[x]` **[N2]** **Scouting live R4+ anti-morts** (`top_bar_matchup` rejette les portraits éliminés) + budget temps serré R5/R6.
+- `[x]` **[N2]** **Swaps orientés rôle** (`star_swap` tanks devant / ranged derrière) + **pull-back immédiat** si un `value_swap` place un `back` en `row 0–1` + retrait automatique des doublons plateau.
+- `[x]` **[N3]** **Placement par micro-simulation 2D (`8×5`)** (`simulate_layout_2d` / `solve_placement_sim` dans `core/placement_solver.py`, branché dans `BoardManager`).
+- `[~]` **[N2]** Fiabilité des drags `row=2` (`hex(2,0)` encore `5` échecs sur 5 matchs sous `scrcpy`) et couverture scouting (`4/28` manches nommées sous `scrcpy` à cause de `_identify_cell` trop rapide).
+- `[ ]` **[N3]** **Scouting 100 % passif en 0 tap via YOLO** sur les 3 adversaires vivants + **Anti-scout / Juke en finale 1v1** (déplacer carry/assassins dans les 3 dernières secondes).
 
 ---
 
 ### 3.7 Simulateur & Validation statistique
-- `[x]` **[N2]** **Simulateur unifié** `sim/tournament_lab.py` (29 troupes, 12 traits patchés 8 déc., équipements, quêtes T1/T2/T3, mode `mixed` 3 archétypes parmi 6 + `legacy`).
-- `[x]` **[N2]** **Élimination des biais de simulation** : flux RNG séparés (`_seed_for` pour `shop`, `pairing`, `starter`, `quests`), tirage d'initiative équitable, tie-break aléatoire (fin du biais `Side A`).
-- `[x]` **[N2]** **Discipline statistique stricte** : comparaison appariée par seeds, calcul d'erreur standard et `z-score`, validation hors-échantillon (`n = 1 000..2 000`), porte de promotion **`|z| ≥ 2,5`** (t'a déjà sauvé d'un faux signal sur `CHAMPION_WEIGHTS` à `n = 500`).
-- `[x]` **[N2]** **Ablations isolées** avant merge (`spike_only`, `dead_gate_only`, `cycle_gate_only`, `denial_only`).
-- `[~]` **[N2]** **Fidélité Sim-to-Real** : l'écart entre le simulateur et les vraies parties (statistiques `1★`, DPS effectif des capacités, pathfinding, *Frenzy Time*, `is_summon`/`is_dummy` Undead) n'est **pas encore calibré automatiquement** à partir de `logs/rounds.jsonl`.
-- `[ ]` **[N3]** **Cœur de simulation compilé (Rust / C++ / Numba)** : passer de ~85 lobbies/s (Python pur) à **5 000–50 000 lobbies/s** (cf. `manhua-man/tft-bot`) pour débloquer le RL à grande échelle et le Beam Search avec rollouts.
-- `[ ]` **[N3]** **Modèle *surrogate* neuronal de combat** (cf. `TFT_GOAT`) entraîné sur les vrais résultats de duels (`logs/rounds.jsonl` + sim haute fidélité) pour prédire instantanément $\mathbb{P}(\text{win})$ et la perte de PV attendue en `< 1 ms`.
+- `[x]` **[N2]** **`sim/tournament_lab.py`** unifié, sans biais Side A, RNG par flux, mémoïsation `lru_cache` (`51,6 lobbies/s`), porte statistique stricte $|z| \ge 2,5$ sur `n ≥ 1 500–2 000`.
+- `[x]` **[N2]** **Calibration Sim-to-Real validée (`utils/calibrate_lab.py`)** avec complétion des scouts partiels par partition exacte de `enemy_power` : **`88,9%` W/L (`8/9`), `MAE = 0,99 PV`, `biais = -0,34 PV`** en Phase 2 (`33` manches réelles cumulées).
+- `[ ]` **[N3]** **Cœur simulateur compilé en Rust (`PyO3` / `maturin`) ou Cython** : passer de `51,6 lobbies/s` à **`5 000–20 000 lobbies/s`** (`×100–×400`).
+- `[ ]` **[N3]** **Surrogate neuronal de combat (`< 0,5 ms`/duel)** entraîné sur `tournament_lab.py` + pondération live (`logs/rounds.jsonl`).
 
 ---
 
 ### 3.8 Optimisation automatique & Self-Play
-- `[x]` **[N2]** Infrastructure **`sim/self_play.py`** + **`sim/hall_of_fame.json`** (`gen0_p1_champion`) multi-cœurs (`ProcessPoolExecutor`, safe Windows).
-- `[x]` **[N2]** Espace génétique de **23 gènes** couvrant `StrategyWeights` (16), `TurnSearchConfig` (1) et `PowerWeights` (6 — incluant la sélection du plateau).
-- `[x]` **[N2]** Porte de promotion anti-surapprentissage (`z ≥ +2,5` en holdout + non-régression contre le Hall of Fame) et log de diff exact par gène (`format_genome_diff`).
-- `[~]` **[N2]** 1re campagne exécutée (`gen=6, pop=6`, holdout `+0,86 ± 0,85`, `z = +1,02`, non promu comme attendu). **Besoin de campagnes plus longues** une fois le simulateur calibré sur le live (et surtout après éventuelle accélération Rust/Numba).
-- `[ ]` **[N3]** Optimiseur de covariance adaptative (**CMA-ES** / OpenAI-ES) remplaçant la mutation gaussienne `(1+λ)` pour capturer les corrélations entre gènes (ex. `w_threshold` ↔ `w_carry_link` ↔ `mid_game_reserve`).
-- `[ ]` **[N3]** **Ligue co-évolutive (Population-Based Training / exploiters)** entraînant des adversaires adaptatifs (ex. Roi Barbare, Impératrice Spirituelle, Duchesse des Dagues) afin d'éviter un optimum fragile contre une méta fixe.
+- `[x]` **[N2]** `sim/self_play.py` multi-cœurs (`23` gènes) + `sim/hall_of_fame.json` (`gen0` → `gen1_es_1797868765`).
+- `[x]` **[N3]** **Optimiseur CMA-ES (`SimpleCMAES`)** ayant promu **`gen1`** à **$z = +4,20$** en holdout (`n=1 500`) et confirmé à **$z = +2,92$ (`mixed`) / $z = +3,13$ (`league`)** sur `n=2 000` seeds totalement fraîches.
+- `[ ]` **[N3]** **Ligue co-évolutive (PBT + Exploiter Agents multi-leaders)** (Roi Barbare, Impératrice Spirituelle, Duchesse des Dagues) et **RL (`MaskablePPO` / MuZero)** sur cœur Rust.
 
 ---
 
 ### 3.9 Télémétrie, Autopsie & Observabilité
-- `[x]` **[N1]** Logging runtime local détaillé pour le debug.
-- `[x]` **[N2]** **Tableau de bord CLI** (`utils/stats_report.py` / `voir_stats.bat`) : KPIs, tendances, top synergies/troupes/quêtes, filtres (`--last`, `--ruler`, `--since`), export `--csv`, mode `--demo`.
-- `[x]` **[N2]** **Télémétrie structurée par manche** (`logs/rounds.jsonl`, `schema_version: 1`) : `match_id`, `planner`, `hp_start/end/delta`, `result`, `final_place`, `buys`, `sells`, `decision_trace`, `board_actions`, `copies`, `active_synergies`, `rewards_taken`, `scout_intel`.
-- `[x]` **[N2]** **CLI d'autopsie EV post-match** (`utils/autopsy_rounds.py`) : détecte pertes `≤ -4 PV`, `spear_merge`/`3★` manquées et achats de 3e copie morte.
-- `[~]` **[N2]** **Volume de données live insuffisant** : seulement **6 matchs** documentés avant les 4 derniers correctifs ; cible P4 = **30 matchs consécutifs** (`Top 2 ≥ 65–70 %`, détection classement `#1..#4` = `100 %`).
-- `[ ]` **[N2]** **Synchronisation avec l'API officielle Clash Royale** (façon [`merge-tactics-tracker`](https://github.com/andrelsjunior/merge-tactics-tracker)) pour recouper les placements détectés par vision avec les deltas de trophées réels (vérité terrain 100 % fiable).
-- `[ ]` **[N3]** **Autopsie EV différentielle automatique** : rejouer chaque `decision_trace` live dans le solveur offline (P1/P2) pour lister automatiquement le **Top 3 des erreurs les plus coûteuses en EV** et les erreurs de vision après chaque partie.
+- `[x]` **[N2]** `utils/stats_report.py`, `logs/rounds.jsonl` (avec `copies` par étape), `utils/autopsy_rounds.py` (`TOP 3 ERREURS EV`), `utils/calibrate_lab.py`, `utils/cr_api_sync.py`.
+- `[~]` **[N2]** Volume live : **~15 matchs** aujourd'hui (**33 manches calibrées**), cap vers **30 matchs propres post-fix `scrcpy`** (`Top 2 ≥ 65–70 %`, classement `#1..#4` = `100 %`).
+- `[ ]` **[N3]** Dashboard web temps réel + recoupement automatique API Clash Royale (`CR_API_TOKEN`) post-match.
 
 ---
 
 ### 3.10 Résilience, Exploitation & Déploiement
-- `[x]` **[N1]** Enchaînement autonome de parties (`Batalla → combat → Jugar de nuevo`).
-- `[x]` **[N2]** Garde-fous sur les crashes/interruptions (`run_tablet.py` restaure la résolution tablette même sur `Ctrl+C`, lanceur de secours `reinitialiser_tablette.bat`).
-- `[ ]` **[N2]** **Reprise automatique sur incident** : reconnexion ADB si câble instable, détection écran figé / pop-up serveur / maintenance / déconnexion Wi-Fi / mise à jour Clash Royale et relance propre de l'application.
-- `[ ]` **[N2]** **Détection de session infinie / boucle bloquée** (*watchdog* : alerte ou stop si aucun changement de manche après $N$ minutes).
-- `[ ]` **[N2]** **Support multi-appareils / multi-instances** pilotés en parallèle par un orchestrateur (ex. benchmarking live A/B `greedy` vs `search` sur deux instances).
-- `[ ]` **[N3]** **CI/CD locale ou GitHub Actions** exécutant automatiquement la suite `tests/` + une régression rapide sur `tournament_lab.py` à chaque commit stratégique.
+- `[x]` **[N2]** `BotWatchdog` (`frozen_frame`, `stale_round`, `reconnect`/`stop`), `run_tablet.py` (`wm size reset`), `--matches N` exact, CI GitHub Actions prête.
+- `[~]` **[N2]** Reprise sur popups serveur / maintenance / déconnexion Wi-Fi / relance app Clash Royale non encore automatisée ; dépôt Git local prêt à être poussé sur GitHub privé (`gh repo create`).
+- `[ ]` **[N2]** Support multi-appareils / multi-instances en parallèle (A/B live simultané).
 
 ---
 
 ### 3.11 Humanisation, Sécurité & Conformité ToS *(Audit factuel)*
 > [!WARNING]
-> Automatiser Clash Royale viole les **Conditions d'Utilisation / Safe and Fair Play Policy** de Supercell (risque de ban permanent, y compris par détection comportementale sur ADB/émulateur). Ce bloc ne constitue pas une incitation à contourner un anti-triche : il documente objectivement **l'écart technique entre ton bot et la littérature publique** sur l'automatisation mobile.
+> Automatiser Clash Royale viole les **Conditions d'Utilisation / Safe and Fair Play Policy** de Supercell (risque de ban permanent). Ce bloc documente factuellement l'écart technique sans inciter à contourner un anti-triche.
 
-- `[ ]` **[Audit]** Aucun bruit spatial gaussien sur les coordonnées de clic/drag (`adb shell input tap/swipe` utilise des coordonnées exactes déterministes).
-- `[ ]` **[Audit]** Aucune trajectoire courbe (Bézier) ni profil de vitesse non linéaire (loi de Fitts / *ease-in-out*) sur les drags (`input swipe` est parfaitement linéaire à vitesse constante).
-- `[ ]` **[Audit]** Aucune entropie temporelle sur les durées de maintien (*dwell time*) ni sur les pauses inter-actions / inter-matchs.
-- `[ ]` **[Audit]** Aucune limite de fatigue / planification de sessions (un bot lancé en continu sans pause a une signature temporelle triviale).
-- `[x]` **[Bonne pratique]** Utilisation d'un compte de test isolé recommandée et rappelée dans `README.md`.
+- `[ ]` **[Audit]** Coordonnées déterministes sans bruit spatial ni trajectoires courbes (Bézier / Fitts) ni entropie de pauses/sessions.
+- `[x]` **[Bonne pratique]** Utilisation sur compte de test isolé recommandée.
 
 ---
 
-## 4. Plan d'action priorisé (meilleur ROI pour passer de N2 à N3)
+## 4. Passer du prototype au niveau « Stockfish » — Les 7 percées architecturales
+
+Pour franchir le mur entre « très bon bot heuristique » et **moteur quasi-optimal niveau Stockfish**, voici les 7 chantiers à plus fort levier (ordonnés par impact réel sur le winrate) :
+
+1. **Synchronisation UI événementielle (`wait_until`) + Socket de contrôle binaire `scrcpy`**
+   - *Problème actuel* : `scrcpy` capture en `5–22 ms`, mais le bot utilise encore des `time.sleep()` fixes calibrés pour la lenteur d'ADB (`737 ms`), causant `0` `fast-swipe` et `24` `bench full` sur 5 matchs.
+   - *Solution Stockfish* : remplacer tous les `sleep` post-action par **`wait_until(predicate, timeout_s=0.65, poll_s=0.03)`** sur le flux `scrcpy` 30 FPS (ex. attendre que l'élixir change, que le panneau d'unité apparaisse, que la ligne dorée `#1..#4` apparaisse), puis activer **`control=true`** dans `scrcpy-server` (injection binaire `INJECT_TOUCH_EVENT` `< 5 ms`, drags multi-étapes fluides qui éliminent les échecs `hex(2,0)`).
+   - *Impact* : rétablit immédiatement **100 % des ventes `fast-swipe`**, divise par **3×** le temps d'achat/vente, et rend `max_cycle_buys = 7` de `gen1` réellement exploitable en R5/R6.
+
+2. **Perception 100 % passive en 0 tap via YOLO nano ONNX (`< 10 ms`)**
+   - *Problème actuel* : le bot est « à moitié aveugle » — il doit cliquer sur ses propres unités (`_identify_cell`) pour connaître son plateau/banc, et ne nomme que `1–2` ennemis sur `6` en scout. Conséquence : dérives de `state.copies`, doublons détectés tard, `calibrate_lab.py` contraint de deviner les `4–5` ennemis manquants.
+   - *Solution Stockfish* : fine-tuner un **YOLOv8n / YOLOv11n exporté en ONNX** (`onnxruntime` CPU, `< 10 ms`/frame) sur ~300–500 frames de nos propres parties (`900×1600`) + datasets Roboflow. En **1 passe = 0 tap**, on lit **100 % de notre plateau, de notre banc, des 3 plateaux adverses et des étoiles**.
+   - *Impact* : **zéro dérive d'état** (*ground-truth state grounding*), `PoolTracker` Blackjack à **100 % d'information observable**, et `PlacementSolver` micro-sim 2D alimenté par le vrai board adverse complet !
+
+3. **Détection & exploitation des Modificateurs de Ligue (R1) + Équipements**
+   - *Constat* : nos `10` captures `debug_images/modifiers/r1_*.png` montrent que le modificateur apparaît en grand, centré et net en R1 (ex. *Negocios Fructíferos* : `+1 élixir` par vente au tour suivant).
+   - *Solution Stockfish* : classifier le badge central R1 (`templates/modifiers/` + OCR), passer `state.modifier` au `TurnSearchPlanner` et au `tournament_lab.py`, et activer des politiques spécialisées (ex. sous *Negocios Fructíferos*, acheter/vendre agressivement tous les `cycle` 2-coûts à coût net **0** pour roller quasi gratuitement !). Idem pour **équiper volontairement le bon carry `2★/3★`** au lieu de subir l'affectation par défaut.
+
+4. **Surrogate neuronal de combat (`< 0,5 ms`) + Expectimax / MCTS intra-tour**
+   - *Problème actuel* : `TurnSearchPlanner` décide à horizon 1 (carte par carte) et `BeamSearch` reste bridé par la vitesse de l'évaluateur Python.
+   - *Solution Stockfish* : entraîner un petit réseau **DeepSets / Transformer léger (ONNX, `< 0,5 ms`)** sur `200 000` combats de notre `tournament_lab.py` calibré (en entrée : multiset `(unit_id, star, traits, row)` des deux camps → sortie : `(P(win), E[hp_loss])`). Brancher ce surrogate dans un **Expectimax / Beam Search profondeur 3–4** (`< 40 ms`) qui compare *exactement* : acheter maintenant vs vendre 1 unité pour roller vs économiser pour la manche suivante.
+
+5. **ICM / Équité de tournoi (`Top 2` vs `Top 1`) & Belief State 4 joueurs**
+   - *Constat* : la barre supérieure affiche en permanence les **PV exacts des 4 joueurs**. Jouer à `1 HP` quand deux adversaires sont à `2 HP` (objectif : survivre 1 round = Top 2 assuré) n'appelle pas la même décision que jouer à `7 HP` contre un seul adversaire à `8 HP` (objectif : greedy `3★` pour Top 1).
+   - *Solution Stockfish* : lire les PV des 3 adversaires en `1 ms` dans la barre haute → calculer l'équité de trophées attendue (*ICM*) pour piloter dynamiquement `all_in`, le `reserve`, et les **pivots de comp** dès R3 si un trait est contesté par 2 adversaires.
+
+6. **Moteur simulateur Rust (`PyO3` / `maturin`) ×200 + Ligue PBT / `MaskablePPO`**
+   - *Constat* : `tournament_lab.py` tourne à `51,6 lobbies/s` en Python pur. C'est suffisant pour 23 gènes CMA-ES (`5 min`), mais trop lent pour du RL ou de la co-évolution profonde.
+   - *Solution Stockfish* : réécrire le noyau de combat + shop (`simulate_battle` + boucle lobby) en **Rust exposé via `PyO3`** (`~10 000 lobbies/s`, bit-for-bit testé contre Python), puis entraîner une politique **`MaskablePPO` / MuZero** contre une ligue **PBT + Exploiters multi-leaders** (Roi Royal, Roi Barbare, Impératrice Spirituelle, Duchesse des Dagues).
+
+7. **Contre-placement dynamique & Anti-scout (Juke) en finale 1v1**
+   - Avec `scrcpy` + YOLO (0 tap), lire la formation exacte du finaliste en `0,3 s`, calculer le placement optimal dans `simulate_layout_2d()` en `25 ms`, et exécuter les 1–2 swaps gagnants (dodge AoE / snipe carry par Assassin) dans les **3–4 dernières secondes** du chrono pour empêcher toute réponse humaine.
+
+---
+
+## 5. Plan d'action priorisé (Prochaines étapes concrètes)
 
 | Priorité | Chantier | Effort | Gain attendu | Critère de validation (« Done ») |
 |---|---|---|---|---|
-| **1 — Critique** | **Installer ADB + valider les 30 matchs live** avec `TurnSearchPlanner` et `PlacementSolver` actifs + compléter `templates/rulers/` et `unknown_*.png`. | Faible | **Validation Sim-to-Real** (élimine le risque d'optimiser dans le vide). | `30` matchs dans `logs/rounds.jsonl`, classement `#1..#4` = `100 %`, `Top 2 ≥ 65–70 %`. |
-| **2 — Très élevé** | **Calibrer `tournament_lab.py` sur `logs/rounds.jsonl`** (stats `1★`, Undead/summons, équipements, modificateurs) + recouper via API CR. | Moyen | **Fiabilité des décisions** (supprime les biais du simulateur). | Écart `winrate`/dégâts simulé vs réel documenté et réduit. |
-| **3 — Très élevé** | **Tester le `denial_only_1v1=True` + Solveur intra-tour Beam/Expectimax** (séquences `(buy, sell, roll, hold)` `< 50 ms`). | Élevé | **Vrai saut « Stockfish »** en EV. | `z ≥ +3,0` vs `TurnSearchPlanner` v2 sur `1 000+` seeds inédites. |
-| **4 — Élevé** | **Placement par micro-simulation 2D** (15–30 placements testés dans le moteur de combat) + **YOLO** léger pour scout complet (toutes unités ennemies, sans limite à 4). | Élevé | **+Winrate direct en mid/late game** et fin du plafond SIFT. | Gain mesuré sur `tournament_lab.py` + `≥ 95 %` de détection plateau en live. |
-| **5 — Élevé** | **Cœur simulateur rapide (Rust/Numba) + CMA-ES / `MaskablePPO`** + co-évolution multi-leaders. | Très élevé | **Puissance d'exploration ×100**. | Dépasse le Hall of Fame avec `z ≥ +2,5` sur `2 000+` lobbies holdout. |
-| **6 — Moyen** | **Migration `scrcpy` (H.264 + control socket)** + exécution parallèle calcul/animation (**P4**). | Moyen | Latence divisée par **~6×** (moins de timeouts en fins de round serrées). | `< 50 ms`/frame, `0` timeout sur 30 matchs consécutifs. |
-| **7 — Moyen** | **Watchdog / auto-reconnect ADB + détection modificateurs de ligue (OCR)**. | Moyen | Robustesse sur longues sessions + adaptation méta complète. | Reprise propre sur déconnexion simulée + modificateur logué en R1. |
+| **P0 — Immédiat** | **Corriger les timings `scrcpy` avec `wait_until()`** (`fast-swipe`, `_sell_bench_unit`, `tap_and_screenshot`, `_identify_cell`, `results_placement`, dédup orbes + `legendary_equipment_lance.png`). | Faible (`1–2 h`) | **Débloque immédiatement le vrai potentiel de `scrcpy` + `gen1`** (rétablit `~40%` de ratio ventes et `0` `bench full` artificiel). | Sur 5 matchs `scrcpy` : `fast-swipe > 0`, `sells ≥ 6/m`, `bench full ≤ 2`, `results_placement = 100%`, **Top 2 ≥ 60%**. |
+| **P1 — Très élevé** | **Injection binaire `scrcpy` (`control=true`) + débogage définitif `hex(2,0)`**. | Moyen (`0,5 j`) | Drags `< 5 ms` fluides, **`0` `star swap FAILED`**, tours R5/R6 ultra-rapides (`max_cycle_buys=7`). | `0` échec `star swap` sur 10 matchs consécutifs. |
+| **P2 — Très élevé** | **Détection Modificateurs R1** (à partir de nos 10 captures `debug_images/modifiers/`, dont *Negocios Fructíferos*) + politiques adaptatives & affectation équipements. | Moyen (`1 j`) | Gain EV massif sur les matchs à modificateurs économiques/plateau. | Modificateur logué dans `rounds.jsonl` sur `≥ 90%` des matchs + gains validés en simu. |
+| **P3 — Transformation Stockfish** | **YOLO nano ONNX (`< 10 ms`, 0 tap)** sur notre plateau + banc + ennemis → **zéro dérive d'état** + scout 100 % complet. | Élevé (`2–3 j`) | Supprime définitivement le plafond SIFT, débloque `PoolTracker` 100 % exact et `PlacementSolver` complet. | `mAP50 ≥ 95%` sur captures réelles, `exact_scout = 100%` dans `calibrate_lab.py`. |
+| **P4 — Transformation Stockfish** | **Surrogate neuronal de combat (`< 0,5 ms`) + Expectimax/ICM multi-tours** (PV des 4 joueurs). | Élevé (`2–3 j`) | Vrai saut de niveau décisionnel au-delà des 23 poids scalaires. | Bat `GEN1_CMA_WEIGHTS` avec **$z \ge +3,0$** sur `2 000` seeds inédites. |
+| **P5 — Industrialisation** | **Noyau simulateur Rust (`PyO3`) ×200 + Ligue PBT / `MaskablePPO` multi-leaders** + push repo GitHub privé (`gh`). | Très élevé (`4–7 j`) | Exploration ×200, politique généraliste quasi-inexploitable. | Bat `Hall of Fame` avec **$z \ge +3,0$**, **Top 2 ≥ 70 %** sur 30 matchs live. |
 
 ---
 
-## 5. Sources principales consultées
+## 6. Sources principales consultées
 - Dépôt upstream *Merge Tactics* : [AdriaGual/merge-tactics-bot](https://github.com/AdriaGual/merge-tactics-bot)
 - Trackers & planners communautaires : [mergetacticsbuild.com](https://mergetacticsbuild.com/), [andrelsjunior/merge-tactics-tracker](https://github.com/andrelsjunior/merge-tactics-tracker), [wai-doi/merge-tactics-vue](https://github.com/wai-doi/merge-tactics-vue)
 - Datasets Computer Vision / YOLO : [Roboflow Universe — Merge Tactics](https://universe.roboflow.com/)
