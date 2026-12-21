@@ -1,7 +1,7 @@
 # Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
 > **Date de la dernière mise à jour** : 2026-12-21 (soir, post-Phases 1–3 & 15+ matchs live)  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **111/111 tests OK**)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **119/119 tests OK**)  
 > **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
@@ -39,7 +39,7 @@
 |---|:---:|:---:|:---:|---|
 | 1. Architecture & Ingénierie | 100 % | 100 % | ~75 % | Modulaire, **82/82 tests OK**, Git initialisé (`main`), CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`. |
 | 2. Transport Android (Capture & Input) | 100 % | 100 % | **~95 %** | **Quasi-SOTA** : `scrcpy` v5.0.1 H.264 (`50,8×` plus rapide), `wait_until()` événementiel sur 30 FPS (P0), ET **socket de contrôle binaire `control=true` (`INJECT_TOUCH_EVENT` 32 octets, drags 60 Hz smoothstep, `< 5 ms`, fallback shell/ADB)** (P1, à valider live avec P0). |
-| 3. Vision par ordinateur (Perception) | 100 % | **~95 %** | ~30 % | SIFT rapide, étoiles alliées + rouges ennemies corrigées, 22 templates récompenses, **détection modificateurs R1 (5 templates hexagonaux indépendants de la langue + SIFT fallback, 10/10 captures live)**. **Plafond restant** : YOLO nano ONNX (0 tap). |
+| 3. Vision par ordinateur (Perception) | 100 % | **100 %** | **~65 %** | SIFT rapide, étoiles alliées/ennemies, 22 templates récompenses, 5 modificateurs R1 sans bordure (`≤ 0,46` inter-corr), ET **pipeline P3 ONNX 0-tap livré** (`onnxruntime 1.32.0`, `UnitCropClassifier` batch `96×96` + `YoloBoardDetector` YOLOv8n/v11n `640×640` + `reconcile_state_with_perception` + `AutoDatasetCollector --collect-dataset` + Colab T4 notebook). Manquent uniquement les poids `.onnx` entraînés après collecte live. |
 | 4. Modélisation des règles & Pool | 100 % | **100 %** | ~65 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons + garde `3★` strict + **modificateurs R1 live + simu** (`invita_la_casa` `+3,03 troph/m z=+3,93`, `negocios_fructiferos` `+1,21 z=+2,24`). Manque belief state bayésien 3 adversaires. |
 | 5. Stratégie, Économie & Recherche | 100 % | **95 %** | ~40 % | `TurnSearchPlanner` v2 + **`GEN1_CMA_WEIGHTS`** (`+10,11` troph/m, `Top2 = 67,4%` sur 2 000 seeds fraîches, $z=+2,92/+3,13$) + `BeamSearch` base. Manquent Expectimax multi-tours avec surrogate neuronal, ICM (équité tournoi) et RL (`MaskablePPO`/MuZero). |
 | 6. Scouting & Placement tactique | 100 % | ~90 % | ~45 % | Scouting anti-morts + `PlacementSolver` avec **micro-sim 2D `8×5`**, pull-back immédiat `back`, swaps orientés rôle. Plafonne à cause du scout partiel (`1–2` noms vs YOLO complet) et du timing `scrcpy`. |
@@ -59,7 +59,7 @@
 - `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
 - `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
 - `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
-- `[x]` **[N2]** Suite de tests automatisés (**111/111 tests OK**, 19 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Suite de tests automatisés (**119/119 tests OK**, 20 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
 - `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search}`, `--transport {auto,scrcpy,adb}`).
 - `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
 - `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` sur le flux `scrcpy` 30 FPS remplaçant les `time.sleep()` fixes — **implémenté, 90/90 tests OK, prêt pour validation live 5 matchs**).
@@ -85,7 +85,7 @@
 - `[x]` **[N2]** Bibliothèque `templates/rewards/` enrichie (**22 templates**, dont `team_size.png`, `legendary_equipment_lance.png`, `equipment_harpoon/cloak/shield.png`, `trait_emblem_clan/goblin.png`) + protection anti-flash blanc réactive.
 - `[x]` **[N2]** Helpers de coordonnées relatives (`to_normalized_point`, `scale_point`, `scale_rect`) et squelette `config/locales.py` (`es`/`en`/`fr`).
 - `[x]` **[N2]** **Détection automatique des modificateurs R1 (P2 livré)** : `BoardReader.detect_modifier()` (5 templates hexagonaux indépendants de la langue dans `templates/modifiers/` : `negocios_fructiferos`, `invita_la_casa`, `bebida_monstruosa`, `orbes_por_doquier`, `el_banco_de_pandora` + SIFT fallback + auto-capture des futurs inconnus dans `debug_images/modifiers/unknown_*.png`). `templates/rulers/` à compléter au-delà de `dagger_duchess.png`.
-- `[ ]` **[N3]** **Modèle YOLOv8n / v11n ONNX (`< 10 ms`)** entraîné sur captures réelles Saison 12 : détecte **toutes** les unités (nom + étoile + position exacte) sur notre plateau, notre banc et le plateau ennemi en **0 tap** (supprime définitivement toute dérive de `state.copies` et tout scout partiel !).
+- `[~]` **[N3]** **Pipeline ONNX 0-tap P3 livré (`core/yolo_vision.py`, `core/state_grounding.py`, `core/dataset_collector.py`, `ml/train_p3_models.py`, `ml/colab_train_p3.ipynb`, `onnxruntime 1.32.0`)** : architecture duale `UnitCropClassifier` (`96×96` batch `< 6 ms` CPU) + `YoloBoardDetector` (YOLOv8n/v11n `640×640`) + réconciliation ground-truth `state.copies`/`board_map` + scout 6/6 en 0 clic + collecteur auto-labellisé SIFT (`--collect-dataset`). **Reste à collecter 10–15 matchs live avec `--collect-dataset` et entraîner les poids `.onnx` en 3 min sur Colab T4.**
 - `[ ]` **[N3]** **OCR léger ONNX** (modificateurs, noms/PV, multi-langues `es/en/fr` sans templates rigides).
 - `[ ]` **[N3]** Lecture de l'**inventaire d'équipements** (quels items sont possédés et sur quelle troupe les glisser).
 

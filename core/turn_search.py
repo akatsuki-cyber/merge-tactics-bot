@@ -87,8 +87,16 @@ class TurnSearchPlanner(DeployPlanner):
         ruler_id=DEFAULT_RULER,
         weights=None,
         search_config=None,
+        dataset_collector=None,
     ):
-        super().__init__(reader, adb, tap_delay=tap_delay, ruler_id=ruler_id, weights=weights)
+        super().__init__(
+            reader,
+            adb,
+            tap_delay=tap_delay,
+            ruler_id=ruler_id,
+            weights=weights,
+            dataset_collector=dataset_collector,
+        )
         self.search_config = search_config if search_config is not None else DEFAULT_SEARCH_CONFIG
         self.pool_tracker = PoolTracker()
 

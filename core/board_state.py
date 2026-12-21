@@ -76,6 +76,7 @@ from config.board_layout import (
 )
 from config.unit_costs import unit_costs
 from core.card_identifier import CardIdentifier, load_art_library
+from core.yolo_vision import ZeroTapPerception
 
 logger = logging.getLogger(__name__)
 
@@ -114,9 +115,10 @@ class BoardState:
 
 
 class BoardReader:
-    def __init__(self, image_processor, identifier=None):
+    def __init__(self, image_processor, identifier=None, perception=None):
         self.image_processor = image_processor
         self.identifier = identifier or CardIdentifier(load_art_library())
+        self.perception = perception if perception is not None else ZeroTapPerception()
         self._label_templates = {}
         for phase, path in PHASE_LABELS.items():
             template = cv2.imread(path)
