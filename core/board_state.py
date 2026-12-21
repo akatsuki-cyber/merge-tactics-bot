@@ -838,22 +838,22 @@ class BoardReader:
         blue = cv2.inRange(hsv, (100, 140, 140), (118, 255, 255))
         return float((blue > 0).mean()) >= 0.45
 
-    def detect_modifier(self, screen):
-        """Identify the active R1 match modifier from its central hexagonal emblem.
+    def detect_modifier_info(self, screen):
+        """Return `(modifier_id, method, score)` or `(None, None, 0.0)`.
 
-        Uses fast template matching (`TM_CCOEFF_NORMED`) first (< 2 ms) and falls
-        back to scale-invariant SIFT when a bright cyan/blue emblem is present
-        (handles pop-in / scale animations cleanly). Returns modifier id or None.
+        Uses fast template matching (`TM_CCOEFF_NORMED >= 0.82`) on border-free
+        inner emblems first (< 2 ms; cross-modifier correlation <= 0.46), with a
+        strict scale-invariant SIFT fallback (`min_inliers=18, min_corr=0.52`)
+        only when a bright cyan emblem is visible (handles pop-in scaling).
         """
         if screen is None or not self._modifier_icons:
-            return None
+            return None, None, 0.0
         h, w = screen.shape[:2]
         sx, sy = w / 900.0, h / 1600.0
         x0, y0, x1, y1 = MODIFIER_SEARCH_RECT
         roi = screen[int(y0 * sy) : int(y1 * sy), int(x0 * sx) : int(x1 * sx)]
         if roi.size == 0:
-            return None
-        # Normalize to 900x1600 scale if capture resolution differs
+            return None, None, 0.0
         if (w, h) != (900, 1600):
             roi = cv2.resize(roi, (x1 - x0, y1 - y0))
 
@@ -866,16 +866,22 @@ class BoardReader:
             if score > best_score:
                 best_name, best_score = name, float(score)
         if best_score >= MODIFIER_TM_THRESHOLD:
-            return best_name
+            return best_name, "TM", best_score
 
-        # Scale-invariant SIFT fallback only when a bright cyan emblem is visible
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         cyan_ratio = float((cv2.inRange(hsv, (85, 80, 160), (115, 255, 255)) > 0).mean())
         if cyan_ratio >= 0.08 and self._modifier_sift is not None:
-            sift_name, _ = self._modifier_sift.identify(roi, min_inliers=14, min_corr=0.42)
+            sift_name, inliers = self._modifier_sift.identify(
+                roi, min_inliers=18, min_corr=0.52
+            )
             if sift_name is not None:
-                return sift_name
-        return None
+                return sift_name, "SIFT", float(inliers)
+        return None, None, best_score
+
+    def detect_modifier(self, screen):
+        """Identify the active R1 match modifier from its central hexagonal emblem."""
+        mod_id, _, _ = self.detect_modifier_info(screen)
+        return mod_id
 
     def is_hex_empty(self, screen, row, col, grass_threshold=0.82):
         """True if playable arena hex `(row, col)` is uncovered green grass.

@@ -206,10 +206,12 @@ class TurnSearchPlanner(DeployPlanner):
             instant_3s.sort(key=lambda c: self._merge_sort_key(c, state, tracker))
             return instant_3s[0], "merge"
 
-        # 1. Spear Goblin MERGE (+2 pure elixir profit!)
+        # 1. Spear Goblin MERGE (+2 pure elixir profit! Cap < 4 so it never stacks to x6!)
         spear_merges = [
             c for c in affordable
-            if is_free_cycle_troop(c.name) and self._is_merge_candidate(c, state)
+            if is_free_cycle_troop(c.name)
+            and self._is_merge_candidate(c, state)
+            and state.copies.get(c.name, 0) < 4
         ]
         if spear_merges:
             return spear_merges[0], "spear_merge"

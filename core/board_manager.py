@@ -548,9 +548,9 @@ class BoardManager:
                     )
                     if not settled1:
                         # Retry directly onto the troop body derived from its live
-                        # health bar (centered on the hex feet at bar_y + 132).
+                        # health bar (centered on the hex feet at bar_y + 138).
                         retry_x = int(target.bar_x + 30) if target.bar_x else tx
-                        retry_y = min(1215, int(target.bar_y + 132)) if target.bar_y else (ty + 24)
+                        retry_y = min(1218, int(target.bar_y + 138)) if target.bar_y else (ty + 24)
                         logger.info(
                             f"[BOARD] star swap retry (slower drag to body): "
                             f"bench[{bu.slot_idx}] -> hex({target.row},{target.col}) "
@@ -653,19 +653,30 @@ class BoardManager:
                     if (fu.row, fu.col) in used_board_hexes:
                         continue
                     is_dup = (fu.row, fu.col) in dup_hexes
-                    if not is_dup and fu.star > bu_eff_star:
+                    known_pre = state.board_map.get((fu.row, fu.col))
+                    is_pending_pre = known_pre in state.pending_sell if known_pre else False
+                    if not is_dup and not is_pending_pre and fu.star > bu_eff_star:
                         continue
                     known = state.board_map.get((fu.row, fu.col))
                     if known is not None:
-                        true_f_star = fu.star if is_dup else max(fu.star, state.star(known))
-                        if not is_dup and (true_f_star > bu_eff_star or true_f_star >= 3):
+                        is_pending_junk = known in state.pending_sell
+                        true_f_star = fu.star if (is_dup or is_pending_junk) else max(fu.star, state.star(known))
+                        if not is_dup and not is_pending_junk and (true_f_star > bu_eff_star or true_f_star >= 3):
                             continue
                         f_pwr = combat_power(known, true_f_star, board_active, carries)
-                        if is_dup:
-                            # Duplicate on board gives ZERO extra synergy -> strongly
-                            # prefer swapping in any distinct synergy troop from bench!
-                            f_pwr *= 0.25
-                        cand = (f_pwr, fu, known, true_f_star, is_dup, dup_hexes.get((fu.row, fu.col), 0))
+                        if is_dup or is_pending_junk:
+                            # Duplicate or pending_sell (e.g. Spear Goblin / merge_sell) on board
+                            # should be swapped to bench immediately so play() can cash it out!
+                            f_pwr *= 0.20
+                        cand = (
+                            f_pwr,
+                            fu,
+                            known,
+                            true_f_star,
+                            is_dup,
+                            dup_hexes.get((fu.row, fu.col), 0),
+                            is_pending_junk,
+                        )
                         if weakest_board is None or cand[0] < weakest_board[0]:
                             weakest_board = cand
                     else:
@@ -682,21 +693,30 @@ class BoardManager:
                         state.board_map[(fu.row, fu.col)] = f_name
                         dup_hexes = self._duplicate_board_hexes(board_units, state.board_map)
                         is_dup = (fu.row, fu.col) in dup_hexes
-                        true_f_star = fu.star if is_dup else max(fu.star, state.star(f_name))
-                        if not is_dup and (true_f_star > bu_eff_star or true_f_star >= 3):
+                        is_pending_junk = f_name in state.pending_sell
+                        true_f_star = fu.star if (is_dup or is_pending_junk) else max(fu.star, state.star(f_name))
+                        if not is_dup and not is_pending_junk and (true_f_star > bu_eff_star or true_f_star >= 3):
                             continue
                         f_pwr = combat_power(f_name, true_f_star, board_active, carries)
-                        if is_dup:
-                            f_pwr *= 0.25
-                        cand = (f_pwr, fu, f_name, true_f_star, is_dup, dup_hexes.get((fu.row, fu.col), 0))
+                        if is_dup or is_pending_junk:
+                            f_pwr *= 0.20
+                        cand = (
+                            f_pwr,
+                            fu,
+                            f_name,
+                            true_f_star,
+                            is_dup,
+                            dup_hexes.get((fu.row, fu.col), 0),
+                            is_pending_junk,
+                        )
                         if weakest_board is None or cand[0] < weakest_board[0]:
                             weakest_board = cand
 
                 if weakest_board is not None and b_pwr >= weakest_board[0] + (
-                    0.0 if weakest_board[4] else MIN_SWAP_POWER_GAIN
+                    0.0 if (weakest_board[4] or weakest_board[6]) else MIN_SWAP_POWER_GAIN
                 ):
-                    f_pwr, fu, f_name, true_f_star, is_dup, primary_star = weakest_board
-                    dup_tag = " [DUP->BENCH]" if is_dup else ""
+                    f_pwr, fu, f_name, true_f_star, is_dup, primary_star, is_pending_junk = weakest_board
+                    dup_tag = " [DUP->BENCH]" if is_dup else (" [SELL->BENCH]" if is_pending_junk else "")
                     logger.info(
                         f"[BOARD] value swap{dup_tag}: {b_name} ({bu_eff_star}*, p={b_pwr:.0f}) "
                         f"bench[{bu.slot_idx}] -> replaced {f_name} ({true_f_star}*, p={f_pwr:.0f}) "

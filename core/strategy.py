@@ -35,14 +35,18 @@ import time
 from dataclasses import dataclass, field
 
 import cv2
+import numpy as np
 
 from config.board_layout import (
     BENCH_CELLS,
     ELIXIR_RECT,
     PANEL_CLOSE_TAP,
+    PLAYER_HEX_ROWS,
     SELL_BUTTON,
     SELL_DROP_POINT,
     SELL_THRESHOLD,
+    SHOP_CENTERS,
+    SHOP_TILES,
 )
 from config.logging_config import make_match_id
 from config.modifiers import get_modifier
@@ -571,9 +575,12 @@ class DeployPlanner:
             return instant_3s[0], "merge"
 
         # 1. Spear Goblin MERGE (+1 merge + 5 sell = +2 pure elixir profit!)
+        #    Cap at copies < 4 so an auto-deployed Spear Goblin never stacks to x6!
         spear_merges = [
             c for c in affordable
-            if is_free_cycle_troop(c.name) and self._is_merge_candidate(c, state)
+            if is_free_cycle_troop(c.name)
+            and self._is_merge_candidate(c, state)
+            and state.copies.get(c.name, 0) < 4
         ]
         if spear_merges:
             return spear_merges[0], "spear_merge"
@@ -1031,6 +1038,8 @@ class DeployPlanner:
 
             elixir_before = elixir
             occ_before = set(self.reader.occupied_bench_slots(screen))
+            before_buy_screen = screen
+            slot_idx = SHOP_CENTERS.index(choice.center) if choice.center in SHOP_CENTERS else None
             buy_ev = None
             if is_fast_transport(self.adb):
                 t_tap = time.monotonic()
@@ -1042,33 +1051,70 @@ class DeployPlanner:
                     if self.reader.phase(f) != "deploy":
                         return ("phase", None)
                     r = self._read_elixir(f)
+                    vis_changed = self._shop_refreshed(before_buy_screen, f, slot_idx=slot_idx)
                     if eff_cost == 0:
+                        if vis_changed is True:
+                            return ("free_ok", r)
                         if r is not None and r != elixir_before:
                             return ("elixir", r)
                         if set(self.reader.occupied_bench_slots(f)) != occ_before:
                             return ("free_ok", r)
-                        cur_shop = self.reader.shop_cards(f)
-                        if cur_shop and not any(
-                            c.name == choice.name and c.cost == choice.cost for c in cur_shop
-                        ):
-                            return ("free_ok", r)
+                        if vis_changed is None:
+                            cur_shop = self.reader.shop_cards(f)
+                            if cur_shop and not any(
+                                c.name == choice.name and c.cost == choice.cost for c in cur_shop
+                            ):
+                                return ("free_ok", r)
                         return False
                     if r is not None and r != elixir_before:
+                        # Lock A: on real video frames, NEVER return while the old shop
+                        # cards are still drawn — wait until the shop tiles visually flip!
+                        if vis_changed is False:
+                            return False
                         return ("elixir", r)
                     return False
 
                 screen, buy_ev = wait_for_frame(
                     self.adb,
                     _buy_settled,
-                    timeout_s=0.62,
+                    timeout_s=0.80,
                     poll_s=0.04,
-                    min_wait_s=0.08,
+                    min_wait_s=0.09,
                     after_ts=t_tap,
                 )
+                # Wait briefly for the card-flip animation to stop moving so SIFT
+                # reads crisp, fully rendered new shop cards (prevents stale/half-flip reads).
+                if (
+                    isinstance(screen, np.ndarray)
+                    and buy_ev
+                    and buy_ev[0] in ("elixir", "free_ok")
+                ):
+                    prev_box = [screen]
+
+                    def _shop_stable(f):
+                        if f is None or not isinstance(f, np.ndarray):
+                            return True
+                        mad = self._shop_strip_mad(prev_box[0], f)
+                        prev_box[0] = f
+                        return mad is None or mad < 5.0
+
+                    stable_screen, _ = wait_for_frame(
+                        self.adb,
+                        _shop_stable,
+                        timeout_s=0.22,
+                        poll_s=0.04,
+                        min_wait_s=0.04,
+                    )
+                    if stable_screen is not None:
+                        screen = stable_screen
                 read = (
-                    buy_ev[1]
-                    if (buy_ev and buy_ev[0] in ("elixir", "free_ok") and buy_ev[1] is not None)
-                    else self._read_elixir(screen)
+                    self._read_elixir(screen)
+                    if isinstance(screen, np.ndarray)
+                    else (
+                        buy_ev[1]
+                        if (buy_ev and buy_ev[0] in ("elixir", "free_ok") and buy_ev[1] is not None)
+                        else self._read_elixir(screen)
+                    )
                 )
             else:
                 # Single combined ADB roundtrip (tap + wait + gzip-1 screencap): ~250ms faster!
@@ -1076,6 +1122,22 @@ class DeployPlanner:
                 read = self._read_elixir(screen)
             if read is not None:
                 state.observe_elixir(read, self.ruler.loss_bonus_delta_min)
+
+            # Live self-check for `invita_la_casa`: if buy #1 actually deducted full
+            # card cost (e.g. visual mis-match on an unseen modifier), clear it immediately!
+            if (
+                state.modifier == "invita_la_casa"
+                and eff_cost == 0
+                and choice.cost >= 2
+                and read is not None
+                and (elixir_before - read) == choice.cost
+            ):
+                logger.warning(
+                    f"[MOD] invita_la_casa mismatch: buy #1 {choice.name} charged full cost "
+                    f"({elixir_before}->{read}); clearing modifier for safety"
+                )
+                state.modifier = None
+                eff_cost = choice.cost
 
             # Check if buy failed due to full bench vs slow UI / ignored tap.
             # Only check when read == elixir_before (if read > elixir_before,
@@ -1103,6 +1165,23 @@ class DeployPlanner:
                             c.name == choice.name and c.cost == choice.cost
                             for c in self.reader.shop_cards(screen)
                         )
+                # Lock B (anti-phantom double-buy guard): if elixir did NOT change on a
+                # paid buy AND the card already vanished from the shop AND bench slots did
+                # not change (and not a merge), the tap landed mid-refresh on a stale shop!
+                if (
+                    eff_cost > 0
+                    and read is not None
+                    and read == elixir_before
+                    and not still_offered
+                    and not choice.is_merge
+                    and set(self.reader.occupied_bench_slots(screen)) == occ_before
+                ):
+                    logger.info(
+                        f"[SHOP] stale-shop guard: elixir unchanged ({read}) while "
+                        f"{choice.name} vanished; skipping phantom buy"
+                    )
+                    elixir = read
+                    continue
                 if read is not None and read == elixir_before and still_offered:
                     occ_after = self.reader.occupied_bench_slots(screen)
                     if len(occ_after) < len(BENCH_CELLS):
@@ -1346,6 +1425,10 @@ class DeployPlanner:
                         prefer_names={choice.name},
                         only_preferred=True,
                     )
+                    if sold_name is None and tag in ("spear_merge", "merge_sell"):
+                        # If Spear Goblin / merge_sell auto-deployed onto the board,
+                        # cash it out directly from its verified board hex!
+                        sold_name = self._sell_board_pending(screen, state, {choice.name})
                     if sold_name:
                         sold.append(sold_name)
                         screen = self.adb.screenshot()
@@ -1420,6 +1503,99 @@ class DeployPlanner:
             f"units {units_before}->{units_after} | roster: {state.report()}"
         )
         return summary
+
+    @staticmethod
+    def _shop_strip_mad(img_a, img_b):
+        """Mean absolute pixel difference across the 3 shop tiles (or None for mocks)."""
+        if not isinstance(img_a, np.ndarray) or not isinstance(img_b, np.ndarray):
+            return None
+        if img_a.shape != img_b.shape:
+            return None
+        h, w = img_a.shape[:2]
+        diffs = []
+        for y0, y1, x0, x1 in SHOP_TILES:
+            if y1 > h or x1 > w:
+                continue
+            a = img_a[y0:y1, x0:x1]
+            b = img_b[y0:y1, x0:x1]
+            if a.size > 0:
+                diffs.append(float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean()))
+        if not diffs:
+            return None
+        return sum(diffs) / len(diffs)
+
+    @staticmethod
+    def _shop_refreshed(before_screen, after_screen, slot_idx=None):
+        """True if shop tiles visually refreshed after a buy, False if still stale, None for mocks."""
+        if not isinstance(before_screen, np.ndarray) or not isinstance(after_screen, np.ndarray):
+            return None
+        if before_screen.shape != after_screen.shape:
+            return None
+        h, w = before_screen.shape[:2]
+        tile_mads = []
+        for y0, y1, x0, x1 in SHOP_TILES:
+            if y1 > h or x1 > w:
+                tile_mads.append(0.0)
+                continue
+            a = before_screen[y0:y1, x0:x1]
+            b = after_screen[y0:y1, x0:x1]
+            tile_mads.append(
+                float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean()) if a.size > 0 else 0.0
+            )
+        if slot_idx is not None and 0 <= slot_idx < len(tile_mads) and tile_mads[slot_idx] >= 15.0:
+            return True
+        return sum(1 for m in tile_mads if m >= 12.0) >= 2
+
+    def _sell_board_pending(self, screen, state, prefer_names):
+        """Sell an explicit `prefer_names` (spear_merge/merge_sell) unit stuck on the board.
+
+        Strictly verifies `identify_unit(shot) == target_name` before selling and
+        requires >= 2 friendly board units so the arena is never emptied.
+        """
+        if screen is None or not prefer_names or self.reader.phase(screen) != "deploy":
+            return None
+        if not hasattr(self.reader, "board_units"):
+            return None
+        board_units = self.reader.board_units(screen)
+        if len(board_units) < 2:
+            return None
+        elixir_before = (
+            self._read_elixir(screen) if is_fast_transport(self.adb) else None
+        )
+        for (r, c), known_name in list(state.board_map.items()):
+            if known_name not in prefer_names:
+                continue
+            if not (0 <= r < len(PLAYER_HEX_ROWS) and 0 <= c < len(PLAYER_HEX_ROWS[r])):
+                continue
+            hx, hy = PLAYER_HEX_ROWS[r][c]
+            t_tap = time.monotonic()
+            self.adb.tap(hx, hy)
+            if is_fast_transport(self.adb):
+                shot, nm = wait_for_frame(
+                    self.adb,
+                    lambda f: self.reader.identify_unit(f)
+                    if (f is not None and self.reader.phase(f) == "deploy")
+                    else None,
+                    timeout_s=0.62,
+                    poll_s=0.06,
+                    min_wait_s=0.10,
+                    after_ts=t_tap,
+                )
+            else:
+                time.sleep(0.22)
+                shot = self.adb.screenshot()
+                nm = self.reader.identify_unit(shot)
+            if nm == known_name:
+                method = self._execute_sell(hx, hy, shot, elixir_before=elixir_before)
+                logger.info(f"[SELL] sold board-deployed {known_name} at hex({r},{c}) via {method}")
+                state.board_map.pop((r, c), None)
+                state.sold(known_name)
+                return known_name
+            if nm is not None:
+                state.board_map[(r, c)] = nm
+                self.adb.tap(*PANEL_CLOSE_TAP)
+                time.sleep(0.10)
+        return None
 
     def _execute_sell(self, cx, cy, shot, elixir_before=None):
         """Sell the currently selected unit via 'Vender' button, or drag-down fallback."""
