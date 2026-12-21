@@ -124,6 +124,10 @@ def calibrate_records(records, sim_trials=11):
         enemy_units = intel.get("enemy_units") or []
         if result not in ("win", "loss") or not enemy_units:
             continue
+        # Legacy logs before the #2 elimination fix recorded final #2 rounds as
+        # win (hp_delta=0) because the top HP bar vanishes on the results screen.
+        if rec.get("final_place") in (2, 3, 4) and result == "win" and hp_delta == 0:
+            result = "loss"
 
         actual_win = (result == "win")
         # Elimination rounds (#3/#4) may have hp_delta==0 when top HP bar vanished;
