@@ -95,6 +95,8 @@ class RunState:
     # Excess 1*/2* duplicates of troops that are ALREADY 3* on board: safe to
     # sell from bench for free elixir without deleting the 3* from `copies`!
     excess_sell_bench: set = field(default_factory=set)
+    # Guard so visual 3* sanity clamp runs at most once per troop per match
+    clamped_3star_once: set = field(default_factory=set)
     # Persistent (row, col) -> troop name map updated by BoardManager
     board_map: dict = field(default_factory=dict)
     # Next-opponent scouting intel refreshed once per round
@@ -1066,13 +1068,12 @@ class DeployPlanner:
                 is_cycle=is_cyc,
                 from_merge_arrow=choice.is_merge,
             )
-            # Live visual 3* sanity check: if our tracker just reached 4 copies
-            # (claiming 3*) but ZERO gold 3* badges exist on board or bench,
-            # our counter overcounted by 1 -> clamp back to 3 so we NEVER miss
-            # the real 4th copy when it appears in shop!
+            # Live visual 3* sanity check (at most once per troop per match):
+            # wait briefly for the gold 3* merge animation to settle before checking!
             if (
                 not dry_run
                 and new_copies == 4
+                and choice.name not in state.clamped_3star_once
                 and screen is not None
                 and hasattr(self.reader, "board_units")
             ):
@@ -1080,11 +1081,19 @@ class DeployPlanner:
                     self.reader.bench_units_detected(screen)
                 )
                 if vis_units and not any(u.star >= 3 for u in vis_units):
-                    state.copies[choice.name] = 3
-                    logger.info(
-                        f"[SHOP] 3* verify: no gold 3* visible after buying {choice.name}, "
-                        f"clamping copies 4->3 so real 3* is never missed"
-                    )
+                    time.sleep(0.35)
+                    post_merge = self.adb.screenshot()
+                    if post_merge is not None:
+                        vis_units = list(self.reader.board_units(post_merge)) + list(
+                            self.reader.bench_units_detected(post_merge)
+                        )
+                    if vis_units and not any(u.star >= 3 for u in vis_units):
+                        state.copies[choice.name] = 3
+                        state.clamped_3star_once.add(choice.name)
+                        logger.info(
+                            f"[SHOP] 3* verify: no gold 3* visible after buying {choice.name}, "
+                            f"clamping copies 4->3 so real 3* is never missed"
+                        )
             bought.append(choice.name)
             empty_bench_slots.clear()
             elixir = read if read is not None else max(0, elixir_before - choice.cost)

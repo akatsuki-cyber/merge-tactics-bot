@@ -294,9 +294,9 @@ class MergeTacticsBot:
             rec["result"] = "unknown"
         if final_place in (1, 2, 3, 4):
             rec["final_place"] = final_place
-            # When eliminated (#3/#4), the top HP bar disappears on the results
+            # When eliminated (#2/#3/#4), the top HP bar disappears on the results
             # screen so hp_end stays at the previous round's HP; mark loss explicitly.
-            if final_place in (3, 4) and rec.get("result") == "win":
+            if final_place in (2, 3, 4) and rec.get("result") == "win":
                 rec["result"] = "loss"
         append_round_record(rec)
 
