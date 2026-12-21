@@ -64,6 +64,7 @@ from config.traits import (
 from config.unit_costs import is_free_cycle_troop, sell_value, unit_costs
 from config.unit_roles import troop_role
 from core.board_manager import BoardManager
+from core.state_grounding import reconcile_state_with_perception
 from core.ui_wait import is_fast_transport, wait_for_frame
 
 logger = logging.getLogger(__name__)
@@ -343,13 +344,26 @@ class RunState:
 
 
 class DeployPlanner:
-    def __init__(self, reader, adb, tap_delay=0.14, ruler_id=DEFAULT_RULER, weights=None):
+    def __init__(
+        self,
+        reader,
+        adb,
+        tap_delay=0.14,
+        ruler_id=DEFAULT_RULER,
+        weights=None,
+        dataset_collector=None,
+    ):
         self.reader = reader
         self.adb = adb
         self.tap_delay = tap_delay
         self.ruler = get_ruler(ruler_id)
         self.weights = weights if weights is not None else ACTIVE_WEIGHTS
-        self.board_manager = BoardManager(reader, adb) if adb is not None else None
+        self.dataset_collector = dataset_collector
+        self.board_manager = (
+            BoardManager(reader, adb, dataset_collector=dataset_collector)
+            if adb is not None
+            else None
+        )
 
     def is_all_in(self, state):
         """True in low-HP survival mode, late-game frenzy, or high-threat scouted matchup."""
@@ -809,6 +823,26 @@ class DeployPlanner:
                     )
 
         units_before = self.reader.own_units(screen)
+        # Zero-tap ONNX grounding at start of deploy: reconciles `state.copies`
+        # and `state.board_map` before the first shop decision (immune to Pandora
+        # transforms, Orb troop spawns, or missed taps!).
+        perception = getattr(self.reader, "perception", None)
+        if (
+            not dry_run
+            and screen is not None
+            and perception is not None
+            and perception.enabled
+            and hasattr(self.reader, "board_units")
+        ):
+            b_det = self.reader.board_units(screen)
+            bn_det = self.reader.bench_units_detected(screen)
+            perceived_own = perception.perceive_own(screen, self.reader)
+            reconcile_state_with_perception(
+                state,
+                perceived_own,
+                total_board_detected=len(b_det),
+                total_bench_detected=len(bn_det),
+            )
         bought = []
         sold = []
         reason = "done"
@@ -1781,6 +1815,19 @@ class DeployPlanner:
                     return "unknown"
                 empty_slots.add(idx)
                 continue
+
+            if self.dataset_collector is not None and screen is not None:
+                self.dataset_collector.record_unit(
+                    screen,
+                    name,
+                    cx,
+                    cy,
+                    zone="bench",
+                    match_id=state.match_id,
+                    round_num=state.round_num,
+                    pos_key=("bench", idx),
+                    frame_key=f"{state.match_id}_R{state.round_num}_bench",
+                )
 
             is_excess_dup = name in state.excess_sell_bench
             is_preferred = name in prefer_names or name in state.pending_sell or is_excess_dup

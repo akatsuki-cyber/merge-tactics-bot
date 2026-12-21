@@ -19,6 +19,7 @@ import cv2
 from core.adb_controller import ADBController
 from core.scrcpy_controller import ScrcpyController
 from core.image_processing import ImageProcessor
+from core.dataset_collector import AutoDatasetCollector
 from core.game_logic import DEFAULT_PLANNER_MODE, PLANNER_MODES, GameLogic
 from core.ui_wait import wait_for_frame
 from core.watchdog import BotWatchdog
@@ -76,6 +77,7 @@ class MergeTacticsBot:
         ruler_id=DEFAULT_RULER,
         planner_mode=DEFAULT_PLANNER_MODE,
         transport_mode=DEFAULT_TRANSPORT_MODE,
+        collect_dataset=False,
     ):
         if transport_mode in ("auto", "scrcpy"):
             self.adb = ScrcpyController(ADB_PATH)
@@ -88,12 +90,14 @@ class MergeTacticsBot:
         else:
             self.adb = ADBController(ADB_PATH)
             self.transport_active = "adb"
+        self.dataset_collector = AutoDatasetCollector(enabled=bool(collect_dataset))
         self.image_processor = ImageProcessor()
         self.game_logic = GameLogic(
             self.adb,
             self.image_processor,
             ruler_id=ruler_id,
             planner_mode=planner_mode,
+            dataset_collector=self.dataset_collector if collect_dataset else None,
         )
         self.last_elixir_value = 0
         self._deploy_played = False
@@ -115,10 +119,16 @@ class MergeTacticsBot:
         with open("grid_positions.json") as f:
             grid = json.load(f)
         self.board_cells = [c for c in grid if c["name"].startswith("camp")]
+        perc = getattr(self.game_logic.reader, "perception", None)
+        vision_lbl = (
+            "ONNX(0-tap)"
+            if (perc is not None and perc.enabled)
+            else ("SIFT+collect" if collect_dataset else "SIFT")
+        )
         logger.info(
             f"[BOT] season {SEASON} | ruler: {self.game_logic.planner.ruler.label} | "
             f"planner: {self.game_logic.planner_mode} | transport: {self.transport_active} | "
-            f"plan: {', '.join(PLAN)}"
+            f"vision: {vision_lbl} | plan: {', '.join(PLAN)}"
         )
 
     def scan_board(self, budget=8.0):
@@ -804,12 +814,18 @@ def main():
         default=DEFAULT_TRANSPORT_MODE,
         help=f"Android capture/input backend (default: {DEFAULT_TRANSPORT_MODE})",
     )
+    parser.add_argument(
+        "--collect-dataset",
+        action="store_true",
+        help="Auto-save SIFT-verified 96x96 sprite crops and YOLO labels into dataset/",
+    )
     args = parser.parse_args()
 
     bot = MergeTacticsBot(
         ruler_id=args.ruler,
         planner_mode=args.planner,
         transport_mode=args.transport,
+        collect_dataset=args.collect_dataset,
     )
     try:
         bot.run(

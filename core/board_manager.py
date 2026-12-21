@@ -25,6 +25,7 @@ from config.board_layout import BENCH_CELLS, PANEL_CLOSE_TAP, PLAYER_HEX_ROWS
 from config.traits import TROOP_TRAITS
 from config.unit_roles import PREFERRED_HEXES, combat_power, troop_role
 from core.placement_solver import solve_placement_sim
+from core.state_grounding import reconcile_state_with_perception
 from core.ui_wait import is_fast_transport, wait_for_frame
 
 logger = logging.getLogger(__name__)
@@ -48,9 +49,10 @@ def _star_to_copies(star):
 
 
 class BoardManager:
-    def __init__(self, reader, adb):
+    def __init__(self, reader, adb, dataset_collector=None):
         self.reader = reader
         self.adb = adb
+        self.dataset_collector = dataset_collector
 
     @staticmethod
     def _preferred_hex_order(role, scout_intel=None, is_assassin=False):
@@ -143,11 +145,31 @@ class BoardManager:
         )
         enemies = enemies_res or []
 
-        # Live Blackjack scouting: identify highest-star enemy troops strictly
-        # capped by `effective_max_id` and `identify_budget`.
+        # Live Blackjack scouting: prefer zero-tap ONNX perception (names ALL
+        # enemy units in < 10 ms with 0 clicks!), falling back to SIFT tapping.
         enemy_units_named = []
         opp_copies = {}
-        if enemies and effective_max_id > 0 and (t_ratio is None or t_ratio >= 0.60):
+        perception = getattr(self.reader, "perception", None)
+        if enemies and perception is not None and perception.enabled:
+            perceived_enemies = perception.perceive_enemy(opp_shot, self.reader)
+            for pu in perceived_enemies:
+                copies = _star_to_copies(pu.star)
+                enemy_units_named.append({
+                    "name": pu.name,
+                    "row": pu.row,
+                    "col": pu.col,
+                    "star": pu.star,
+                    "copies": copies,
+                    "conf": round(pu.confidence, 3),
+                })
+                opp_copies[pu.name] = opp_copies.get(pu.name, 0) + copies
+
+        if (
+            not enemy_units_named
+            and enemies
+            and effective_max_id > 0
+            and (t_ratio is None or t_ratio >= 0.60)
+        ):
             id_deadline = time.time() + identify_budget
             priority_enemies = sorted(
                 enemies,
@@ -159,6 +181,18 @@ class BoardManager:
                 name = self._identify_cell(eu.x, eu.y)
                 if not name:
                     continue
+                if self.dataset_collector is not None and opp_shot is not None:
+                    self.dataset_collector.record_unit(
+                        opp_shot,
+                        name,
+                        eu.x,
+                        eu.y,
+                        zone="enemy",
+                        match_id=state.match_id,
+                        round_num=state.round_num,
+                        pos_key=(eu.row, eu.col),
+                        frame_key=f"{state.match_id}_R{state.round_num}_enemy_slot{matchup['opp_slot']}",
+                    )
                 copies = _star_to_copies(eu.star)
                 enemy_units_named.append({
                     "name": name,
@@ -366,6 +400,22 @@ class BoardManager:
         used_bench_slots = set()
         used_board_hexes = set()
 
+        # Zero-tap ONNX grounding: identify ALL board + bench troops in < 10 ms
+        # with 0 clicks, reconciling `state.board_map` and `state.copies`!
+        bench_name_cache = {}
+        perception = getattr(self.reader, "perception", None)
+        if perception is not None and perception.enabled:
+            perceived_own = perception.perceive_own(screen, self.reader)
+            reconcile_state_with_perception(
+                state,
+                perceived_own,
+                total_board_detected=len(board_units),
+                total_bench_detected=len(bench_units),
+            )
+            for pu in perceived_own.get("bench", ()):
+                if pu.slot_idx is not None and pu.confidence >= 0.72:
+                    bench_name_cache[pu.slot_idx] = pu.name
+
         # --- Step 1: Deploy strongest bench units into TRULY open board slots FIRST ---
         # Compare team_cap against BOTH detected bars and visually occupied grass
         # hexes so we NEVER drag a 1* bench unit onto an already-occupied 2*/3* hex!
@@ -380,7 +430,21 @@ class BoardManager:
             for bu in sorted(bench_units, key=lambda u: -u.star):
                 if time.time() >= deadline - 0.6:
                     break
-                name = self._identify_cell(bu.x, bu.y)
+                name = bench_name_cache.get(bu.slot_idx)
+                if name is None:
+                    name = self._identify_cell(bu.x, bu.y)
+                    if name is not None and self.dataset_collector is not None:
+                        self.dataset_collector.record_unit(
+                            screen,
+                            name,
+                            bu.x,
+                            bu.y,
+                            zone="bench",
+                            match_id=state.match_id,
+                            round_num=state.round_num,
+                            pos_key=("bench", bu.slot_idx),
+                            frame_key=f"{state.match_id}_R{state.round_num}_own",
+                        )
                 if name is None:
                     if bu.star < 2:
                         continue
@@ -456,19 +520,31 @@ class BoardManager:
                 if 0 <= bu.slot_idx < len(BENCH_CELLS)
                 else (bu.x, bu.y)
             )
-            bu_name = None
-            bu_role = None
-            if time.time() < deadline - 1.2:
+            bu_name = bench_name_cache.get(bu.slot_idx)
+            bu_role = troop_role(bu_name) if bu_name else None
+            if bu_name is None and time.time() < deadline - 1.2:
                 bu_name = self._identify_cell(bx, by)
-                if bu_name:
-                    bu_role = troop_role(bu_name)
-                    # Do NOT put a 2* duplicate onto the board when a 3* (or >= star)
-                    # copy of the exact same troop is already fighting!
-                    if board_max_star_by_name.get(bu_name, 0) >= bu.star:
-                        if board_max_star_by_name.get(bu_name, 0) >= 3 or state.copies.get(bu_name, 0) >= 4:
-                            state.excess_sell_bench.add(bu_name)
-                        used_bench_slots.add(bu.slot_idx)
-                        continue
+                if bu_name is not None and self.dataset_collector is not None:
+                    self.dataset_collector.record_unit(
+                        screen,
+                        bu_name,
+                        bx,
+                        by,
+                        zone="bench",
+                        match_id=state.match_id,
+                        round_num=state.round_num,
+                        pos_key=("bench", bu.slot_idx),
+                        frame_key=f"{state.match_id}_R{state.round_num}_own",
+                    )
+            if bu_name:
+                bu_role = troop_role(bu_name)
+                # Do NOT put a 2* duplicate onto the board when a 3* (or >= star)
+                # copy of the exact same troop is already fighting!
+                if board_max_star_by_name.get(bu_name, 0) >= bu.star:
+                    if board_max_star_by_name.get(bu_name, 0) >= 3 or state.copies.get(bu_name, 0) >= 4:
+                        state.excess_sell_bench.add(bu_name)
+                    used_bench_slots.add(bu.slot_idx)
+                    continue
 
             if bu_role == "front":
                 ordered_board = sorted(
@@ -619,7 +695,21 @@ class BoardManager:
                 if time.time() >= deadline - 1.2:
                     break
                 inspected_bench += 1
-                name = self._identify_cell(bu.x, bu.y)
+                name = bench_name_cache.get(bu.slot_idx)
+                if name is None:
+                    name = self._identify_cell(bu.x, bu.y)
+                    if name is not None and self.dataset_collector is not None:
+                        self.dataset_collector.record_unit(
+                            screen,
+                            name,
+                            bu.x,
+                            bu.y,
+                            zone="bench",
+                            match_id=state.match_id,
+                            round_num=state.round_num,
+                            pos_key=("bench", bu.slot_idx),
+                            frame_key=f"{state.match_id}_R{state.round_num}_own",
+                        )
                 if name is None or name in state.pending_sell or name in state.excess_sell_bench:
                     continue
                 # Never deploy a duplicate of a troop already fighting at >= star!
@@ -690,6 +780,18 @@ class BoardManager:
                         f_name = self._identify_cell(fu.x, fu.y)
                         if f_name is None:
                             continue
+                        if self.dataset_collector is not None:
+                            self.dataset_collector.record_unit(
+                                screen,
+                                f_name,
+                                fu.x,
+                                fu.y,
+                                zone="board",
+                                match_id=state.match_id,
+                                round_num=state.round_num,
+                                pos_key=(fu.row, fu.col),
+                                frame_key=f"{state.match_id}_R{state.round_num}_own",
+                            )
                         state.board_map[(fu.row, fu.col)] = f_name
                         dup_hexes = self._duplicate_board_hexes(board_units, state.board_map)
                         is_dup = (fu.row, fu.col) in dup_hexes

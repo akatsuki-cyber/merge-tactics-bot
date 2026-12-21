@@ -27,6 +27,7 @@ class GameLogic:
         image_processor,
         ruler_id=DEFAULT_RULER,
         planner_mode=DEFAULT_PLANNER_MODE,
+        dataset_collector=None,
     ):
         if planner_mode not in PLANNER_MODES:
             raise ValueError(
@@ -37,7 +38,12 @@ class GameLogic:
         self.reader = BoardReader(image_processor)
         self.planner_mode = planner_mode
         planner_cls = TurnSearchPlanner if planner_mode == "search" else DeployPlanner
-        self.planner = planner_cls(self.reader, self.adb, ruler_id=ruler_id)
+        self.planner = planner_cls(
+            self.reader,
+            self.adb,
+            ruler_id=ruler_id,
+            dataset_collector=dataset_collector,
+        )
         self.run_state = RunState()
 
     def start_run(self):

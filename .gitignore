@@ -11,3 +11,6 @@ __pycache__/
 *.py[cod]
 .commandcode/
 .freebuff/
+dataset/
+ml/runs/
+ml/p3_colab_bundle.zip
