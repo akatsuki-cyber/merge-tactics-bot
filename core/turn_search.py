@@ -180,7 +180,7 @@ class TurnSearchPlanner(DeployPlanner):
 
     def choose_action(self, cards, elixir, state, pool_tracker=None):
         """Select `(ShopCard, tag)` using validated DeployPlanner rules + pool awareness."""
-        affordable = [c for c in cards if c.cost <= elixir]
+        affordable = [c for c in cards if self._effective_cost(c, state) <= elixir]
         if not affordable:
             return None, "nothing affordable"
 
@@ -282,7 +282,10 @@ class TurnSearchPlanner(DeployPlanner):
             len(active) < MAX_DISTINCT_TROOPS
             or any(not state.is_protected(n) for n in active)
         ):
-            synergy_cards.sort(key=lambda x: (-x[1], -x[0], x[2].cost))
+            free_first = self._is_free_first_buy(state)
+            synergy_cards.sort(
+                key=lambda x: (-x[1], -x[0], -x[2].cost if free_first else x[2].cost)
+            )
             return synergy_cards[0][2], "synergy"
 
         if len(active) < MAX_DISTINCT_TROOPS:
@@ -291,7 +294,8 @@ class TurnSearchPlanner(DeployPlanner):
                 if sc >= self.weights.min_new_score and (c.name in TARGET_COMP or sc >= 6.0)
             ]
             if viable:
-                viable.sort(key=lambda x: (-x[0], x[1].cost))
+                free_first = self._is_free_first_buy(state)
+                viable.sort(key=lambda x: (-x[0], -x[1].cost if free_first else x[1].cost))
                 return viable[0][1], "plan_new"
 
         # 3c. Late-game surgical denial (only when no merge/synergy/plan card won!)
@@ -300,7 +304,10 @@ class TurnSearchPlanner(DeployPlanner):
             return den_card, "denial"
 
         # 4. Free Spear Goblin shop cycle (0 net cost!)
-        if self.ruler.enable_shop_cycling:
+        #    Under `invita_la_casa`, never spend a FREE buy on 2-cost Spear if a 3/4/5-cost exists!
+        if self.ruler.enable_shop_cycling and not (
+            self._is_free_first_buy(state) and any(c.cost >= 3 for c in affordable)
+        ):
             spears = [c for c in affordable if is_free_cycle_troop(c.name)]
             if spears:
                 return spears[0], "spear_cycle"

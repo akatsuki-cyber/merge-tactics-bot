@@ -206,3 +206,10 @@ REWARD_OPTION_CENTERS = [(450, 660), (450, 865)]
 # can slide by a few pixels.
 REWARD_ICON_RECTS = [(185, 560, 365, 770), (190, 760, 370, 970)]
 REWARD_ICON_THRESHOLD = 0.75
+
+# Round 1 match modifier banner (language-independent hexagonal emblem centered
+# at the top of the blue modifier card, calibrated on 10 live 900x1600 captures).
+MODIFIER_TEMPLATE_DIR = "templates/modifiers"
+MODIFIER_SEARCH_RECT = (320, 410, 580, 680)
+MODIFIER_BANNER_RECT = (220, 580, 680, 820)
+MODIFIER_TM_THRESHOLD = 0.78
