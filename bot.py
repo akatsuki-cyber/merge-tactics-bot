@@ -17,6 +17,7 @@ import time
 import cv2
 
 from core.adb_controller import ADBController
+from core.scrcpy_controller import ScrcpyController
 from core.image_processing import ImageProcessor
 from core.game_logic import DEFAULT_PLANNER_MODE, PLANNER_MODES, GameLogic
 from core.watchdog import BotWatchdog
@@ -55,9 +56,23 @@ DEPLOY_WAIT = 0.20
 BATTLE_POLL_WAIT = 0.20
 
 
+TRANSPORT_MODES = ("auto", "scrcpy", "adb")
+DEFAULT_TRANSPORT_MODE = "auto"
+
+
 class MergeTacticsBot:
-    def __init__(self, ruler_id=DEFAULT_RULER, planner_mode=DEFAULT_PLANNER_MODE):
-        self.adb = ADBController(ADB_PATH)
+    def __init__(
+        self,
+        ruler_id=DEFAULT_RULER,
+        planner_mode=DEFAULT_PLANNER_MODE,
+        transport_mode=DEFAULT_TRANSPORT_MODE,
+    ):
+        if transport_mode in ("auto", "scrcpy"):
+            self.adb = ScrcpyController(ADB_PATH)
+            self.transport_active = "scrcpy" if self.adb.stream_active else "adb"
+        else:
+            self.adb = ADBController(ADB_PATH)
+            self.transport_active = "adb"
         self.image_processor = ImageProcessor()
         self.game_logic = GameLogic(
             self.adb,
@@ -83,7 +98,8 @@ class MergeTacticsBot:
         self.board_cells = [c for c in grid if c["name"].startswith("camp")]
         logger.info(
             f"[BOT] season {SEASON} | ruler: {self.game_logic.planner.ruler.label} | "
-            f"planner: {self.game_logic.planner_mode} | plan: {', '.join(PLAN)}"
+            f"planner: {self.game_logic.planner_mode} | transport: {self.transport_active} | "
+            f"plan: {', '.join(PLAN)}"
         )
 
     def scan_board(self, budget=8.0):
@@ -599,9 +615,19 @@ def main():
         default=DEFAULT_PLANNER_MODE,
         help=f"deploy decision planner for A/B testing (default: {DEFAULT_PLANNER_MODE})",
     )
+    parser.add_argument(
+        "--transport",
+        choices=TRANSPORT_MODES,
+        default=DEFAULT_TRANSPORT_MODE,
+        help=f"Android capture/input backend (default: {DEFAULT_TRANSPORT_MODE})",
+    )
     args = parser.parse_args()
 
-    bot = MergeTacticsBot(ruler_id=args.ruler, planner_mode=args.planner)
+    bot = MergeTacticsBot(
+        ruler_id=args.ruler,
+        planner_mode=args.planner,
+        transport_mode=args.transport,
+    )
     try:
         bot.run(
             auto_search=not args.no_search,
@@ -612,6 +638,8 @@ def main():
         logger.info("[BOT] interrupted by user")
     finally:
         bot._log_match_summary()
+        if hasattr(bot.adb, "close"):
+            bot.adb.close()
 
 
 if __name__ == "__main__":
