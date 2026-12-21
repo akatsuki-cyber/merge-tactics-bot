@@ -28,6 +28,10 @@ from config.board_layout import (
     MERGE_ARROW_HSV_HIGH,
     MERGE_ARROW_HSV_LOW,
     MERGE_ARROW_MIN_PIXELS,
+    MODIFIER_BANNER_RECT,
+    MODIFIER_SEARCH_RECT,
+    MODIFIER_TEMPLATE_DIR,
+    MODIFIER_TM_THRESHOLD,
     ORB_ARENA_RECT,
     ORB_DEDUP_RADIUS,
     ORB_MAX_ASPECT,
@@ -141,6 +145,16 @@ class BoardReader:
             if tpl is not None:
                 self._ruler_icons[name] = tpl
         self._ruler_sift = CardIdentifier(self._ruler_icons, nfeatures=220) if self._ruler_icons else None
+        # Load R1 match modifier hexagonal emblems (templates/modifiers/*.png)
+        self._modifier_icons = {}
+        for path in sorted(glob.glob(os.path.join(MODIFIER_TEMPLATE_DIR, "*.png"))):
+            name = os.path.splitext(os.path.basename(path))[0]
+            tpl = cv2.imread(path)
+            if tpl is not None:
+                self._modifier_icons[name] = tpl
+        self._modifier_sift = (
+            CardIdentifier(self._modifier_icons, nfeatures=300) if self._modifier_icons else None
+        )
         self._shop_pool = ThreadPoolExecutor(max_workers=3)
 
     def phase(self, screen):
@@ -809,6 +823,59 @@ class BoardReader:
         if name.startswith("dagger_duchess"):
             return "dagger_duchess"
         return name
+
+    def has_modifier_banner(self, screen):
+        """True when the bright blue R1 match modifier card is visible in the arena center."""
+        if screen is None:
+            return False
+        h, w = screen.shape[:2]
+        sx, sy = w / 900.0, h / 1600.0
+        x0, y0, x1, y1 = MODIFIER_BANNER_RECT
+        roi = screen[int(y0 * sy) : int(y1 * sy), int(x0 * sx) : int(x1 * sx)]
+        if roi.size == 0:
+            return False
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        blue = cv2.inRange(hsv, (100, 140, 140), (118, 255, 255))
+        return float((blue > 0).mean()) >= 0.45
+
+    def detect_modifier(self, screen):
+        """Identify the active R1 match modifier from its central hexagonal emblem.
+
+        Uses fast template matching (`TM_CCOEFF_NORMED`) first (< 2 ms) and falls
+        back to scale-invariant SIFT when a bright cyan/blue emblem is present
+        (handles pop-in / scale animations cleanly). Returns modifier id or None.
+        """
+        if screen is None or not self._modifier_icons:
+            return None
+        h, w = screen.shape[:2]
+        sx, sy = w / 900.0, h / 1600.0
+        x0, y0, x1, y1 = MODIFIER_SEARCH_RECT
+        roi = screen[int(y0 * sy) : int(y1 * sy), int(x0 * sx) : int(x1 * sx)]
+        if roi.size == 0:
+            return None
+        # Normalize to 900x1600 scale if capture resolution differs
+        if (w, h) != (900, 1600):
+            roi = cv2.resize(roi, (x1 - x0, y1 - y0))
+
+        best_name, best_score = None, 0.0
+        for name, tpl in self._modifier_icons.items():
+            if roi.shape[0] < tpl.shape[0] or roi.shape[1] < tpl.shape[1]:
+                continue
+            res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+            _, score, _, _ = cv2.minMaxLoc(res)
+            if score > best_score:
+                best_name, best_score = name, float(score)
+        if best_score >= MODIFIER_TM_THRESHOLD:
+            return best_name
+
+        # Scale-invariant SIFT fallback only when a bright cyan emblem is visible
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        cyan_ratio = float((cv2.inRange(hsv, (85, 80, 160), (115, 255, 255)) > 0).mean())
+        if cyan_ratio >= 0.08 and self._modifier_sift is not None:
+            sift_name, _ = self._modifier_sift.identify(roi, min_inliers=14, min_corr=0.42)
+            if sift_name is not None:
+                return sift_name
+        return None
 
     def is_hex_empty(self, screen, row, col, grass_threshold=0.82):
         """True if playable arena hex `(row, col)` is uncovered green grass.

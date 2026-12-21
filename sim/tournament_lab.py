@@ -38,6 +38,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from config.modifiers import get_modifier
 from config.quest_rewards import REWARD_TIERS, choose_ids
 from config.strategy_weights import BASELINE_WEIGHTS, CHAMPION_WEIGHTS, StrategyWeights
 from config.target_comp import LOCKED_TROOPS, _TIER_OF
@@ -387,7 +388,7 @@ class CombatUnit:
         self.jar_haste_timer = 0.0
 
 
-def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost):
+def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost, match_modifier="none"):
     """Instantiate combat units from the modeled traits, ruler, and equipment."""
     names = [name for name, _ in field_units]
     counts = trait_counts(names)
@@ -522,6 +523,15 @@ def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost):
                 bearer = by_dps[dps_idx % len(by_dps)]
                 dps_idx += 1
                 bearer.dagger_hits += 8
+
+    # Match modifier `bebida_monstruosa`: lowest-HP real troop gains +100% HP and +50% DMG!
+    if match_modifier == "bebida_monstruosa" and team:
+        real_units = [u for u in team if not u.is_summon and not u.is_dummy]
+        if real_units:
+            monster = min(real_units, key=lambda u: (u.max_hp, u.name))
+            monster.max_hp *= 2.0
+            monster.hp *= 2.0
+            monster.dmg *= 1.50
 
     # Spawn physical Trait Dummies on the frontline (real Season 12 soak body!)
     for _ in range(player_mods["num_dummies"]):
@@ -735,13 +745,24 @@ def _spawn_skeletons(owner, team, count=2):
         )
 
 
-def simulate_battle(field_a, mods_a, ruler_a, losses_a, field_b, mods_b, ruler_b, losses_b, rng):
+def simulate_battle(
+    field_a,
+    mods_a,
+    ruler_a,
+    losses_a,
+    field_b,
+    mods_b,
+    ruler_b,
+    losses_b,
+    rng,
+    match_modifier="none",
+):
     """Simulate a full Season 12 wave battle with discrete hit speeds & abilities.
 
     Returns (winner: 'A'|'B'|'draw', surviving_real_units, gob_elix_a, gob_elix_b, kos_by_a, kos_by_b).
     """
-    team_a, gob_a = _build_combat_team(field_a, mods_a, ruler_a, losses_a)
-    team_b, gob_b = _build_combat_team(field_b, mods_b, ruler_b, losses_b)
+    team_a, gob_a = _build_combat_team(field_a, mods_a, ruler_a, losses_a, match_modifier=match_modifier)
+    team_b, gob_b = _build_combat_team(field_b, mods_b, ruler_b, losses_b, match_modifier=match_modifier)
 
     real_a = sum(1 for u in team_a if not u.is_summon and not u.is_dummy)
     real_b = sum(1 for u in team_b if not u.is_summon and not u.is_dummy)
@@ -958,6 +979,7 @@ class SimPlayer:
     steady_income_left: int = 0
     merge_elixir_left: int = 0
     empress_bonus_this_round: int = 0
+    next_round_sell_orbs: int = 0
     unlocked_personal: set = field(default_factory=set)
     mods: dict = field(
         default_factory=lambda: {
@@ -1105,8 +1127,15 @@ class SimPlayer:
             self.state.copies[u] = self.units[u]
 
 
-def _run_deploy_turn(p, pool, q_rng):
+def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
     """Execute one full deploy phase for player `p` against the shared pool."""
+    mod_rules = get_modifier(match_modifier)
+    mod_known = get_modifier(p.state.modifier)
+
+    def _record_sell_bonus():
+        if mod_rules.sell_next_round_elixir > 0:
+            p.next_round_sell_orbs += mod_rules.sell_next_round_elixir
+
     # Check Ruler Quest 2.0 milestones
     if p.ruler_type in ("royale_king", "barbarian_king"):
         hp_lost = 10 - p.state.current_hp
@@ -1149,6 +1178,7 @@ def _run_deploy_turn(p, pool, q_rng):
                     pool.release(victim, 1)
                     del p.units[victim]
                     p.state.sold(victim)
+                    _record_sell_bonus()
                     continue
 
         if choice is None:
@@ -1166,6 +1196,7 @@ def _run_deploy_turn(p, pool, q_rng):
                 pool.release(victim, copies)
                 del p.units[victim]
                 p.state.sold(victim)
+                _record_sell_bonus()
                 continue
             break
 
@@ -1186,10 +1217,12 @@ def _run_deploy_turn(p, pool, q_rng):
             pool.release(victim, v_copies)
             del p.units[victim]
             p.state.sold(victim)
+            _record_sell_bonus()
             continue
 
-        # Execute purchase
-        p.elixir -= choice.cost
+        # Execute purchase (`invita_la_casa`: first buy each round costs 0!)
+        actual_cost = 0 if (mod_rules.first_buy_free_per_round and p.state.round_buys == 0) else choice.cost
+        p.elixir -= actual_cost
         pool.take(choice.name)
         p.units[choice.name] = prev_copies + 1
 
@@ -1206,14 +1239,20 @@ def _run_deploy_turn(p, pool, q_rng):
         is_cyc = tag in ("cycle", "spear_cycle", "merge_sell", "spear_merge")
         p.state.buy(
             choice.name,
-            cost=choice.cost,
+            cost=actual_cost,
             is_cycle=is_cyc,
             from_merge_arrow=choice.is_merge,
         )
         p.shop = pool.draw_shop(p.unlocked_personal)
         p.state.observe_elixir(p.elixir, p.planner.ruler.loss_bonus_delta_min)
 
-        should_sell = tag in ("spear_merge", "merge_sell") or (tag == "cycle" and choice.cost >= 4)
+        should_sell = (
+            tag in ("spear_merge", "merge_sell")
+            or (
+                tag == "cycle"
+                and (choice.cost >= 4 or actual_cost == 0 or mod_known.immediate_sell_all_cycles)
+            )
+        )
         if tag == "spear_cycle":
             should_sell = not any(is_free_cycle_troop(n) for n in p.shop)
         if should_sell and choice.name in p.units:
@@ -1222,6 +1261,7 @@ def _run_deploy_turn(p, pool, q_rng):
             pool.release(choice.name, v_copies)
             del p.units[choice.name]
             p.state.sold(choice.name)
+            _record_sell_bonus()
 
     p.state.last_round_end_elixir = p.elixir
 
@@ -1231,6 +1271,9 @@ def _grant_round_income(player):
     if player.steady_income_left > 0:
         player.elixir += 1
         player.steady_income_left -= 1
+    if player.next_round_sell_orbs > 0:
+        player.elixir += player.next_round_sell_orbs
+        player.next_round_sell_orbs = 0
 
 
 def play_4player_lobby(
@@ -1244,6 +1287,8 @@ def play_4player_lobby(
     candidate_planner_factory=None,
     scout_pool_from_round=None,
     candidate_power_weights=None,
+    match_modifier="none",
+    candidate_knows_modifier=True,
 ):
     """Simulate a full Season 12 4-player lobby until 1 winner remains."""
     if opponent_mode not in ("mixed", "legacy"):
@@ -1314,6 +1359,9 @@ def play_4player_lobby(
         for seat, profile in enumerate(legacy_opponents, start=1)
     ]
 
+    if match_modifier and match_modifier != "none":
+        candidate.state.modifier = match_modifier if candidate_knows_modifier else None
+
     for p in players:
         st = starter_rng.choice(STARTING_TROOPS)
         pool.take(st)
@@ -1343,7 +1391,7 @@ def play_4player_lobby(
                 for dead_p in players:
                     if not dead_p.alive and dead_p.seat != 0:
                         pt.eliminate_opponent(dead_p.seat)
-            _run_deploy_turn(p, pool, q_rngs[p.seat])
+            _run_deploy_turn(p, pool, q_rngs[p.seat], match_modifier=match_modifier)
 
         pairing_rng.shuffle(alive_players)
         pairings = []
@@ -1360,6 +1408,7 @@ def play_4player_lobby(
                 fa, pa.mods, pa.ruler_type, pa.rounds_lost,
                 fb, pb.mods, pb.ruler_type, pb.rounds_lost,
                 random.Random(_seed_for(seed, 0xBA771E, round_num, pairing_index)),
+                match_modifier=match_modifier,
             )
             pa.elixir += gob_a
             pa.mods["undead_kos"] += kos_a

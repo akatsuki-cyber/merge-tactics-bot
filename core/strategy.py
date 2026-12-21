@@ -45,6 +45,7 @@ from config.board_layout import (
     SELL_THRESHOLD,
 )
 from config.logging_config import make_match_id
+from config.modifiers import get_modifier
 from config.rulers import DEFAULT_RULER, get_ruler
 from config.strategy_weights import ACTIVE_WEIGHTS, StrategyWeights
 from config.target_comp import PLAN, TARGET_COMP, TIER_SCORE, _TIER_OF, target_rank
@@ -105,6 +106,7 @@ class RunState:
     scout_threat_high: bool = False
     scouted_round: int = 0
     vs_dagger_duchess_r1: bool = False
+    modifier: str = None
     # Per-match telemetry counters for post-match summary
     total_sells: int = 0
     total_orbs: int = 0
@@ -295,6 +297,7 @@ class RunState:
             "loss_bonuses": self.loss_bonuses,
             "pivoted": bool(self.pivoted),
             "vs_dagger_duchess_r1": bool(self.vs_dagger_duchess_r1),
+            "modifier": self.modifier,
             "elixir_peak": self.round_peak_total_elixir,
             "elixir_end": elixir_end if elixir_end is not None else self.last_round_end_elixir,
             "buys": list(self.round_buys_list),
@@ -324,8 +327,9 @@ class RunState:
         stars_2 = sum(1 for n in active if self.star(n) >= 2)
         stars_3 = sum(1 for n in active if self.star(n) >= 3)
         place_seg = f"place={self.final_place} | " if self.final_place in (1, 2, 3, 4) else ""
+        mod_seg = f"mod={self.modifier} | " if self.modifier else ""
         return (
-            f"ruler={ruler_label or 'unknown'} | {place_seg}dur={elapsed}s | R{self.round_num} | "
+            f"ruler={ruler_label or 'unknown'} | {place_seg}{mod_seg}dur={elapsed}s | R{self.round_num} | "
             f"hp={self.current_hp}/10 | loss_bonuses={self.loss_bonuses} | "
             f"buys={len(self.purchases)} sells={self.total_sells} | "
             f"orbs={self.total_orbs} board_moves={self.total_board_moves} | "
@@ -379,6 +383,17 @@ class DeployPlanner:
             return False
         return True
 
+    def _modifier(self, state):
+        return get_modifier(getattr(state, "modifier", None))
+
+    def _is_free_first_buy(self, state):
+        return bool(self._modifier(state).first_buy_free_per_round and state.round_buys == 0)
+
+    def _effective_cost(self, card, state):
+        if self._is_free_first_buy(state):
+            return 0
+        return card.cost
+
     def _loss_phase_buy_cap(self, state):
         if state.round_num <= 1:
             return self.weights.rk_r1_max_buys if self.ruler.id == "royale_king" else self.ruler.loss_phase_max_buys_r1
@@ -387,6 +402,7 @@ class DeployPlanner:
     def _score_new_card(self, card, state):
         """Dynamic score of adding a brand-new troop to the current comp."""
         w = self.weights
+        mod = self._modifier(state)
         active = state.active_troops()
         carries = state.carry_troops()
         completed = thresholds_completed(active, card.name)
@@ -404,6 +420,11 @@ class DeployPlanner:
             and trait_counts(active).get("goblin", 0) == 1
         ):
             goblin_econ = w.w_goblin_econ
+        cost_term = (
+            1.2 * card.cost
+            if self._is_free_first_buy(state) and mod.prefer_high_cost_free_buy
+            else -w.w_cost_penalty * card.cost
+        )
         return (
             w.w_threshold * completed
             + goblin_econ
@@ -411,7 +432,7 @@ class DeployPlanner:
             + w.w_board_link * board_links
             + w.w_plan * in_plan
             + w.w_tier * tier_pts
-            - w.w_cost_penalty * card.cost
+            + cost_term
         )
 
     def _is_merge_candidate(self, card, state):
@@ -430,7 +451,9 @@ class DeployPlanner:
             'spear_cycle' - 1* Spear Goblin (buy 2, sell 2 -> FREE shop refresh!)
             'cycle'       - Cheap (or rich high-cost) shop-refresh purchase
         """
-        affordable = [card for card in cards if card.cost <= elixir]
+        mod = self._modifier(state)
+        free_first = self._is_free_first_buy(state)
+        affordable = [card for card in cards if self._effective_cost(card, state) <= elixir]
         if not affordable:
             return None, "nothing affordable"
 
@@ -438,6 +461,26 @@ class DeployPlanner:
 
         # --- Mode A: Royale King controlled-loss opening (Rounds 1-2) ---
         if self.is_controlled_loss_phase(state, elixir):
+            # Under `invita_la_casa` (First Free), NEVER waste the 0-elixir buy!
+            # Grab the highest-cost card (4/5-cost): keep if strong/merge,
+            # or tag as `cycle` so it sells immediately for +3/+4 pure free elixir!
+            if free_first:
+                spear_merges = [
+                    c for c in affordable
+                    if is_free_cycle_troop(c.name) and self._is_merge_candidate(c, state)
+                ]
+                if spear_merges:
+                    return spear_merges[0], "spear_merge"
+                merges_free = [c for c in affordable if self._is_merge_candidate(c, state)]
+                if merges_free:
+                    merges_free.sort(key=lambda c: (-c.cost, -self._score_new_card(c, state)))
+                    return merges_free[0], "merge"
+                best_free = max(affordable, key=lambda c: (c.cost, self._score_new_card(c, state)))
+                if state.round_num == 1 and best_free.cost >= 4:
+                    return best_free, "cycle"
+                if best_free.name in state.plan or _TIER_OF.get(best_free.name) in ("S", "A"):
+                    return best_free, "plan_new"
+                return best_free, "cycle"
             # Free Spear Goblin merge is ALWAYS pure +2 elixir profit!
             spear_merges = [
                 c for c in affordable
@@ -627,19 +670,28 @@ class DeployPlanner:
                 return viable[0][1], "plan_new"
 
         # 4. Free Spear Goblin shop cycle (costs 2, sells for 2 -> 0 net elixir!)
+        #    Under `invita_la_casa`, do NOT waste the FREE buy on a 2-cost Spear
+        #    when a 3/4/5-cost card is in the shop (+2..+4 free elixir on sell!).
         w = self.weights
         all_in = self.is_all_in(state)
-        if self.ruler.enable_shop_cycling:
+        if self.ruler.enable_shop_cycling and not (
+            free_first and any(c.cost >= 3 for c in affordable)
+        ):
             spears = [c for c in affordable if is_free_cycle_troop(c.name)]
             if spears:
                 return spears[0], "spear_cycle"
 
         # 5. Active Shop Cycling (cheap <=3 first, OR 4-cost unblock when rich / All-In!)
-        #    In All-In / R5+, allow extra shop rolls (+3) so we spend ALL elixir
-        #    hunting 2*/3* upgrades; bench bloat is prevented by live immediate
-        #    cycle cash-out in `play()` whenever bench >= 3 slots.
-        cycle_cap = w.max_cycle_buys + (3 if all_in else 0)
-        reserve = 0 if all_in else w.mid_game_reserve
+        #    Under `invita_la_casa` (first buy free), NEVER pass on a 0-cost card!
+        #    Under `negocios_fructiferos` (+1 elixir next round per sell), cycling
+        #    any 1* troop has 0 net cost across two rounds -> roll aggressively!
+        if free_first:
+            non_3star = [c for c in affordable if not (4 <= state.copies.get(c.name, 0) < 7)] or affordable
+            best_free = max(non_3star, key=lambda c: (c.cost, self._score_new_card(c, state)))
+            return best_free, "cycle"
+
+        cycle_cap = w.max_cycle_buys + mod.extra_cycle_buys + (3 if all_in else 0)
+        reserve = 0 if (all_in or mod.sell_next_round_elixir > 0) else w.mid_game_reserve
         if self.ruler.enable_shop_cycling and state.round_cycle_buys < cycle_cap:
             cheap = [
                 c for c in affordable
@@ -653,7 +705,7 @@ class DeployPlanner:
                     return cheapest, "cycle"
 
             # Unblock dead all-4/5-cost shops when rich OR in All-In low-HP survival!
-            if state.current_hp <= w.all_in_hp_threshold:
+            if state.current_hp <= w.all_in_hp_threshold or mod.sell_next_round_elixir > 0:
                 rich_floor = 4
             elif state.round_num >= w.late_game_round:
                 rich_floor = w.rich_high_cost_late
@@ -664,7 +716,7 @@ class DeployPlanner:
                 hi_pool = [c for c in affordable if c.name not in state.copies]
                 if hi_pool:
                     cheapest_hi = min(hi_pool, key=lambda c: (c.cost, target_rank(c.name)))
-                    if cheapest_hi.cost <= 4 or all_in:
+                    if cheapest_hi.cost <= 4 or all_in or mod.sell_next_round_elixir > 0:
                         return cheapest_hi, "cycle"
 
         # Fallback stall reroll (still never cycle an existing 3* unit!)
@@ -959,24 +1011,27 @@ class DeployPlanner:
                 )
                 break
 
+            eff_cost = self._effective_cost(choice, state)
             logger.info(
-                f"[BUY] R{state.round_num} [{tag}] {choice.name} ({choice.cost})"
+                f"[BUY] R{state.round_num} [{tag}] {choice.name} ({eff_cost}"
+                f"{'/FREE' if eff_cost == 0 and choice.cost > 0 else ''})"
                 f"{' [ARROW]' if choice.is_merge else ''} -> {state.star(choice.name)}*"
             )
             if dry_run:
                 is_cyc = tag in ("cycle", "spear_cycle", "merge_sell", "spear_merge")
                 state.buy(
                     choice.name,
-                    cost=choice.cost,
+                    cost=eff_cost,
                     is_cycle=is_cyc,
                     from_merge_arrow=choice.is_merge,
                 )
                 bought.append(choice.name)
-                elixir = max(0, elixir - choice.cost)
+                elixir = max(0, elixir - eff_cost)
                 continue
 
             elixir_before = elixir
             occ_before = set(self.reader.occupied_bench_slots(screen))
+            buy_ev = None
             if is_fast_transport(self.adb):
                 t_tap = time.monotonic()
                 self.adb.tap(*choice.center)
@@ -987,6 +1042,17 @@ class DeployPlanner:
                     if self.reader.phase(f) != "deploy":
                         return ("phase", None)
                     r = self._read_elixir(f)
+                    if eff_cost == 0:
+                        if r is not None and r != elixir_before:
+                            return ("elixir", r)
+                        if set(self.reader.occupied_bench_slots(f)) != occ_before:
+                            return ("free_ok", r)
+                        cur_shop = self.reader.shop_cards(f)
+                        if cur_shop and not any(
+                            c.name == choice.name and c.cost == choice.cost for c in cur_shop
+                        ):
+                            return ("free_ok", r)
+                        return False
                     if r is not None and r != elixir_before:
                         return ("elixir", r)
                     return False
@@ -1001,7 +1067,7 @@ class DeployPlanner:
                 )
                 read = (
                     buy_ev[1]
-                    if (buy_ev and buy_ev[0] == "elixir")
+                    if (buy_ev and buy_ev[0] in ("elixir", "free_ok") and buy_ev[1] is not None)
                     else self._read_elixir(screen)
                 )
             else:
@@ -1014,7 +1080,11 @@ class DeployPlanner:
             # Check if buy failed due to full bench vs slow UI / ignored tap.
             # Only check when read == elixir_before (if read > elixir_before,
             # Royal Commission or an orb just added elixir mid-tap!).
-            if read is not None and read == elixir_before:
+            if (
+                read is not None
+                and read == elixir_before
+                and not (eff_cost == 0 and buy_ev and buy_ev[0] == "free_ok")
+            ):
                 still_offered = any(
                     c.name == choice.name and c.cost == choice.cost
                     for c in self.reader.shop_cards(screen)
@@ -1110,7 +1180,7 @@ class DeployPlanner:
             is_cyc = tag in ("cycle", "spear_cycle", "merge_sell", "spear_merge")
             new_copies = state.buy(
                 choice.name,
-                cost=choice.cost,
+                cost=eff_cost,
                 is_cycle=is_cyc,
                 from_merge_arrow=choice.is_merge,
             )
@@ -1156,7 +1226,7 @@ class DeployPlanner:
                         )
             bought.append(choice.name)
             empty_bench_slots.clear()
-            elixir = read if read is not None else max(0, elixir_before - choice.cost)
+            elixir = read if read is not None else max(0, elixir_before - eff_cost)
 
             # Immediate cash-out for cycle/merge_sell units so bench stays lean
             # and refunded elixir fuels more rolls in the same turn:
@@ -1184,11 +1254,21 @@ class DeployPlanner:
                 if landed_screen is not None:
                     screen = landed_screen
 
+            mod = self._modifier(state)
             bench_occ_after = self.reader.occupied_bench_slots(screen) if screen is not None else []
             bench_crowded = len(bench_occ_after) >= 3
             should_cashout_now = (
                 tag in ("spear_merge", "merge_sell")
-                or (tag == "cycle" and (choice.cost >= 4 or bench_crowded or self.is_all_in(state)))
+                or (
+                    tag == "cycle"
+                    and (
+                        choice.cost >= 4
+                        or eff_cost == 0
+                        or mod.immediate_sell_all_cycles
+                        or bench_crowded
+                        or self.is_all_in(state)
+                    )
+                )
             )
             if tag == "spear_cycle" and screen is not None:
                 refreshed = self.reader.shop_cards(screen)
@@ -1546,8 +1626,17 @@ class DeployPlanner:
                 return name
 
             if not only_preferred:
+                # Under `el_banco_de_pandora`, let an isolated 4/5-cost sitting on the
+                # rightmost occupied bench slot transform into a free high-cost reroll
+                # next round instead of selling it eagerly!
+                is_pandora_reroll = (
+                    self._modifier(state).pandora_rightmost_bench
+                    and idx == max(candidate_indices)
+                    and unit_costs.get(name, 2) >= 4
+                    and not is_preferred
+                )
                 # Off-plan isolated 1* not currently offered as a duplicate in shop
-                if not is_protected and not is_plan and not is_avoided:
+                if not is_protected and not is_plan and not is_avoided and not is_pandora_reroll:
                     method = self._execute_sell(cx, cy, shot, elixir_before=elixir_before)
                     logger.info(f"[SELL] sold off-synergy {name} from bench[{idx}] via {method}")
                     state.sold(name)

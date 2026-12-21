@@ -42,6 +42,7 @@ from config.board_layout import (
     UNKNOWN_REWARD_DIR,
 )
 from config.constants import ERROR_DELAY
+from config.modifiers import get_modifier
 from config.quest_rewards import choose_ids
 from config.rulers import DEFAULT_RULER, RULERS
 from config.target_comp import PLAN, SEASON, TARGET_COMP
@@ -546,24 +547,40 @@ class MergeTacticsBot:
                 if hp is not None:
                     self.game_logic.run_state.observe_hp(hp)
 
-                # One-time lightweight R1 modifier capture (0 taps, capped at 15 files)
-                # so match modifiers (e.g. sell -> orb next round) can be catalogued.
+                # Live Round 1 match modifier detection (0 taps, < 2ms): identifies
+                # active league modifier from its language-independent hexagonal badge
+                # and saves unknown banners for future template expansion.
                 st_mod = self.game_logic.run_state
                 if (
                     st_mod.round_num == 1
-                    and getattr(self, "_modifier_captured_match", None) != st_mod.match_id
+                    and st_mod.modifier is None
                     and screen is not None
+                    and hasattr(self.game_logic.reader, "detect_modifier")
                 ):
-                    self._modifier_captured_match = st_mod.match_id
-                    try:
-                        mod_dir = os.path.join("debug_images", "modifiers")
-                        os.makedirs(mod_dir, exist_ok=True)
-                        if len(os.listdir(mod_dir)) < 15:
-                            mod_path = os.path.join(mod_dir, f"r1_{st_mod.match_id}.png")
-                            cv2.imwrite(mod_path, screen)
-                            logger.info(f"[MOD] saved R1 snapshot to {mod_path}")
-                    except Exception:
-                        pass
+                    mod_id = self.game_logic.reader.detect_modifier(screen)
+                    if mod_id is not None:
+                        st_mod.modifier = mod_id
+                        mod_prof = get_modifier(mod_id)
+                        logger.info(
+                            f"[MOD] R1 match modifier detected: {mod_id} ({mod_prof.label})"
+                        )
+                    elif (
+                        getattr(self, "_modifier_captured_match", None) != st_mod.match_id
+                        and self.game_logic.reader.has_modifier_banner(screen)
+                    ):
+                        self._modifier_captured_match = st_mod.match_id
+                        try:
+                            mod_dir = os.path.join("debug_images", "modifiers")
+                            os.makedirs(mod_dir, exist_ok=True)
+                            unknowns = [
+                                f for f in os.listdir(mod_dir) if f.startswith("unknown_")
+                            ]
+                            if len(unknowns) < 15:
+                                mod_path = os.path.join(mod_dir, f"unknown_{st_mod.match_id}.png")
+                                cv2.imwrite(mod_path, screen)
+                                logger.info(f"[MOD] unknown R1 modifier banner saved to {mod_path}")
+                        except Exception:
+                            pass
 
                 collected = self.collect_orbs(screen)
 

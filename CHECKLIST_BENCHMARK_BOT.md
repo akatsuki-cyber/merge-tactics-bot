@@ -1,7 +1,7 @@
 # Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
 > **Date de la dernière mise à jour** : 2026-12-21 (soir, post-Phases 1–3 & 15+ matchs live)  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **95/95 tests OK**)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **104/104 tests OK**)  
 > **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
@@ -39,8 +39,8 @@
 |---|:---:|:---:|:---:|---|
 | 1. Architecture & Ingénierie | 100 % | 100 % | ~75 % | Modulaire, **82/82 tests OK**, Git initialisé (`main`), CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`. |
 | 2. Transport Android (Capture & Input) | 100 % | 100 % | **~95 %** | **Quasi-SOTA** : `scrcpy` v5.0.1 H.264 (`50,8×` plus rapide), `wait_until()` événementiel sur 30 FPS (P0), ET **socket de contrôle binaire `control=true` (`INJECT_TOUCH_EVENT` 32 octets, drags 60 Hz smoothstep, `< 5 ms`, fallback shell/ADB)** (P1, à valider live avec P0). |
-| 3. Vision par ordinateur (Perception) | 100 % | ~85 % | ~25 % | SIFT rapide, étoiles alliées + rouges ennemies corrigées, 21 templates récompenses (`team_size.png` inclus), 10 captures modificateurs R1. **Plafond actuel** : zéro YOLO (pas d'état plateau complet en 0 tap) ni OCR modificateurs. |
-| 4. Modélisation des règles & Pool | 100 % | ~95 % | ~55 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons 0-synergie + garde `3★` strict. Manquent modificateurs live et belief state sur les 3 adversaires. |
+| 3. Vision par ordinateur (Perception) | 100 % | **~95 %** | ~30 % | SIFT rapide, étoiles alliées + rouges ennemies corrigées, 22 templates récompenses, **détection modificateurs R1 (5 templates hexagonaux indépendants de la langue + SIFT fallback, 10/10 captures live)**. **Plafond restant** : YOLO nano ONNX (0 tap). |
+| 4. Modélisation des règles & Pool | 100 % | **100 %** | ~65 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons + garde `3★` strict + **modificateurs R1 live + simu** (`invita_la_casa` `+3,03 troph/m z=+3,93`, `negocios_fructiferos` `+1,21 z=+2,24`). Manque belief state bayésien 3 adversaires. |
 | 5. Stratégie, Économie & Recherche | 100 % | **95 %** | ~40 % | `TurnSearchPlanner` v2 + **`GEN1_CMA_WEIGHTS`** (`+10,11` troph/m, `Top2 = 67,4%` sur 2 000 seeds fraîches, $z=+2,92/+3,13$) + `BeamSearch` base. Manquent Expectimax multi-tours avec surrogate neuronal, ICM (équité tournoi) et RL (`MaskablePPO`/MuZero). |
 | 6. Scouting & Placement tactique | 100 % | ~90 % | ~45 % | Scouting anti-morts + `PlacementSolver` avec **micro-sim 2D `8×5`**, pull-back immédiat `back`, swaps orientés rôle. Plafonne à cause du scout partiel (`1–2` noms vs YOLO complet) et du timing `scrcpy`. |
 | 7. Simulateur & Calibration statistique | 100 % | **100 %** | ~50 % | **`tournament_lab.py` validé Sim-to-Real** (**`88,9%` W/L, `MAE 0,99 PV`, `biais -0,34 PV`** sur Phase 2 ; `33` manches réelles cumulées). Reste Python pur (`51,6 lobbies/s`, pas encore Rust/C++). |
@@ -59,7 +59,7 @@
 - `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
 - `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
 - `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
-- `[x]` **[N2]** Suite de tests automatisés (**95/95 tests OK**, 17 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Suite de tests automatisés (**104/104 tests OK**, 18 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
 - `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search}`, `--transport {auto,scrcpy,adb}`).
 - `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
 - `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` sur le flux `scrcpy` 30 FPS remplaçant les `time.sleep()` fixes — **implémenté, 90/90 tests OK, prêt pour validation live 5 matchs**).
@@ -84,7 +84,7 @@
 - `[x]` **[N2]** Lecture étoiles `1★..3★` alliées ET **barres rouges ennemies corrigées** (`is_enemy=True`, marge `6 px`, dominance argent).
 - `[x]` **[N2]** Bibliothèque `templates/rewards/` enrichie (**22 templates**, dont `team_size.png`, `legendary_equipment_lance.png`, `equipment_harpoon/cloak/shield.png`, `trait_emblem_clan/goblin.png`) + protection anti-flash blanc réactive.
 - `[x]` **[N2]** Helpers de coordonnées relatives (`to_normalized_point`, `scale_point`, `scale_rect`) et squelette `config/locales.py` (`es`/`en`/`fr`).
-- `[~]` **[N2]** Capture automatique des **modificateurs R1** (`debug_images/modifiers/r1_*.png`, **10 captures** dont `Negocios Fructíferos`), reconnaissance automatique à brancher ; `templates/rulers/` à compléter au-delà de `dagger_duchess.png` ; 1er équipement légendaire T3 capturé (`unknown_1797871312_1.png` = `legendary_equipment_lance.png`).
+- `[x]` **[N2]** **Détection automatique des modificateurs R1 (P2 livré)** : `BoardReader.detect_modifier()` (5 templates hexagonaux indépendants de la langue dans `templates/modifiers/` : `negocios_fructiferos`, `invita_la_casa`, `bebida_monstruosa`, `orbes_por_doquier`, `el_banco_de_pandora` + SIFT fallback + auto-capture des futurs inconnus dans `debug_images/modifiers/unknown_*.png`). `templates/rulers/` à compléter au-delà de `dagger_duchess.png`.
 - `[ ]` **[N3]** **Modèle YOLOv8n / v11n ONNX (`< 10 ms`)** entraîné sur captures réelles Saison 12 : détecte **toutes** les unités (nom + étoile + position exacte) sur notre plateau, notre banc et le plateau ennemi en **0 tap** (supprime définitivement toute dérive de `state.copies` et tout scout partiel !).
 - `[ ]` **[N3]** **OCR léger ONNX** (modificateurs, noms/PV, multi-langues `es/en/fr` sans templates rigides).
 - `[ ]` **[N3]** Lecture de l'**inventaire d'équipements** (quels items sont possédés et sur quelle troupe les glisser).
@@ -96,7 +96,7 @@
 - `[x]` **[N2]** **`PoolTracker` hypergéométrique exact** + `eliminate_opponent()` + `prune_stale_opponents()`.
 - `[x]` **[N2]** Gestion des **doublons 0-synergie sur le plateau** (`_duplicate_board_hexes()`, `excess_sell_bench`, `sold(..., keep_3star=True)`), protection visuelle des `2★/3★` sur banc, et blocage strict de la 5e copie morte sur `3★`.
 - `[x]` **[N2]** Cycle économique `spear_goblin` (`+2` profit pur) et `merge_sell`.
-- `[~]` **[N2]** **Modificateurs de ligue** : 10 captures réelles collectées (dont `Negocios Fructíferos` : vente → +1 élixir manche suivante), à détecter en R1 et modéliser dans `strategy.py` et `tournament_lab.py`.
+- `[x]` **[N2]** **Modificateurs de ligue (P2 livré & validé en simu)** : `config/modifiers.py` câblé dans `DeployPlanner`, `TurnSearchPlanner`, `bot.py` (`rounds.jsonl`/`matches.log`) et `sim/tournament_lab.py`. Validation appariée `n = 1 000` seeds fraîches : **`invita_la_casa` `+3,03 troph/m` (`Top 2 : 57,3 % → 63,6 %`, $z = +3,93$)** et **`negocios_fructiferos` `+1,21 troph/m` (`Top 2 : 58,2 % → 60,7 %`, $z = +2,24$)**.
 - `[ ]` **[N3]** **Belief state bayésien sur les 3 adversaires vivants** (suivi continu des 3 plateaux + estimation d'élixir/synergies adverses, libération exacte à chaque KO).
 - `[ ]` **[N3]** Détection automatique de dérive de patch (alerte si `calibrate_lab.py` dévie > 15 % sur 15 manches).
 
