@@ -1,7 +1,7 @@
 # Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
-> **Date de la dernière mise à jour** : 2026-12-21 (soir, post-Phases 1–3 & 15+ matchs live)  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **119/119 tests OK**)  
+> **Date de la dernière mise à jour** : 2026-12-21 (soir, post-P0/P1/P2/P3/P4 Stockfish Brain)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **133/133 tests OK**)  
 > **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
@@ -37,13 +37,13 @@
 
 | Domaine | N1 (Standard Web) | N2 (Avancé) | N3 (Stockfish / SOTA) | Verdict honnête (après Phases 1–3) |
 |---|:---:|:---:|:---:|---|
-| 1. Architecture & Ingénierie | 100 % | 100 % | ~75 % | Modulaire, **82/82 tests OK**, Git initialisé (`main`), CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`. |
+| 1. Architecture & Ingénierie | 100 % | 100 % | ~80 % | Modulaire, **133/133 tests OK** (`21` suites), Git `main`, CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`, `ui_wait.py`. |
 | 2. Transport Android (Capture & Input) | 100 % | 100 % | **~95 %** | **Quasi-SOTA** : `scrcpy` v5.0.1 H.264 (`50,8×` plus rapide), `wait_until()` événementiel sur 30 FPS (P0), ET **socket de contrôle binaire `control=true` (`INJECT_TOUCH_EVENT` 32 octets, drags 60 Hz smoothstep, `< 5 ms`, fallback shell/ADB)** (P1, à valider live avec P0). |
 | 3. Vision par ordinateur (Perception) | 100 % | **100 %** | **~65 %** | SIFT rapide, étoiles alliées/ennemies, 22 templates récompenses, 5 modificateurs R1 sans bordure (`≤ 0,46` inter-corr), ET **pipeline P3 ONNX 0-tap livré** (`onnxruntime 1.32.0`, `UnitCropClassifier` batch `96×96` + `YoloBoardDetector` YOLOv8n/v11n `640×640` + `reconcile_state_with_perception` + `AutoDatasetCollector --collect-dataset` + Colab T4 notebook). Manquent uniquement les poids `.onnx` entraînés après collecte live. |
 | 4. Modélisation des règles & Pool | 100 % | **100 %** | ~65 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons + garde `3★` strict + **modificateurs R1 live + simu** (`invita_la_casa` `+3,03 troph/m z=+3,93`, `negocios_fructiferos` `+1,21 z=+2,24`). Manque belief state bayésien 3 adversaires. |
-| 5. Stratégie, Économie & Recherche | 100 % | **95 %** | ~40 % | `TurnSearchPlanner` v2 + **`GEN1_CMA_WEIGHTS`** (`+10,11` troph/m, `Top2 = 67,4%` sur 2 000 seeds fraîches, $z=+2,92/+3,13$) + `BeamSearch` base. Manquent Expectimax multi-tours avec surrogate neuronal, ICM (équité tournoi) et RL (`MaskablePPO`/MuZero). |
+| 5. Stratégie, Économie & Recherche | 100 % | **100 %** | **~80 %** | **P4 Stockfish Brain promu par défaut (`ExpectimaxPlanner`)** : Surrogate neuronal `73` features (`91,03 %` W/L, `0,142 ms`/duel, biais symétrie `5,96e-08`) + recherche exacte de sous-ensembles `C(n,cap)` + liquidation banc mort + ICM 4 joueurs (`all_players_hp()`). Validé OOS `n=2 000` : **`+12,28` troph/m (`+2,52`, $z=+5,49$, `Top 2 = 71,7 %`, `Place = 1,993`)** en `mixed` et **`+11,36` (`+2,92`, $z=+6,11$)** en `league/HoF`. Manque RL (`MaskablePPO`/MuZero). |
 | 6. Scouting & Placement tactique | 100 % | ~90 % | ~45 % | Scouting anti-morts + `PlacementSolver` avec **micro-sim 2D `8×5`**, pull-back immédiat `back`, swaps orientés rôle. Plafonne à cause du scout partiel (`1–2` noms vs YOLO complet) et du timing `scrcpy`. |
-| 7. Simulateur & Calibration statistique | 100 % | **100 %** | ~50 % | **`tournament_lab.py` validé Sim-to-Real** (**`88,9%` W/L, `MAE 0,99 PV`, `biais -0,34 PV`** sur Phase 2 ; `33` manches réelles cumulées). Reste Python pur (`51,6 lobbies/s`, pas encore Rust/C++). |
+| 7. Simulateur & Calibration statistique | 100 % | **100 %** | **~75 %** | **`tournament_lab.py` validé Sim-to-Real** (`88,9 %` W/L, `MAE 0,99 PV`) + **Surrogate neuronal `models/combat_surrogate.npz` (`198 KB`, `91,03 %` W/L sur `10 758` duels inédits, `0,142 ms`/duel, `0,0` biais Side A)**. Reste Python pur (`51,6 lobbies/s`, pas encore Rust/C++). |
 | 8. Optimisation / IA / Self-Play | 100 % | **95 %** | ~40 % | **CMA-ES 23 gènes** + Hall of Fame multi-cœurs validé ($z=+4,20$ holdout, $z=+2,92/+3,13$ OOS). Pas encore PBT co-évolutif multi-leaders ni RL profond. |
 | 9. Télémétrie, Autopsie & Monitoring | 100 % | **100 %** | ~55 % | `rounds.jsonl` (avec `copies` par étape), `stats_report.py`, `autopsy_rounds.py` (EV), `calibrate_lab.py` (complétion par puissance), `cr_api_sync.py`. Pas de UI web temps réel. |
 | 10. Résilience, Multi-device & Scalabilité | 100 % | ~80 % | ~20 % | `BotWatchdog` (`frozen_frame`/`stale_round`/`reconnect`), `--matches N` exact, `wm size reset` fiable, `scrcpy` fallback ADB. Pas de multi-instances ni recovery popups serveur. |
@@ -59,8 +59,8 @@
 - `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
 - `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
 - `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
-- `[x]` **[N2]** Suite de tests automatisés (**119/119 tests OK**, 20 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
-- `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search}`, `--transport {auto,scrcpy,adb}`).
+- `[x]` **[N2]** Suite de tests automatisés (**133/133 tests OK**, 21 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search,expectimax}`, `--transport {auto,scrcpy,adb}`).
 - `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
 - `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` sur le flux `scrcpy` 30 FPS remplaçant les `time.sleep()` fixes — **implémenté, 90/90 tests OK, prêt pour validation live 5 matchs**).
 - `[ ]` **[N3]** Interface de monitoring web légère (état live, courbes EV, alerte templates/modificateurs inconnus).
@@ -108,11 +108,8 @@
 - `[x]` **[N2]** **Priorité `0` absolue `3★`/`4★`**, `dead_copy_gate`, interdiction Tier D `royal_ghost`, denial 1v1 tranché définitivement (`enable_denial=False`, `n=2 000`).
 - `[x]` **[N2]** **`TurnSearchPlanner` v2 + `GEN1_CMA_WEIGHTS`** (`+10,11` troph/m, `Top2 = 67,4%` sur `2 000` seeds fraîches, $z = +2,92$ `mixed` / $z = +3,13$ `league`).
 - `[x]` **[N2]** Quêtes contextuelles (`round_num`, `hp`) et `core/beam_search.py` (base validée non-régressive sur `2 000` seeds).
-- `[ ]` **[N3]** **Vrai Expectimax / MCTS intra-tour (`< 50 ms`) avec Surrogate neuronal** évaluant des séquences complètes `(buy, sell, roll, hold, pivot)` via :
-
-$$V(\text{état}) = w_{\text{combat}} \cdot \mathbb{E}[\text{duel}] + w_{\text{econ}} \cdot E_{\text{net}} + w_{\text{out}} \cdot \mathbb{E}[\text{fusion / synergie}] - w_{\text{risk}} \cdot \mathbb{P}(\text{KO})$$
-
-- `[ ]` **[N3]** **ICM / Équité de tournoi (Top 2 vs Top 1)** : adapter l'agressivité (All-In préservation PV vs greedy `3★` pour `#1`) selon les PV des 4 joueurs restants dans la barre supérieure.
+- `[x]` **[N3]** **Expectimax + Surrogate neuronal `< 0,5 ms` (`core/expectimax_planner.py`, `core/combat_surrogate.py`, promu par défaut)** : sélection exacte de lineup `C(n, cap) ≤ 84` contre les adversaires vivants du lobby (`select_optimal_field`, `4,09 ms`), liquidation de banc mort guidée par le surrogate (`choose_bench_liquidation`), choix optimal de victime de vente (`choose_sell_victim`), et régulation adaptative `hold/roll` sur `base_p` calibré. Bat `GEN1_CMA_WEIGHTS + TurnSearchPlanner` hors-échantillon (`n=2 000` × 2) : **`+2,52 ± 0,90` ($z = +5,49$, `Top 2 = 71,7 %`)** en `mixed` et **`+2,92 ± 0,94` ($z = +6,11$, `Top 1 = 38,0 %`)** en `league/HoF`.
+- `[x]` **[N3]** **ICM / Équité de tournoi 4 joueurs (`core/icm.py` + `BoardReader.all_players_hp()`)** : équité exacte Malmuth-Harville sur `{+30, +15, -10, -25}`, lecture `< 2 ms` des PV des 4 joueurs dans la barre haute (loggée `all_hps` dans `rounds.jsonl`), détection `bubble_survival`, `ko_risk` et retenue All-In en avance sûre (`icm_safe_lead_restraint`).
 - `[ ]` **[N3]** **Pivots dynamiques souples** pilotés par la contestation réelle du pool (abandonner un plan contesté dès R3) + **affectation optimale des équipements** sur le meilleur carry (et non aléatoire).
 - `[ ]` **[N3]** **Politique apprise (RL)** : `MaskablePPO` (action masking dynamique) ou **Stochastic MuZero** avec *frame stacking*.
 
@@ -132,7 +129,7 @@ $$V(\text{état}) = w_{\text{combat}} \cdot \mathbb{E}[\text{duel}] + w_{\text{e
 - `[x]` **[N2]** **`sim/tournament_lab.py`** unifié, sans biais Side A, RNG par flux, mémoïsation `lru_cache` (`51,6 lobbies/s`), porte statistique stricte $|z| \ge 2,5$ sur `n ≥ 1 500–2 000`.
 - `[x]` **[N2]** **Calibration Sim-to-Real validée (`utils/calibrate_lab.py`)** avec complétion des scouts partiels par partition exacte de `enemy_power` : **`88,9%` W/L (`8/9`), `MAE = 0,99 PV`, `biais = -0,34 PV`** en Phase 2 (`33` manches réelles cumulées).
 - `[ ]` **[N3]** **Cœur simulateur compilé en Rust (`PyO3` / `maturin`) ou Cython** : passer de `51,6 lobbies/s` à **`5 000–20 000 lobbies/s`** (`×100–×400`).
-- `[ ]` **[N3]** **Surrogate neuronal de combat (`< 0,5 ms`/duel)** entraîné sur `tournament_lab.py` + pondération live (`logs/rounds.jsonl`).
+- `[x]` **[N3]** **Surrogate neuronal de combat (`models/combat_surrogate.npz`, `198 KB`, `0,142 ms`/duel)** : MLP résiduel pur NumPy (`219 → 160 → 80 → 2`, `73` features par équipe incluant identités individuelles des 29 troupes + banque méta 8 prototypes/manche R1–R8), entraîné sur `71 714` combats uniques (`121 912` exemples symétriques), **`91,03 %` W/L** sur `10 758` duels inédits (`brier = 0,0623`, `MAE = 0,850`), biais Side A exact **`5,96e-08`**.
 
 ---
 
@@ -209,7 +206,7 @@ Pour franchir le mur entre « très bon bot heuristique » et **moteur quasi-opt
 | **P1 — Très élevé** | **Injection binaire `scrcpy` (`control=true`) + débogage définitif `hex(2,0)`**. | Moyen (`0,5 j`) | Drags `< 5 ms` fluides, **`0` `star swap FAILED`**, tours R5/R6 ultra-rapides (`max_cycle_buys=7`). | `0` échec `star swap` sur 10 matchs consécutifs. |
 | **P2 — Très élevé** | **Détection Modificateurs R1** (à partir de nos 10 captures `debug_images/modifiers/`, dont *Negocios Fructíferos*) + politiques adaptatives & affectation équipements. | Moyen (`1 j`) | Gain EV massif sur les matchs à modificateurs économiques/plateau. | Modificateur logué dans `rounds.jsonl` sur `≥ 90%` des matchs + gains validés en simu. |
 | **P3 — Transformation Stockfish** | **YOLO nano ONNX (`< 10 ms`, 0 tap)** sur notre plateau + banc + ennemis → **zéro dérive d'état** + scout 100 % complet. | Élevé (`2–3 j`) | Supprime définitivement le plafond SIFT, débloque `PoolTracker` 100 % exact et `PlacementSolver` complet. | `mAP50 ≥ 95%` sur captures réelles, `exact_scout = 100%` dans `calibrate_lab.py`. |
-| **P4 — Transformation Stockfish** | **Surrogate neuronal de combat (`< 0,5 ms`) + Expectimax/ICM multi-tours** (PV des 4 joueurs). | Élevé (`2–3 j`) | Vrai saut de niveau décisionnel au-delà des 23 poids scalaires. | Bat `GEN1_CMA_WEIGHTS` avec **$z \ge +3,0$** sur `2 000` seeds inédites. |
+| **P4 — Transformation Stockfish** | **Surrogate neuronal (`0,142 ms`, `91,03 %`) + Expectimax + ICM 4 joueurs** — **TERMINÉ & PROMU PAR DÉFAUT**. | Livré | **Validé OOS (`n=2 000` × 2)** : `mixed` **`+2,52` ($z=+5,49$, `Top 2 = 71,7 %`, `Place = 1,993`)**, `league/HoF` **`+2,92` ($z=+6,11$)**. | Critère $z \ge +3,0$ largement dépassé (`133/133` tests OK). |
 | **P5 — Industrialisation** | **Noyau simulateur Rust (`PyO3`) ×200 + Ligue PBT / `MaskablePPO` multi-leaders** + push repo GitHub privé (`gh`). | Très élevé (`4–7 j`) | Exploration ×200, politique généraliste quasi-inexploitable. | Bat `Hall of Fame` avec **$z \ge +3,0$**, **Top 2 ≥ 70 %** sur 30 matchs live. |
 
 ---

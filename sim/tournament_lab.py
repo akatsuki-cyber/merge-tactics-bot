@@ -1004,6 +1004,34 @@ class SimPlayer:
         return self.team_cap() + BENCH_CAPACITY
 
     def select_field(self):
+        ecfg = getattr(self.planner, "expectimax_config", None)
+        surr = getattr(self.planner, "surrogate", None)
+        if ecfg is not None and ecfg.enable_surrogate_lineup and surr is not None and surr.ready:
+            from core.expectimax_planner import select_optimal_field
+
+            opp_emb = (
+                self.planner._scouted_opp_emb(self.state)
+                if hasattr(self.planner, "_scouted_opp_emb")
+                else None
+            )
+            return select_optimal_field(
+                self.units,
+                self.state,
+                self.team_cap(),
+                surr,
+                round_num=self.state.round_num,
+                ruler_type=self.ruler_type,
+                rounds_lost=self.rounds_lost,
+                extra_traits=self.mods["extra_traits"],
+                num_equipments=len(self.mods["equipments"]),
+                num_dummies=self.mods["num_dummies"],
+                undead_kos=self.mods["undead_kos"],
+                opp_emb=opp_emb,
+                power_weights=self.power_weights,
+                two_pass=ecfg.lineup_two_pass,
+                exact_subset_limit=ecfg.exact_subset_limit,
+                margin_weight=ecfg.lineup_margin_w,
+            )
         instances = []
         active = list(self.units)
         carries = self.state.carry_troops()
@@ -1066,16 +1094,32 @@ class SimPlayer:
                 else:
                     display_offer.append(rid)
 
-            best = choose_ids(
-                display_offer,
-                plan=self.state.plan,
-                owned=set(self.state.copies),
-                tier=tier,
-                tier_scores=self.quest_scores,
-                copies=self.state.copies,
-                round_num=self.state.round_num,
-                hp=self.state.current_hp,
-            )
+            ecfg_q = getattr(self.planner, "expectimax_config", None)
+            if (
+                ecfg_q is not None
+                and ecfg_q.enable_surrogate_quests
+                and hasattr(self.planner, "choose_quest_reward")
+            ):
+                best = self.planner.choose_quest_reward(
+                    display_offer,
+                    self.state,
+                    tier=tier,
+                    tier_scores=self.quest_scores,
+                    mods=self.mods,
+                    ruler_type=self.ruler_type,
+                    rounds_lost=self.rounds_lost,
+                )
+            else:
+                best = choose_ids(
+                    display_offer,
+                    plan=self.state.plan,
+                    owned=set(self.state.copies),
+                    tier=tier,
+                    tier_scores=self.quest_scores,
+                    copies=self.state.copies,
+                    round_num=self.state.round_num,
+                    hp=self.state.current_hp,
+                )
             chosen = best if best is not None else display_offer[0]
 
         self.quests_claimed += 1
@@ -1173,7 +1217,25 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
                     if n not in shop_names and not p.state.is_protected(n) and cnt == 1
                 ]
                 if sellable:
-                    victim = sellable[0]
+                    ecfg_s = getattr(p.planner, "expectimax_config", None)
+                    if (
+                        ecfg_s is not None
+                        and ecfg_s.enable_surrogate_sell_victim
+                        and len(sellable) > 1
+                        and hasattr(p.planner, "choose_sell_victim")
+                    ):
+                        victim = p.planner.choose_sell_victim(
+                            sellable,
+                            p.units,
+                            p.state,
+                            team_cap=p.team_cap(),
+                            mods=p.mods,
+                            ruler_type=p.ruler_type,
+                            rounds_lost=p.rounds_lost,
+                            power_weights=p.power_weights,
+                        )
+                    else:
+                        victim = sellable[0]
                     p.elixir += sell_value(victim, star=1)
                     pool.release(victim, 1)
                     del p.units[victim]
@@ -1198,6 +1260,33 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
                 p.state.sold(victim)
                 _record_sell_bonus()
                 continue
+            ecfg_l = getattr(p.planner, "expectimax_config", None)
+            if (
+                ecfg_l is not None
+                and ecfg_l.enable_bench_liquidation
+                and p.planner.ruler.enable_active_selling
+                and hasattr(p.planner, "choose_bench_liquidation")
+            ):
+                liq = p.planner.choose_bench_liquidation(
+                    p.units,
+                    p.state,
+                    cards,
+                    p.elixir,
+                    p.team_cap(),
+                    mods=p.mods,
+                    ruler_type=p.ruler_type,
+                    rounds_lost=p.rounds_lost,
+                    power_weights=p.power_weights,
+                )
+                if liq is not None and liq in p.units:
+                    copies = p.units[liq]
+                    st_lvl = p.state.star(liq)
+                    p.elixir += sell_value(liq, star=st_lvl)
+                    pool.release(liq, copies)
+                    del p.units[liq]
+                    p.state.sold(liq)
+                    _record_sell_bonus()
+                    continue
             break
 
         prev_copies = p.units.get(choice.name, 0)
@@ -1211,7 +1300,25 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
             ]
             if not victims:
                 break
-            victim = victims[0]
+            ecfg_v = getattr(p.planner, "expectimax_config", None)
+            if (
+                ecfg_v is not None
+                and ecfg_v.enable_surrogate_sell_victim
+                and len(victims) > 1
+                and hasattr(p.planner, "choose_sell_victim")
+            ):
+                victim = p.planner.choose_sell_victim(
+                    victims,
+                    p.units,
+                    p.state,
+                    team_cap=p.team_cap(),
+                    mods=p.mods,
+                    ruler_type=p.ruler_type,
+                    rounds_lost=p.rounds_lost,
+                    power_weights=p.power_weights,
+                )
+            else:
+                victim = victims[0]
             v_copies = p.units[victim]
             p.elixir += sell_value(victim, star=p.state.star(victim))
             pool.release(victim, v_copies)
@@ -1376,6 +1483,8 @@ def play_4player_lobby(
                 p.state.next_round()
                 _grant_round_income(p)
             p.state._alive_count = len(alive_players)
+            p.state._all_hps = [pl.state.current_hp if pl.alive else 0 for pl in players]
+            p.state._self_slot = p.seat
             if (
                 p.seat == 0
                 and scout_pool_from_round is not None
