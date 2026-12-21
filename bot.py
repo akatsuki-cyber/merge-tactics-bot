@@ -78,7 +78,12 @@ class MergeTacticsBot:
     ):
         if transport_mode in ("auto", "scrcpy"):
             self.adb = ScrcpyController(ADB_PATH)
-            self.transport_active = "scrcpy" if self.adb.stream_active else "adb"
+            if self.adb.stream_active:
+                self.transport_active = (
+                    "scrcpy+ctrl" if self.adb.control_active else "scrcpy+shell"
+                )
+            else:
+                self.transport_active = "adb"
         else:
             self.adb = ADBController(ADB_PATH)
             self.transport_active = "adb"

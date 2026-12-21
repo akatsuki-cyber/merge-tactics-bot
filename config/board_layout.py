@@ -147,8 +147,11 @@ PLAYER_HEX_ROWS = [
 # Regions where friendly cyan-blue unit health bars appear during deploy phase
 PLAYER_BOARD_BAR_RECT = (155, 815, 740, 1165)
 PLAYER_BENCH_BAR_RECT = (145, 1165, 665, 1285)
-# Vertical offset (px at 900x1600) from a unit's blue health bar to its hex/body centre
-HEALTH_BAR_TO_BODY_DY = 90
+# Vertical offset (px at 900x1600) from a unit's health bar to its hex/body centre.
+# Empirically calibrated across 8 live Season 12 bars: row 0 (y=958) bars sit at
+# y=830..842 (dy=116..128), row 2 (y=1112) at y=986 (dy=126), row 3 (y=1188) at
+# y=1036..1052 (dy=136..152). Using 128px eliminates the row-3 -> hex(2,0)/(2,4) snap bug!
+HEALTH_BAR_TO_BODY_DY = 128
 # Star badge HSV thresholds (measured on 1* bronze, 2* silver, 3* gold badges)
 STAR_GOLD_LOW = (18, 130, 190)
 STAR_GOLD_HIGH = (34, 255, 255)
