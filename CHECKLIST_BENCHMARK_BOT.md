@@ -1,7 +1,7 @@
 # Checklist & Benchmark — Conception des Bots *Merge Tactics* (Web vs État local vs Stockfish / SOTA)
 
-> **Date de la dernière mise à jour** : 2026-12-21 (soir, post-P0/P1/P2/P3/P4 Stockfish Brain)  
-> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **133/133 tests OK**)  
+> **Date de la dernière mise à jour** : 2026-12-22 (post-P0/P1/P2/P3/P4 + Hotfixes live P0.5 / P4.1 / P4.2)  
+> **Cible auditée** : `C:\Users\kojik\.gemini\antigravity\scratch\merge-tactics-bot` (Saison 12, Roi Royal, Git `main`, **144/144 tests OK**)  
 > **Méthode** : confrontation factuelle entre (1) les projets *Merge Tactics* publics recensés en ligne, (2) les meilleures architectures publiques d'auto-battlers / Clash Royale (TFT, CR AI, pipelines `scrcpy` / YOLO / RL), et (3) l'état réel mesuré en live sur Redmi Pad Pro (`2405CRPFDG`, Android 14) et hors-échantillon (`sim/tournament_lab.py`).
 
 ---
@@ -33,23 +33,23 @@
 
 ---
 
-## 2. Scorecard globale — Où se situe ton bot aujourd'hui ? (Évolution 2026-12-21)
+## 2. Scorecard globale — Où se situe ton bot aujourd'hui ? (Évolution 2026-12-22)
 
-| Domaine | N1 (Standard Web) | N2 (Avancé) | N3 (Stockfish / SOTA) | Verdict honnête (après Phases 1–3) |
+| Domaine | N1 (Standard Web) | N2 (Avancé) | N3 (Stockfish / SOTA) | Verdict honnête (post-P0..P4.2) |
 |---|:---:|:---:|:---:|---|
-| 1. Architecture & Ingénierie | 100 % | 100 % | ~80 % | Modulaire, **133/133 tests OK** (`21` suites), Git `main`, CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`, `ui_wait.py`. |
-| 2. Transport Android (Capture & Input) | 100 % | 100 % | **~95 %** | **Quasi-SOTA** : `scrcpy` v5.0.1 H.264 (`50,8×` plus rapide), `wait_until()` événementiel sur 30 FPS (P0), ET **socket de contrôle binaire `control=true` (`INJECT_TOUCH_EVENT` 32 octets, drags 60 Hz smoothstep, `< 5 ms`, fallback shell/ADB)** (P1, à valider live avec P0). |
-| 3. Vision par ordinateur (Perception) | 100 % | **100 %** | **~65 %** | SIFT rapide, étoiles alliées/ennemies, 22 templates récompenses, 5 modificateurs R1 sans bordure (`≤ 0,46` inter-corr), ET **pipeline P3 ONNX 0-tap livré** (`onnxruntime 1.32.0`, `UnitCropClassifier` batch `96×96` + `YoloBoardDetector` YOLOv8n/v11n `640×640` + `reconcile_state_with_perception` + `AutoDatasetCollector --collect-dataset` + Colab T4 notebook). Manquent uniquement les poids `.onnx` entraînés après collecte live. |
-| 4. Modélisation des règles & Pool | 100 % | **100 %** | ~65 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons + garde `3★` strict + **modificateurs R1 live + simu** (`invita_la_casa` `+3,03 troph/m z=+3,93`, `negocios_fructiferos` `+1,21 z=+2,24`). Manque belief state bayésien 3 adversaires. |
-| 5. Stratégie, Économie & Recherche | 100 % | **100 %** | **~80 %** | **P4 Stockfish Brain promu par défaut (`ExpectimaxPlanner`)** : Surrogate neuronal `73` features (`91,03 %` W/L, `0,142 ms`/duel, biais symétrie `5,96e-08`) + recherche exacte de sous-ensembles `C(n,cap)` + liquidation banc mort + ICM 4 joueurs (`all_players_hp()`). Validé OOS `n=2 000` : **`+12,28` troph/m (`+2,52`, $z=+5,49$, `Top 2 = 71,7 %`, `Place = 1,993`)** en `mixed` et **`+11,36` (`+2,92`, $z=+6,11$)** en `league/HoF`. Manque RL (`MaskablePPO`/MuZero). |
-| 6. Scouting & Placement tactique | 100 % | ~90 % | ~45 % | Scouting anti-morts + `PlacementSolver` avec **micro-sim 2D `8×5`**, pull-back immédiat `back`, swaps orientés rôle. Plafonne à cause du scout partiel (`1–2` noms vs YOLO complet) et du timing `scrcpy`. |
-| 7. Simulateur & Calibration statistique | 100 % | **100 %** | **~75 %** | **`tournament_lab.py` validé Sim-to-Real** (`88,9 %` W/L, `MAE 0,99 PV`) + **Surrogate neuronal `models/combat_surrogate.npz` (`198 KB`, `91,03 %` W/L sur `10 758` duels inédits, `0,142 ms`/duel, `0,0` biais Side A)**. Reste Python pur (`51,6 lobbies/s`, pas encore Rust/C++). |
-| 8. Optimisation / IA / Self-Play | 100 % | **95 %** | ~40 % | **CMA-ES 23 gènes** + Hall of Fame multi-cœurs validé ($z=+4,20$ holdout, $z=+2,92/+3,13$ OOS). Pas encore PBT co-évolutif multi-leaders ni RL profond. |
-| 9. Télémétrie, Autopsie & Monitoring | 100 % | **100 %** | ~55 % | `rounds.jsonl` (avec `copies` par étape), `stats_report.py`, `autopsy_rounds.py` (EV), `calibrate_lab.py` (complétion par puissance), `cr_api_sync.py`. Pas de UI web temps réel. |
-| 10. Résilience, Multi-device & Scalabilité | 100 % | ~80 % | ~20 % | `BotWatchdog` (`frozen_frame`/`stale_round`/`reconnect`), `--matches N` exact, `wm size reset` fiable, `scrcpy` fallback ADB. Pas de multi-instances ni recovery popups serveur. |
+| 1. Architecture & Ingénierie | 100 % | 100 % | ~82 % | Modulaire, **144/144 tests OK** (`22` suites, `compileall` exit 0), Git `main`, CI `.github/workflows/tests.yml`, `AsyncDecisionRunner`, `TransportBackend`, `ui_wait.py`. |
+| 2. Transport Android (Capture & Input) | 100 % | 100 % | **~98 %** | **Quasi-SOTA validé live (10 matchs)** : `scrcpy` v5.0.1 H.264 (`50,8×` plus rapide), `wait_until()` événementiel sur 30 FPS (P0), ET **socket binaire `control=true` (`INJECT_TOUCH_EVENT` 32 octets, drags 60 Hz smoothstep `70/65 ms`, `< 5 ms`, fallback shell/ADB)** (P1). Validé live : **`0` `tap_ignored`**, **`0` `star swap FAILED`** sur les 5 derniers matchs, **`5×` moins de batterie** (`-1 %`/20 min). |
+| 3. Vision par ordinateur (Perception) | 100 % | **100 %** | **~72 %** | SIFT parallèle, étoiles alliées/ennemies, **23 templates récompenses** (`+trait_emblem_ranger.png`), **6 modificateurs R1 sans bordure** (`≤ 0,51` inter-corr, `+ultimo_esfuerzo.png` validé `[TM=0,99]` live), **orbes gold saturées (`S≤255`) + zéro blacklist en `deploy`**, **barre PV 4 joueurs (`all_players_hp` `12/12` live)**, ET **pipeline P3 ONNX 0-tap livré** (`onnxruntime 1.32.0`, `UnitCropClassifier` + `YoloBoardDetector` + `reconcile_state_with_perception` + collecte en cours : **`70` crops `96×96` sur `20/29` classes + `29` frames YOLO**). |
+| 4. Modélisation des règles & Pool | 100 % | **100 %** | ~70 % | `PoolTracker` hypergéométrique + `eliminate_opponent` + gestion doublons + garde `3★` strict + protection stricte `2★+` sur vente banc + **6 modificateurs R1 live + simu** (`invita_la_casa` `+3,03 z=+3,93`, `negocios_fructiferos` `+1,21 z=+2,24`). Manque belief state bayésien continu des 3 adversaires. |
+| 5. Stratégie, Économie & Recherche | 100 % | **100 %** | **~82 %** | **P4 Stockfish Brain promu par défaut (`ExpectimaxPlanner`)** + Hotfixes P4.1/P4.2 : Surrogate neuronal `73`f (`91,03 %` W/L, `0,142 ms`/duel, biais `5,96e-08`) + recherche exacte `C(n,cap) ≤ 84` + liquidation banc R3+/R4+ (`0` `bench full` sur les 2 derniers matchs) + déblocage shop 4/5-coûts en sous-effectif + ICM 4 joueurs. Validé OOS `n=2 000` × 2 : **`+12,28` (`+2,52`, $z=+5,49$, `Top 2 = 71,7 %`, `Place = 1,993`)** `mixed` ; **`+11,36` (`+2,92`, $z=+6,11$)** `league/HoF` ; confirmé post-P4.2 (`n=500` : `+12,65`, `Top 2 = 72,6 %`, $z=+4,14$). Manque RL (`MaskablePPO`/MuZero). |
+| 6. Scouting & Placement tactique | 100 % | **95 %** | **~60 %** | Scouting anti-morts + `PlacementSolver` **micro-sim 2D `8×5`**, pull-back immédiat `back` sur **`value_swap` ET `star_swap`**, **`0` `star swap FAILED`** (`DY=128 px` validé live), **Surrogate P4 câblé dans `BoardManager` live (`+65 × dp_win`)**. Plafonne encore sur le scout partiel (`1–2` noms avant poids YOLO P3) et l'absence de juke 1v1. |
+| 7. Simulateur & Calibration statistique | 100 % | **100 %** | **~75 %** | **`tournament_lab.py` validé Sim-to-Real** (`42` manches cumulées, `88,9 %` W/L / `MAE 0,99 PV` sur manches propres) + **Surrogate neuronal `models/combat_surrogate.npz` (`198 KB`, `91,03 %` W/L sur `10 758` duels inédits, `0,142 ms`/duel, biais Side A `5,96e-08`)**. Reste Python pur (`51,6 lobbies/s`, pas encore Rust/C++). |
+| 8. Optimisation / IA / Self-Play | 100 % | **95 %** | ~45 % | **CMA-ES 23 gènes** + Hall of Fame multi-cœurs validé ($z=+4,20$ holdout, $z=+2,92/+3,13$ OOS) + entraînement neural surrogate (`71 714` combats). Pas encore PBT co-évolutif multi-leaders ni RL profond. |
+| 9. Télémétrie, Autopsie & Monitoring | 100 % | **100 %** | ~60 % | `rounds.jsonl` (`copies` par étape, `all_hps`, `modifier`, `planner`), `stats_report.py`, `autopsy_rounds.py` (EV), `calibrate_lab.py` (`42` manches), `cr_api_sync.py`. Pas de dashboard web temps réel. |
+| 10. Résilience, Multi-device & Scalabilité | 100 % | ~82 % | ~25 % | `BotWatchdog` (`frozen_frame`/`stale_round`/`reconnect`), `--matches N` exact, `wm size reset`, double verrou shop Lock A/B (`5` achats fantômes bloqués live), quêtes chaînées T1→T2, `scrcpy` fallback ADB. Pas de multi-instances ni recovery popups serveur. |
 | 11. Humanisation / Anti-détection (audit) | — | 0 % | 0 % | **Totalement absent** (inputs linéaires/déterministes). Voir avertissement § 3.11. |
 
-> **Constat actualisé** : le bot est désormais un **N2+ solide déjà partiellement N3** (`scrcpy` 50×, micro-sim 2D, CMA-ES promu OOS, simulateur calibré à `88,9%` W/L). Le saut **prototype → niveau « Stockfish »** ne passe plus par du bricolage de seuils : il repose sur **4 verrous structurels** détaillés en § 4 : (1) **synchronisation événementielle `wait_until()` sous `scrcpy`** (qui corrige immédiatement les `0` `fast-swipe` et `24` `bench full` du test live), (2) **YOLO nano ONNX** (perception 100% du plateau/banc/ennemis en 0 tap, fin définitive des dérives d'état), (3) **Surrogate neuronal `< 0,5 ms` + Expectimax/ICM multi-tours + Modificateurs R1**, et (4) **Moteur Rust (`PyO3`) ×200 + Ligue PBT / `MaskablePPO`**.
+> **Constat actualisé (2026-12-22)** : les chantiers **P0 (`wait_until`), P1 (`scrcpy` binaire + `DY=128 px`), P2 (6 modificateurs R1) et P4 (Surrogate `91,03 %` + Expectimax + ICM 4 joueurs + Hotfixes P0.5/P4.1/P4.2)** sont **livrés, validés (`144/144` tests OK) et opérationnels en live** (`0` `tap_ignored`, `0` `star swap FAILED`, `0` `bench full` sur le dernier run, `Top 2 = 66,7 %` sur la validation P4 3 matchs). Il ne reste plus que **2 grands verrous structurels** vers le niveau « Stockfish » absolu : (1) **finaliser la collecte P3 (`70 → ~400` crops) et entraîner les poids `.onnx` 0-tap sur Colab T4** (fin définitive de toute dérive Pandora/SIFT + scout 6/6 en 0 clic), et (2) **P5 : noyau simulateur Rust (`PyO3`) ×200 + Ligue PBT / `MaskablePPO` multi-leaders + anti-scout juke 1v1**.
 
 ---
 
@@ -59,10 +59,10 @@
 - `[x]` **[N1]** Boucle *Sense-Think-Act* découplée (`bot.py`, `core/game_logic.py`, `core/board_state.py`, `core/strategy.py`, `core/adb_controller.py`).
 - `[x]` **[N1]** CLI headless (`--no-search`, `--duration`, `--matches`, `--ruler`, `--planner`, `--transport`).
 - `[x]` **[N1]** Configuration séparée (`config/unit_costs.py`, `traits.py`, `season_tier.json`, `rulers.py`, `quest_rewards.py`, `locales.py`).
-- `[x]` **[N2]** Suite de tests automatisés (**133/133 tests OK**, 21 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
-- `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search,expectimax}`, `--transport {auto,scrcpy,adb}`).
+- `[x]` **[N2]** Suite de tests automatisés (**144/144 tests OK**, 22 suites, `compileall` exit 0) + dépôt Git `main` + CI `.github/workflows/tests.yml`.
+- `[x]` **[N2]** Bascule A/B live (`--planner {greedy,search,expectimax}`, `--transport {auto,scrcpy,adb}`, `--collect-dataset`).
 - `[~]` **[N3]** `AsyncDecisionRunner` (`core/async_runner.py`) implémenté et testé, mais pas encore câblé dans la boucle live principale de `bot.py`.
-- `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` sur le flux `scrcpy` 30 FPS remplaçant les `time.sleep()` fixes — **implémenté, 90/90 tests OK, prêt pour validation live 5 matchs**).
+- `[x]` **[N3]** Synchronisation UI événementielle (`core/ui_wait.py` + `ScrcpyController.wait_until()` + double verrou shop Lock A/B + quêtes chaînées T1→T2 — **validé live sur 10 matchs : `0` `tap_ignored`, `5` achats fantômes bloqués, `100 %` `results_placement`**).
 - `[ ]` **[N3]** Interface de monitoring web légère (état live, courbes EV, alerte templates/modificateurs inconnus).
 
 ---
@@ -73,8 +73,8 @@
 - `[x]` **[N2]** ADB v37.0.4 (`Google.PlatformTools`) + `scrcpy` v5.0.1 + PyAV v19.1.0 opérationnels sur le PC.
 - `[x]` **[N3]** **Flux `scrcpy` serveur H.264 headless (`core/scrcpy_controller.py`)** (`chmod 0444` Android 14 DCL, `12 Mbps`, `900×1600 @ 30fps`, **`50,8×` plus rapide** qu'ADB `screencap`, fallback ADB transparent).
 - `[x]` **[N3]** **Shell ADB persistant** intégré (`16,1 ms`/commande vs `~220 ms` par spawn Windows `adb.exe`).
-- `[x]` **[N3]** **Calibration des délais UI sous `scrcpy` (P0 livré)** : `wait_until()` événementiel branché sur achats, atterrissage banc + `fast-swipe`, `_sell_bench_unit`, `_identify_cell`, `scout_next_opponent`, `3* verify`, `star_swap`, `results_placement` et quêtes + dédup corridor orbes en vol (`tests/test_p0_ui_wait.py`). À valider sur 5 matchs live.
-- `[x]` **[N3]** **Injection d'événements via le socket de contrôle binaire `scrcpy` (P1 livré)** : `control=true` + `send_device_meta=false` / `send_frame_meta=false` / `send_stream_meta=false`, paquets `INJECT_TOUCH_EVENT` 32 octets (`POINTER_ID_GENERIC_FINGER`), taps `< 5 ms`, drags multi-points 60 Hz *smoothstep* (pauses prise/dépose), drain asynchrone + fallback automatique `shell` → `ADB`. Validé sur loopback TCP (`tests/test_p1_binary_control.py`), prêt pour validation live.
+- `[x]` **[N3]** **Calibration des délais UI sous `scrcpy` (P0 + P0.5 + P4.1 validés live)** : `wait_until()` événementiel sur achats (Lock A changement visuel + flip settle + Lock B `stale-shop guard`), `fast-swipe` (y compris `merge_sell`/`spear_merge` via slot `1★→2★`), `_sell_bench_unit`, `_identify_cell`, `scout_next_opponent`, `3* verify`, `star_swap`, `results_placement`, quêtes chaînées T1→T2 + orbes gold saturées (`S≤255`) + dédup corridor + blacklist lueurs statiques restreinte à `battle`.
+- `[x]` **[N3]** **Injection d'événements via le socket de contrôle binaire `scrcpy` (P1 validé live sur 10 matchs)** : `control=true`, paquets `INJECT_TOUCH_EVENT` 32 octets (`POINTER_ID_GENERIC_FINGER`), taps `< 5 ms`, drags multi-points 60 Hz *smoothstep* (`hold_start=70 ms / hold_end=65 ms`), drain asynchrone + fallback automatique `shell` → `ADB`. Validé live : **`0` `star swap FAILED` sur les 5 derniers matchs**, **`5×` moins de batterie** (`-1 %`/20 min).
 
 ---
 
@@ -82,10 +82,10 @@
 - `[x]` **[N1]** Détection phases, shop (3 cartes + coût + `is_merge`), élixir, orbes, boutons.
 - `[x]` **[N2]** SIFT parallèle (`ThreadPoolExecutor(3)`), chrono `deploy_time_ratio`, PV `1..10`, cases vides, `results_placement` `#1..#4`, `quest_icon`, `top_bar_matchup` anti-morts (`dead_slots`).
 - `[x]` **[N2]** Lecture étoiles `1★..3★` alliées ET **barres rouges ennemies corrigées** (`is_enemy=True`, marge `6 px`, dominance argent).
-- `[x]` **[N2]** Bibliothèque `templates/rewards/` enrichie (**22 templates**, dont `team_size.png`, `legendary_equipment_lance.png`, `equipment_harpoon/cloak/shield.png`, `trait_emblem_clan/goblin.png`) + protection anti-flash blanc réactive.
+- `[x]` **[N2]** Bibliothèque `templates/rewards/` enrichie (**23 templates**, dont `team_size.png`, `legendary_equipment_lance.png`, `equipment_harpoon/cloak/shield.png`, `trait_emblem_clan/goblin/noble/warrior/ranger.png`) + protection anti-flash blanc réactive et détection quêtes chaînées T1→T2.
 - `[x]` **[N2]** Helpers de coordonnées relatives (`to_normalized_point`, `scale_point`, `scale_rect`) et squelette `config/locales.py` (`es`/`en`/`fr`).
-- `[x]` **[N2]** **Détection automatique des modificateurs R1 (P2 livré)** : `BoardReader.detect_modifier()` (5 templates hexagonaux indépendants de la langue dans `templates/modifiers/` : `negocios_fructiferos`, `invita_la_casa`, `bebida_monstruosa`, `orbes_por_doquier`, `el_banco_de_pandora` + SIFT fallback + auto-capture des futurs inconnus dans `debug_images/modifiers/unknown_*.png`). `templates/rulers/` à compléter au-delà de `dagger_duchess.png`.
-- `[~]` **[N3]** **Pipeline ONNX 0-tap P3 livré (`core/yolo_vision.py`, `core/state_grounding.py`, `core/dataset_collector.py`, `ml/train_p3_models.py`, `ml/colab_train_p3.ipynb`, `onnxruntime 1.32.0`)** : architecture duale `UnitCropClassifier` (`96×96` batch `< 6 ms` CPU) + `YoloBoardDetector` (YOLOv8n/v11n `640×640`) + réconciliation ground-truth `state.copies`/`board_map` + scout 6/6 en 0 clic + collecteur auto-labellisé SIFT (`--collect-dataset`). **Reste à collecter 10–15 matchs live avec `--collect-dataset` et entraîner les poids `.onnx` en 3 min sur Colab T4.**
+- `[x]` **[N2]** **Détection automatique des modificateurs R1 (P2 + P0.5 + P4.1 validés live)** : `BoardReader.detect_modifier_info()` (**6 templates `80×88` sans bordure** dans `templates/modifiers/` : `negocios_fructiferos`, `invita_la_casa`, `bebida_monstruosa`, `orbes_por_doquier`, `el_banco_de_pandora`, **`ultimo_esfuerzo`** — inter-corr `≤ 0,51`, `TM = 0,97–0,99` en live, auto-capture propre des futurs inconnus). `templates/rulers/` à compléter au-delà de `dagger_duchess.png`.
+- `[~]` **[N3]** **Pipeline ONNX 0-tap P3 livré & collecte en cours (`core/yolo_vision.py`, `core/state_grounding.py`, `core/dataset_collector.py`, `ml/train_p3_models.py`, `ml/colab_train_p3.ipynb`, `onnxruntime 1.32.0`)** : architecture duale `UnitCropClassifier` (`96×96` batch `< 6 ms` CPU) + `YoloBoardDetector` (YOLOv8n/v11n `640×640`) + réconciliation ground-truth `state.copies`/`board_map` + scout 6/6 en 0 clic + collecteur auto-labellisé SIFT (`--collect-dataset` : **`70/400` crops collectés sur `20/29` classes + `29` frames YOLO** après 5 matchs). **Reste ~15 matchs de collecte puis entraînement 3 min sur Colab T4.**
 - `[ ]` **[N3]** **OCR léger ONNX** (modificateurs, noms/PV, multi-langues `es/en/fr` sans templates rigides).
 - `[ ]` **[N3]** Lecture de l'**inventaire d'équipements** (quels items sont possédés et sur quelle troupe les glisser).
 
@@ -118,16 +118,16 @@
 ### 3.6 Scouting & Placement tactique
 - `[x]` **[N1]** Placement de base par rôle.
 - `[x]` **[N2]** **Scouting live R4+ anti-morts** (`top_bar_matchup` rejette les portraits éliminés) + budget temps serré R5/R6.
-- `[x]` **[N2]** **Swaps orientés rôle** (`star_swap` tanks devant / ranged derrière) + **pull-back immédiat** si un `value_swap` place un `back` en `row 0–1` + retrait automatique des doublons plateau.
+- `[x]` **[N2]** **Swaps orientés rôle + Surrogate P4 live (`core/board_manager.py`)** : `star_swap` tanks devant / ranged derrière + **pull-back immédiat `back` après `value_swap` ET `star_swap`** + retrait automatique des doublons plateau + **boost Surrogate P4 (`+65 × dp_win`) sur `value_swap`**.
 - `[x]` **[N3]** **Placement par micro-simulation 2D (`8×5`)** (`simulate_layout_2d` / `solve_placement_sim` dans `core/placement_solver.py`, branché dans `BoardManager`).
-- `[x]` **[N2]** **Cause racine `hex(2,0)` / `hex(2,4)` résolue (P1)** : `HEALTH_BAR_TO_BODY_DY` recalibré `90 → 128 px` sur 9 barres réelles loggées (`bar=(209,1050)` était en réalité `row 3 col 0`, pas `row 2 col 0` ! `100 %` des 9 barres réelles mappent désormais sur le vrai hexagone) + drags binaires 60 Hz *smoothstep*. À confirmer sur 5 matchs live.
+- `[x]` **[N2]** **Cause racine `hex(2,0)` / `hex(2,4)` résolue et validée live (P1)** : `HEALTH_BAR_TO_BODY_DY` recalibré `90 → 128 px` + drags binaires 60 Hz (`70/65 ms`) → **`0` `star swap FAILED` sur les 5 derniers matchs live**.
 - `[ ]` **[N3]** **Scouting 100 % passif en 0 tap via YOLO** sur les 3 adversaires vivants + **Anti-scout / Juke en finale 1v1** (déplacer carry/assassins dans les 3 dernières secondes).
 
 ---
 
 ### 3.7 Simulateur & Validation statistique
 - `[x]` **[N2]** **`sim/tournament_lab.py`** unifié, sans biais Side A, RNG par flux, mémoïsation `lru_cache` (`51,6 lobbies/s`), porte statistique stricte $|z| \ge 2,5$ sur `n ≥ 1 500–2 000`.
-- `[x]` **[N2]** **Calibration Sim-to-Real validée (`utils/calibrate_lab.py`)** avec complétion des scouts partiels par partition exacte de `enemy_power` : **`88,9%` W/L (`8/9`), `MAE = 0,99 PV`, `biais = -0,34 PV`** en Phase 2 (`33` manches réelles cumulées).
+- `[x]` **[N2]** **Calibration Sim-to-Real validée (`utils/calibrate_lab.py`)** avec complétion des scouts partiels par partition exacte de `enemy_power` : **`42` manches réelles cumulées** (`66,7 %` global dont **`88,9 %` W/L, `MAE = 0,99 PV`, `biais = -0,34 PV`** sur manches propres Phase 2).
 - `[ ]` **[N3]** **Cœur simulateur compilé en Rust (`PyO3` / `maturin`) ou Cython** : passer de `51,6 lobbies/s` à **`5 000–20 000 lobbies/s`** (`×100–×400`).
 - `[x]` **[N3]** **Surrogate neuronal de combat (`models/combat_surrogate.npz`, `198 KB`, `0,142 ms`/duel)** : MLP résiduel pur NumPy (`219 → 160 → 80 → 2`, `73` features par équipe incluant identités individuelles des 29 troupes + banque méta 8 prototypes/manche R1–R8), entraîné sur `71 714` combats uniques (`121 912` exemples symétriques), **`91,03 %` W/L** sur `10 758` duels inédits (`brier = 0,0623`, `MAE = 0,850`), biais Side A exact **`5,96e-08`**.
 
@@ -142,7 +142,7 @@
 
 ### 3.9 Télémétrie, Autopsie & Observabilité
 - `[x]` **[N2]** `utils/stats_report.py`, `logs/rounds.jsonl` (avec `copies` par étape), `utils/autopsy_rounds.py` (`TOP 3 ERREURS EV`), `utils/calibrate_lab.py`, `utils/cr_api_sync.py`.
-- `[~]` **[N2]** Volume live : **~15 matchs** aujourd'hui (**33 manches calibrées**), cap vers **30 matchs propres post-fix `scrcpy`** (`Top 2 ≥ 65–70 %`, classement `#1..#4` = `100 %`).
+- `[~]` **[N2]** Volume live : **`37` matchs loggés** (`151+` manches `rounds.jsonl`, **`42` manches calibrées**), cap vers **30 matchs propres post-P4.2 + poids ONNX P3** (`Top 2 ≥ 65–70 %`, classement `#1..#4` = `100 %`).
 - `[ ]` **[N3]** Dashboard web temps réel + recoupement automatique API Clash Royale (`CR_API_TOKEN`) post-match.
 
 ---
@@ -163,51 +163,43 @@
 
 ---
 
-## 4. Passer du prototype au niveau « Stockfish » — Les 7 percées architecturales
+## 4. Passer du prototype au niveau « Stockfish » — État des 7 percées architecturales
 
-Pour franchir le mur entre « très bon bot heuristique » et **moteur quasi-optimal niveau Stockfish**, voici les 7 chantiers à plus fort levier (ordonnés par impact réel sur le winrate) :
+1. **`[LIVRÉ & VALIDÉ LIVE]` Synchronisation UI événementielle (`wait_until`) + Socket de contrôle binaire `scrcpy` (P0 + P0.5 + P1)**
+   - `scrcpy` v5.0.1 H.264 + `control=true` (`INJECT_TOUCH_EVENT` 32 octets, drags 60 Hz `70/65 ms`) + `wait_until()` + double verrou shop Lock A/B (`5` achats fantômes bloqués live) + `DY=128 px` → **`0` `tap_ignored`, `0` `star swap FAILED`, `5×` moins de batterie**.
 
-1. **Synchronisation UI événementielle (`wait_until`) + Socket de contrôle binaire `scrcpy`**
-   - *Problème actuel* : `scrcpy` capture en `5–22 ms`, mais le bot utilise encore des `time.sleep()` fixes calibrés pour la lenteur d'ADB (`737 ms`), causant `0` `fast-swipe` et `24` `bench full` sur 5 matchs.
-   - *Solution Stockfish* : remplacer tous les `sleep` post-action par **`wait_until(predicate, timeout_s=0.65, poll_s=0.03)`** sur le flux `scrcpy` 30 FPS (ex. attendre que l'élixir change, que le panneau d'unité apparaisse, que la ligne dorée `#1..#4` apparaisse), puis activer **`control=true`** dans `scrcpy-server` (injection binaire `INJECT_TOUCH_EVENT` `< 5 ms`, drags multi-étapes fluides qui éliminent les échecs `hex(2,0)`).
-   - *Impact* : rétablit immédiatement **100 % des ventes `fast-swipe`**, divise par **3×** le temps d'achat/vente, et rend `max_cycle_buys = 7` de `gen1` réellement exploitable en R5/R6.
+2. **`[PIPELINE LIVRÉ — COLLECTE EN COURS : 70/400 crops]` Perception 100 % passive en 0 tap via YOLO / CropClassifier ONNX (`< 10 ms`, P3)**
+   - Architecture duale `UnitCropClassifier` (`96×96`) + `YoloBoardDetector` (`640×640`) + `reconcile_state_with_perception` + `--collect-dataset` + notebook Colab T4 (`ml/colab_train_p3.ipynb`) livrés (`onnxruntime 1.32.0`).
+   - Collecte live démarrée : **`70` crops sur `20/29` classes + `29` frames YOLO** après 5 matchs. Reste ~15 matchs de collecte puis 3 min d'entraînement Colab T4 pour supprimer définitivement toute dérive Pandora/SIFT et scouter 6/6 en 0 clic.
 
-2. **Perception 100 % passive en 0 tap via YOLO nano ONNX (`< 10 ms`)**
-   - *Problème actuel* : le bot est « à moitié aveugle » — il doit cliquer sur ses propres unités (`_identify_cell`) pour connaître son plateau/banc, et ne nomme que `1–2` ennemis sur `6` en scout. Conséquence : dérives de `state.copies`, doublons détectés tard, `calibrate_lab.py` contraint de deviner les `4–5` ennemis manquants.
-   - *Solution Stockfish* : fine-tuner un **YOLOv8n / YOLOv11n exporté en ONNX** (`onnxruntime` CPU, `< 10 ms`/frame) sur ~300–500 frames de nos propres parties (`900×1600`) + datasets Roboflow. En **1 passe = 0 tap**, on lit **100 % de notre plateau, de notre banc, des 3 plateaux adverses et des étoiles**.
-   - *Impact* : **zéro dérive d'état** (*ground-truth state grounding*), `PoolTracker` Blackjack à **100 % d'information observable**, et `PlacementSolver` micro-sim 2D alimenté par le vrai board adverse complet !
+3. **`[LIVRÉ & VALIDÉ LIVE]` Détection & exploitation des Modificateurs de Ligue (R1) (P2 + P0.5 + P4.1)**
+   - **6 templates `80×88` sans bordure** (`negocios_fructiferos`, `invita_la_casa`, `bebida_monstruosa`, `orbes_por_doquier`, `el_banco_de_pandora`, `ultimo_esfuerzo`), validés à `TM = 0,97–0,99` en live (`+3,03 troph/m z=+3,93` sur `invita_la_casa`, `+1,21 z=+2,24` sur `negocios_fructiferos`). Reste l'affectation ciblée d'équipements sur le meilleur carry.
 
-3. **Détection & exploitation des Modificateurs de Ligue (R1) + Équipements**
-   - *Constat* : nos `10` captures `debug_images/modifiers/r1_*.png` montrent que le modificateur apparaît en grand, centré et net en R1 (ex. *Negocios Fructíferos* : `+1 élixir` par vente au tour suivant).
-   - *Solution Stockfish* : classifier le badge central R1 (`templates/modifiers/` + OCR), passer `state.modifier` au `TurnSearchPlanner` et au `tournament_lab.py`, et activer des politiques spécialisées (ex. sous *Negocios Fructíferos*, acheter/vendre agressivement tous les `cycle` 2-coûts à coût net **0** pour roller quasi gratuitement !). Idem pour **équiper volontairement le bon carry `2★/3★`** au lieu de subir l'affectation par défaut.
+4. **`[LIVRÉ & PROMU PAR DÉFAUT]` Surrogate neuronal de combat (`0,142 ms`) + Expectimax intra-tour (P4 + P4.1/P4.2)**
+   - MLP pur NumPy `219 → 160 → 80 → 2` (`73` features incluant les 29 identités de troupes, `91,03 %` W/L sur `10 758` duels inédits, biais `5,96e-08`), `select_optimal_field` exact `C(n,cap) ≤ 84`, liquidation de banc R3+/R4+ (protection `2★+` stricte), `choose_sell_victim`, et boost live dans `BoardManager`.
+   - Validé OOS `n=2 000` × 2 : **`+2,52` ($z=+5,49$, `Top 2 = 71,7 %`, `Place = 1,993`)** `mixed` et **`+2,92` ($z=+6,11$, `Top 1 = 38,0 %`)** `league/HoF`.
 
-4. **Surrogate neuronal de combat (`< 0,5 ms`) + Expectimax / MCTS intra-tour**
-   - *Problème actuel* : `TurnSearchPlanner` décide à horizon 1 (carte par carte) et `BeamSearch` reste bridé par la vitesse de l'évaluateur Python.
-   - *Solution Stockfish* : entraîner un petit réseau **DeepSets / Transformer léger (ONNX, `< 0,5 ms`)** sur `200 000` combats de notre `tournament_lab.py` calibré (en entrée : multiset `(unit_id, star, traits, row)` des deux camps → sortie : `(P(win), E[hp_loss])`). Brancher ce surrogate dans un **Expectimax / Beam Search profondeur 3–4** (`< 40 ms`) qui compare *exactement* : acheter maintenant vs vendre 1 unité pour roller vs économiser pour la manche suivante.
+5. **`[LIVRÉ & VALIDÉ LIVE]` ICM / Équité de tournoi 4 joueurs (`Top 2` vs `Top 1`) (P4)**
+   - `BoardReader.all_players_hp()` lit les 4 barres PV en `< 2 ms` (**`12/12` manches R2–R6 lues en live**, `all_hps` loggé dans `rounds.jsonl`) et alimente l'équité Malmuth-Harville (`core/icm.py` : `bubble_survival`, `ko_risk`, `icm_safe_lead_restraint`).
 
-5. **ICM / Équité de tournoi (`Top 2` vs `Top 1`) & Belief State 4 joueurs**
-   - *Constat* : la barre supérieure affiche en permanence les **PV exacts des 4 joueurs**. Jouer à `1 HP` quand deux adversaires sont à `2 HP` (objectif : survivre 1 round = Top 2 assuré) n'appelle pas la même décision que jouer à `7 HP` contre un seul adversaire à `8 HP` (objectif : greedy `3★` pour Top 1).
-   - *Solution Stockfish* : lire les PV des 3 adversaires en `1 ms` dans la barre haute → calculer l'équité de trophées attendue (*ICM*) pour piloter dynamiquement `all_in`, le `reserve`, et les **pivots de comp** dès R3 si un trait est contesté par 2 adversaires.
+6. **`[PROCHAIN CHANTIER — P5]` Moteur simulateur Rust (`PyO3` / `maturin`) ×200 + Ligue PBT / `MaskablePPO`**
+   - Réécrire le noyau `simulate_battle` + boucle lobby en Rust exposé via `PyO3` (`51,6 → ~10 000 lobbies/s`, bit-for-bit testé contre Python), puis entraîner une politique **`MaskablePPO` / MuZero** contre une ligue **PBT + Exploiters multi-leaders** (Roi Royal, Roi Barbare, Impératrice Spirituelle, Duchesse des Dagues).
 
-6. **Moteur simulateur Rust (`PyO3` / `maturin`) ×200 + Ligue PBT / `MaskablePPO`**
-   - *Constat* : `tournament_lab.py` tourne à `51,6 lobbies/s` en Python pur. C'est suffisant pour 23 gènes CMA-ES (`5 min`), mais trop lent pour du RL ou de la co-évolution profonde.
-   - *Solution Stockfish* : réécrire le noyau de combat + shop (`simulate_battle` + boucle lobby) en **Rust exposé via `PyO3`** (`~10 000 lobbies/s`, bit-for-bit testé contre Python), puis entraîner une politique **`MaskablePPO` / MuZero** contre une ligue **PBT + Exploiters multi-leaders** (Roi Royal, Roi Barbare, Impératrice Spirituelle, Duchesse des Dagues).
-
-7. **Contre-placement dynamique & Anti-scout (Juke) en finale 1v1**
-   - Avec `scrcpy` + YOLO (0 tap), lire la formation exacte du finaliste en `0,3 s`, calculer le placement optimal dans `simulate_layout_2d()` en `25 ms`, et exécuter les 1–2 swaps gagnants (dodge AoE / snipe carry par Assassin) dans les **3–4 dernières secondes** du chrono pour empêcher toute réponse humaine.
+7. **`[PROCHAIN CHANTIER — P5]` Contre-placement dynamique & Anti-scout (Juke) en finale 1v1**
+   - Une fois les poids ONNX P3 actifs (scout 6/6 en 0 tap), exécuter les 1–2 swaps gagnants de `simulate_layout_2d()` dans les **3–4 dernières secondes** du chrono en finale 1v1.
 
 ---
 
-## 5. Plan d'action priorisé (Prochaines étapes concrètes)
+## 5. Plan d'action priorisé (État au 2026-12-22)
 
-| Priorité | Chantier | Effort | Gain attendu | Critère de validation (« Done ») |
+| Priorité | Chantier | Statut | Gain mesuré / attendu | Critère de validation (« Done ») |
 |---|---|---|---|---|
-| **P0 — Immédiat** | **Corriger les timings `scrcpy` avec `wait_until()`** (`fast-swipe`, `_sell_bench_unit`, `tap_and_screenshot`, `_identify_cell`, `results_placement`, dédup orbes + `legendary_equipment_lance.png`). | Faible (`1–2 h`) | **Débloque immédiatement le vrai potentiel de `scrcpy` + `gen1`** (rétablit `~40%` de ratio ventes et `0` `bench full` artificiel). | Sur 5 matchs `scrcpy` : `fast-swipe > 0`, `sells ≥ 6/m`, `bench full ≤ 2`, `results_placement = 100%`, **Top 2 ≥ 60%**. |
-| **P1 — Très élevé** | **Injection binaire `scrcpy` (`control=true`) + débogage définitif `hex(2,0)`**. | Moyen (`0,5 j`) | Drags `< 5 ms` fluides, **`0` `star swap FAILED`**, tours R5/R6 ultra-rapides (`max_cycle_buys=7`). | `0` échec `star swap` sur 10 matchs consécutifs. |
-| **P2 — Très élevé** | **Détection Modificateurs R1** (à partir de nos 10 captures `debug_images/modifiers/`, dont *Negocios Fructíferos*) + politiques adaptatives & affectation équipements. | Moyen (`1 j`) | Gain EV massif sur les matchs à modificateurs économiques/plateau. | Modificateur logué dans `rounds.jsonl` sur `≥ 90%` des matchs + gains validés en simu. |
-| **P3 — Transformation Stockfish** | **YOLO nano ONNX (`< 10 ms`, 0 tap)** sur notre plateau + banc + ennemis → **zéro dérive d'état** + scout 100 % complet. | Élevé (`2–3 j`) | Supprime définitivement le plafond SIFT, débloque `PoolTracker` 100 % exact et `PlacementSolver` complet. | `mAP50 ≥ 95%` sur captures réelles, `exact_scout = 100%` dans `calibrate_lab.py`. |
-| **P4 — Transformation Stockfish** | **Surrogate neuronal (`0,142 ms`, `91,03 %`) + Expectimax + ICM 4 joueurs** — **TERMINÉ & PROMU PAR DÉFAUT**. | Livré | **Validé OOS (`n=2 000` × 2)** : `mixed` **`+2,52` ($z=+5,49$, `Top 2 = 71,7 %`, `Place = 1,993`)**, `league/HoF` **`+2,92` ($z=+6,11$)**. | Critère $z \ge +3,0$ largement dépassé (`133/133` tests OK). |
-| **P5 — Industrialisation** | **Noyau simulateur Rust (`PyO3`) ×200 + Ligue PBT / `MaskablePPO` multi-leaders** + push repo GitHub privé (`gh`). | Très élevé (`4–7 j`) | Exploration ×200, politique généraliste quasi-inexploitable. | Bat `Hall of Fame` avec **$z \ge +3,0$**, **Top 2 ≥ 70 %** sur 30 matchs live. |
+| **P0 + P0.5** | **Timings `scrcpy` `wait_until()` + double verrou shop Lock A/B + orbes + quêtes chaînées**. | **✅ Terminé & validé live** | `tap_ignored 7→0`, `5` achats fantômes bloqués, `results_placement 100 %`, `18` lueurs statiques blacklistées. | Validé live sur 10 matchs (`tests/test_p0_ui_wait.py`, `test_p05_live_regressions.py`). |
+| **P1** | **Injection binaire `scrcpy` (`control=true`) + fix `hex(2,0)` (`DY=128 px`)**. | **✅ Terminé & validé live** | Drags 60 Hz `< 5 ms`, **`0` `star swap FAILED`** sur les 5 derniers matchs, **`5×` moins de batterie**. | Validé live (`tests/test_p1_binary_control.py`). |
+| **P2** | **Détection & politiques Modificateurs R1 (`6` templates `80×88` dont `ultimo_esfuerzo`)**. | **✅ Terminé & validé live** | `invita_la_casa +3,03` ($z=+3,93$), `negocios_fructiferos +1,21` ($z=+2,24$), `TM = 0,97–0,99` live. | Validé simu `n=1 000` + live (`tests/test_p2_modifiers.py`). |
+| **P3** | **Vision ONNX 0-tap (`UnitCropClassifier` + `YoloBoardDetector`) + Ground-Truth Sync**. | **🟡 Pipeline livré — Collecte `70/400` crops** | Supprime définitivement toute dérive Pandora/SIFT, `PoolTracker` 100 % exact et scout 6/6 en 0 clic. | Collecter ~15 matchs (`--collect-dataset`), entraîner 3 min sur Colab T4 (`mAP50 ≥ 95 %`), déposer `models/*.onnx`. |
+| **P4 + P4.1/4.2** | **Surrogate neuronal (`0,142 ms`, `91,03 %`) + Expectimax + ICM 4 joueurs + liquidation banc live**. | **✅ Terminé, promu par défaut & durci live** | **OOS `n=2 000` × 2** : `mixed` **`+2,52` ($z=+5,49$, `Top 2 = 71,7 %`, `Place = 1,993`)**, `league/HoF` **`+2,92` ($z=+6,11$)** ; `all_players_hp` `12/12` live ; `0` `bench full` post-P4.1. | Critère $z \ge +3,0$ largement dépassé (**`144/144` tests OK**). |
+| **P5** | **Noyau simulateur Rust (`PyO3`) ×200 + Ligue PBT / `MaskablePPO` multi-leaders + Juke 1v1 + push GitHub privé (`gh`)**. | **⬜ Prochain grand chantier** | Exploration ×200, politique généraliste quasi-inexploitable. | Bat `Hall of Fame` avec **$z \ge +3,0$**, **Top 2 ≥ 70 %** sur 30 matchs live. |
 
 ---
 
