@@ -197,15 +197,21 @@ class ScrcpyController(ADBController):
     def control_active(self):
         return bool(self._control_alive and self._ctrl_sock is not None)
 
-    def connect(self) -> bool:
+    def connect(self, force: bool = False) -> bool:
         """Reconnect ADB serial and (re)start the headless scrcpy stream."""
-        if not self.serial:
-            self.serial = self._detect_serial()
+        if force or not self.serial:
+            detected = self._detect_serial()
+            if detected:
+                self.serial = detected
         if not self.serial:
             return False
-        if not self._stream_alive:
+        if force or not self._stream_alive:
             self.start_scrcpy()
-        if self._use_persistent_shell and self._shell_proc is None:
+        if (
+            self._use_persistent_shell
+            and not self._control_alive
+            and (self._shell_proc is None or self._shell_proc.poll() is not None)
+        ):
             self._start_input_shell()
         return True
 
@@ -239,6 +245,7 @@ class ScrcpyController(ADBController):
     def _start_scrcpy_mode(self, srv_path, version, with_control=True, wait_first_frame_s=4.5) -> bool:
         self.stop_scrcpy()
         self._stop_event.clear()
+        self._scid = f"{random.randint(1, 0x7FFFFFFF):08x}"
 
         try:
             push = subprocess.run(
@@ -310,7 +317,7 @@ class ScrcpyController(ADBController):
             )
             self._server_proc = subprocess.Popen(
                 server_cmd,
-                stdout=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
 
@@ -355,17 +362,21 @@ class ScrcpyController(ADBController):
                     return False
 
             self._sock = sock
-            self._ctrl_sock = ctrl_sock
-            self._control_alive = ctrl_sock is not None
+            with self._ctrl_lock:
+                self._ctrl_sock = ctrl_sock
+                self._control_alive = ctrl_sock is not None
             self._stream_alive = True
             self._reader_thread = threading.Thread(
-                target=self._decode_loop, name="scrcpy-h264-reader", daemon=True
+                target=self._decode_loop, args=(sock,), name="scrcpy-h264-reader", daemon=True
             )
             self._reader_thread.start()
 
             if self._control_alive:
                 self._ctrl_drain_thread = threading.Thread(
-                    target=self._ctrl_drain_loop, name="scrcpy-ctrl-drain", daemon=True
+                    target=self._ctrl_drain_loop,
+                    args=(ctrl_sock,),
+                    name="scrcpy-ctrl-drain",
+                    daemon=True,
                 )
                 self._ctrl_drain_thread.start()
 
@@ -392,9 +403,10 @@ class ScrcpyController(ADBController):
             self.stop_scrcpy()
             return False
 
-    def _ctrl_drain_loop(self):
+    def _ctrl_drain_loop(self, cs=None):
         """Drain device->client control messages (e.g. clipboard) so socket never stalls."""
-        cs = self._ctrl_sock
+        if cs is None:
+            cs = self._ctrl_sock
         try:
             while not self._stop_event.is_set() and cs is not None and self._control_alive:
                 try:
@@ -406,15 +418,18 @@ class ScrcpyController(ADBController):
         except Exception:
             pass
         finally:
-            self._control_alive = False
+            with self._ctrl_lock:
+                if self._ctrl_sock is cs:
+                    self._control_alive = False
 
-    def _decode_loop(self):
+    def _decode_loop(self, sock=None):
         """Continuously parse raw Annex-B H.264 from TCP socket into BGR numpy frames."""
         import av
 
         codec = av.CodecContext.create("h264", "r")
         codec.thread_type = "AUTO"
-        sock = self._sock
+        if sock is None:
+            sock = self._sock
         try:
             while not self._stop_event.is_set() and sock is not None:
                 try:
@@ -435,6 +450,8 @@ class ScrcpyController(ADBController):
                         now = time.monotonic()
                         fh, fw = bgr.shape[:2]
                         with self._cond:
+                            if self._sock is not sock:
+                                break
                             self._latest_frame = bgr
                             self._latest_ts = now
                             self._latest_seq += 1
@@ -445,36 +462,60 @@ class ScrcpyController(ADBController):
                 logger.debug(f"[SCRCPY] decode loop ended: {e}")
         finally:
             with self._cond:
-                self._stream_alive = False
+                if self._sock is sock:
+                    self._stream_alive = False
                 self._cond.notify_all()
+
+    @staticmethod
+    def _close_proc_quietly(proc, timeout_s=1.5):
+        if proc is None:
+            return
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=timeout_s)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
 
     def stop_scrcpy(self):
         """Shut down H.264 stream, control socket, server process, and port forward."""
         self._stop_event.set()
-        self._stream_alive = False
-        self._control_alive = False
-        if self._ctrl_sock is not None:
-            try:
-                self._ctrl_sock.close()
-            except Exception:
-                pass
-            self._ctrl_sock = None
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            except Exception:
-                pass
+        with self._cond:
+            self._stream_alive = False
+            sock = self._sock
             self._sock = None
-        if self._server_proc is not None:
+        with self._ctrl_lock:
+            self._control_alive = False
+            ctrl_sock = self._ctrl_sock
+            self._ctrl_sock = None
+        if ctrl_sock is not None:
             try:
-                self._server_proc.terminate()
-                self._server_proc.wait(timeout=2)
+                ctrl_sock.close()
             except Exception:
-                try:
-                    self._server_proc.kill()
-                except Exception:
-                    pass
+                pass
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        if self._server_proc is not None:
+            self._close_proc_quietly(self._server_proc, timeout_s=2.0)
             self._server_proc = None
+        cur_th = threading.current_thread()
+        for th in (self._reader_thread, self._ctrl_drain_thread):
+            if th is not None and th.is_alive() and th is not cur_th:
+                th.join(timeout=1.5)
+        self._reader_thread = None
+        self._ctrl_drain_thread = None
         if self.serial:
             try:
                 subprocess.run(
@@ -509,10 +550,7 @@ class ScrcpyController(ADBController):
 
     def _close_input_shell_locked(self):
         if self._shell_proc is not None:
-            try:
-                self._shell_proc.terminate()
-            except Exception:
-                pass
+            self._close_proc_quietly(self._shell_proc, timeout_s=1.5)
             self._shell_proc = None
 
     def _run_shell_fast(self, cmd_str, timeout_s=4.0) -> bool:
@@ -535,19 +573,29 @@ class ScrcpyController(ADBController):
                     self._shell_proc = None
                     return False
             proc = self._shell_proc
+            timed_out = threading.Event()
+
+            def _on_timeout(p=proc):
+                timed_out.set()
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+
+            timer = threading.Timer(max(0.5, float(timeout_s)), _on_timeout)
+            timer.daemon = True
+            timer.start()
             try:
                 payload = f"{cmd_str}; echo {marker}\n".encode("utf-8")
                 proc.stdin.write(payload)
                 proc.stdin.flush()
                 deadline = time.monotonic() + timeout_s
-                buf = b""
                 m_bytes = marker.encode("utf-8")
-                while time.monotonic() < deadline:
+                while not timed_out.is_set() and time.monotonic() < deadline:
                     line = proc.stdout.readline()
                     if not line:
                         self._close_input_shell_locked()
                         return False
-                    buf += line
                     if m_bytes in line:
                         return True
                 self._close_input_shell_locked()
@@ -555,26 +603,33 @@ class ScrcpyController(ADBController):
             except Exception:
                 self._close_input_shell_locked()
                 return False
+            finally:
+                timer.cancel()
 
     # --- Binary scrcpy control socket injection (< 5 ms latency) ---
 
     def _send_touch_packet(self, action, x, y, pressure=1.0) -> bool:
-        """Send one 32-byte `INJECT_TOUCH_EVENT` packet over the binary control socket."""
-        if not self._control_alive or self._ctrl_sock is None:
+        """Send one 32-byte `INJECT_TOUCH_EVENT` packet over the binary control socket.
+
+        Caller holds `self._ctrl_lock`.
+        """
+        cs = self._ctrl_sock
+        if not self._control_alive or cs is None:
             return False
         w, h = self._stream_size
         pkt = encode_touch_event(action, x, y, w, h, pressure=pressure)
         try:
-            self._ctrl_sock.sendall(pkt)
+            cs.sendall(pkt)
             return True
         except OSError as e:
             logger.warning(f"[SCRCPY] binary control send failed ({e}); falling back to shell")
             self._control_alive = False
             try:
-                self._ctrl_sock.close()
+                cs.close()
             except Exception:
                 pass
-            self._ctrl_sock = None
+            if self._ctrl_sock is cs:
+                self._ctrl_sock = None
             return False
 
     def _ctrl_tap(self, x, y, hold_s=0.032) -> bool:
@@ -628,12 +683,12 @@ class ScrcpyController(ADBController):
         """Return latest BGR frame from live H.264 stream (< 5ms) or fall back to ADB."""
         if self._stream_alive:
             with self._cond:
-                if fresh_after_ts is not None and self._latest_ts < fresh_after_ts:
+                if fresh_after_ts is not None and self._latest_ts < fresh_after_ts and self._stream_alive:
                     self._cond.wait_for(
                         lambda: self._latest_ts >= fresh_after_ts or not self._stream_alive,
                         timeout=max(0.01, float(max_wait_s)),
                     )
-                frame = self._latest_frame
+                frame = self._latest_frame if self._stream_alive else None
             if frame is not None:
                 return frame.copy()
         return super().screenshot()
@@ -651,21 +706,28 @@ class ScrcpyController(ADBController):
         if len(points) == 1:
             self.tap(*points[0])
             return
+        remaining = list(points)
         if self.control_active:
             all_ok = True
             for idx, (x, y) in enumerate(points):
                 if not self._ctrl_tap(x, y, hold_s=0.024):
                     all_ok = False
+                    remaining = list(points[idx:])
                     break
                 if delay_s > 0 and idx + 1 < len(points):
                     time.sleep(delay_s)
             if all_ok:
                 return
-        cmds = [f"input tap {int(x)} {int(y)}" for x, y in points]
+        if len(remaining) == 1:
+            if self._run_shell_fast(f"input tap {int(remaining[0][0])} {int(remaining[0][1])}"):
+                return
+            super().tap(*remaining[0])
+            return
+        cmds = [f"input tap {int(x)} {int(y)}" for x, y in remaining]
         sep = f" && sleep {delay_s:.2f} && " if delay_s > 0 else " && "
         if self._run_shell_fast(sep.join(cmds)):
             return
-        super().tap_many(points, delay_s=delay_s)
+        super().tap_many(remaining, delay_s=delay_s)
 
     def swipe(self, x1, y1, x2, y2, duration_ms=220):
         if self._ctrl_swipe(x1, y1, x2, y2, duration_ms=duration_ms):
@@ -724,11 +786,13 @@ class ScrcpyController(ADBController):
             )
 
         t0 = after_ts if after_ts is not None else time.monotonic()
-        deadline = t0 + max(0.05, float(timeout_s))
+        eff_timeout = max(0.05, float(timeout_s))
+        deadline = t0 + eff_timeout
         poll_interval = max(0.02, float(poll_s))
 
         if min_wait_s > 0:
-            rem_min = (t0 + float(min_wait_s)) - time.monotonic()
+            clamped_min = min(float(min_wait_s), eff_timeout)
+            rem_min = (t0 + clamped_min) - time.monotonic()
             if rem_min > 0:
                 time.sleep(rem_min)
 
@@ -787,13 +851,18 @@ class ScrcpyController(ADBController):
                     )
 
         # Final check if a newer frame arrived right as we exited the deadline loop
+        final_frame = None
+        stream_dropped = False
         with self._cond:
-            if self._stream_alive and self._latest_frame is not None and self._latest_seq != last_seq:
-                last_frame = self._latest_frame.copy()
-                last_res = predicate(last_frame)
-                return last_frame, last_res
+            if not self._stream_alive:
+                stream_dropped = True
+            elif self._latest_frame is not None and self._latest_seq != last_seq:
+                final_frame = self._latest_frame.copy()
+        if final_frame is not None:
+            last_res = predicate(final_frame)
+            return final_frame, last_res
 
-        if last_frame is None:
+        if last_frame is None or (stream_dropped and not last_res):
             last_frame = self.screenshot()
             last_res = predicate(last_frame)
         return last_frame, last_res
@@ -802,6 +871,10 @@ class ScrcpyController(ADBController):
         if self._closed:
             return
         self._closed = True
+        try:
+            atexit.unregister(self.close)
+        except Exception:
+            pass
         self.stop_scrcpy()
         with self._shell_lock:
             self._close_input_shell_locked()

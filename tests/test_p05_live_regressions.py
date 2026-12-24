@@ -3,16 +3,19 @@
 import os
 import time
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from bot import MergeTacticsBot
+import bot as bot_mod
+from bot import MergeTacticsBot, _is_valid_chained_options, _reward_exclusive_tier
 from config.board_layout import MODIFIER_TM_THRESHOLD, SHOP_TILES
 from core.board_state import BoardReader, DetectedUnit, ShopCard
 from core.image_processing import ImageProcessor
 from core.strategy import DeployPlanner, RunState
 from core.turn_search import TurnSearchPlanner
+from core.watchdog import BotWatchdog
 
 
 class _TaggedFrameADB:
@@ -382,6 +385,260 @@ class TestP05LiveBugRegressions(unittest.TestCase):
                     MODIFIER_TM_THRESHOLD - 0.25,
                     f"Templates {n1} and {n2} too similar ({sc:.2f})",
                 )
+
+    def test_chained_reward_guards_reject_fading_t1_and_preserve_real_chained_panels(self):
+        # Tier-exclusive classification sanity
+        self.assertEqual(_reward_exclusive_tier("extra_elixir"), 1)
+        self.assertEqual(_reward_exclusive_tier("equipment_axe"), 1)
+        self.assertEqual(_reward_exclusive_tier("trait_dummy"), 2)
+        self.assertEqual(_reward_exclusive_tier("trait_emblem_warrior"), 2)
+        self.assertEqual(_reward_exclusive_tier("team_size"), 3)
+        self.assertEqual(_reward_exclusive_tier("legendary_equipment_dagger"), 3)
+        self.assertIsNone(_reward_exclusive_tier("unlock_1"))
+        self.assertIsNone(_reward_exclusive_tier("troop_copy:knight"))
+
+        # M5 R2 fading partial panel: (None, 'equipment_wings') is NOT a chained T2 panel
+        self.assertFalse(
+            _is_valid_chained_options((None, "equipment_wings"), ("extra_elixir", "equipment_wings"), 1)
+        )
+        # M2 R2 fading misread panel: ('extra_elixir', 'equipment_axe') has T1-exclusive icons -> NOT T2!
+        self.assertFalse(
+            _is_valid_chained_options(("extra_elixir", "equipment_axe"), ("steady_income", "equipment_axe"), 1)
+        )
+        # T3 can never chain into a nonexistent T4
+        self.assertFalse(_is_valid_chained_options(("team_size", "unlock_1"), ("unlock_1", "troop_copy:knight"), 3))
+        # Real T1 -> T2 and T2 -> T3 transitions ARE accepted
+        self.assertTrue(
+            _is_valid_chained_options(("merge_elixir", "trait_dummy"), ("steady_income", "equipment_axe"), 1)
+        )
+        self.assertTrue(
+            _is_valid_chained_options(("team_size", "unlock_1"), ("unlock_1", None), 2)
+        )
+
+        # End-to-end M2 R2 regression: fading T1 frame ('extra_elixir', 'equipment_axe')
+        # must NOT falsely chain, and re-entering take_reward with fading T1 within 4s must NOT credit T2!
+        bot = object.__new__(MergeTacticsBot)
+        bot._last_reward_claimed_ts = 0.0
+        bot._last_reward_sig = None
+        bot.save_unknown_rewards = lambda s, opts: None
+        st = RunState(round_num=2, current_hp=6)
+
+        class _FadeReader:
+            def reward_panel_open(self, f):
+                return f != "closed"
+
+            def reward_options(self, f):
+                if f == "t1_open":
+                    return ["steady_income", "equipment_axe"]
+                if f == "t1_fading_glitch":
+                    return ["extra_elixir", "equipment_axe"]
+                if f == "t2_chained":
+                    return ["trait_dummy", "merge_elixir"]
+                if f == "unknown_open":
+                    return [None, None]
+                return [None, None]
+
+        class _GL:
+            def __init__(self, r):
+                self.reader = r
+                self.run_state = st
+
+        bot.game_logic = _GL(_FadeReader())
+        bot.adb = _TaggedFrameADB(["t1_fading_glitch", "closed", "closed"])
+        bot.adb.stream_active = True
+        with patch.object(bot_mod.time, "sleep", lambda _t: None):
+            res1 = bot.take_reward("t1_open")
+        self.assertEqual(res1, "steady_income")
+        self.assertEqual(st.rewards_taken, ["steady_income"])
+
+        # Simulate fading T1 glitch frame slipping back into take_reward immediately after T1 claim
+        bot.adb = _TaggedFrameADB(["closed", "closed"])
+        bot.adb.stream_active = True
+        res_ghost = bot.take_reward("t1_fading_glitch")
+        self.assertIsNone(res_ghost)
+        self.assertEqual(st.rewards_taken, ["steady_income"])  # No phantom T2!
+
+        # Fading panel that closes during _icons_settled must abort without crediting "unknown"
+        bot.adb = _TaggedFrameADB(["closed", "closed"])
+        bot.adb.stream_active = True
+        res_closed_settle = bot.take_reward("unknown_open")
+        self.assertIsNone(res_closed_settle)
+        self.assertEqual(st.rewards_taken, ["steady_income"])
+
+        # Real T2 panel claiming trait_dummy increments state.num_dummies
+        bot.adb = _TaggedFrameADB(["closed", "closed"])
+        bot.adb.stream_active = False
+        res2 = bot.take_reward("t2_chained")
+        self.assertEqual(res2, "trait_dummy")
+        self.assertEqual(st.num_dummies, 1)
+        self.assertEqual(st.rewards_taken, ["steady_income", "trait_dummy"])
+
+        # Genuine unknown reward (panel stays open while settling, then closes on tap) returns "unknown"
+        bot.adb = _TaggedFrameADB(["unknown_open"] * 10 + ["closed"])
+        bot.adb.stream_active = False
+        res3 = bot.take_reward("unknown_open")
+        self.assertEqual(res3, "unknown")
+        self.assertEqual(len(st.rewards_taken), 3)
+
+    def test_post_reconnect_no_elixir_skips_play_and_handles_end_screen(self):
+        bot = object.__new__(MergeTacticsBot)
+        bot.watchdog = BotWatchdog()
+        bot.watchdog._frozen_count = 25
+        bot.watchdog._last_progress_ts = 0.0
+        bot._deploy_played = True
+        bot._deploy_done_elixir = 4
+        bot._last_phase = "battle"
+        bot._last_deploy_ts = time.time()
+        bot._last_quest_ts = 0.0
+        bot._last_reward_claimed_ts = 0.0
+        bot._last_reward_sig = None
+        bot._idle_non_match_since = 123.0
+        bot._last_dismiss_tap_ts = 0.0
+        bot._summary_logged = False
+        bot._pending_round_record = {"round": 4, "elixir_end": 2}
+        bot._modifier_captured_match = None
+        bot._orb_taps = [(100, 100, time.time())]
+        bot._orb_spot_hits = [[100, 100, 1]]
+        bot._orb_static_blacklist = [(100, 100)]
+        bot._retry_popup_times = []
+
+        # Create synthetic retry template & frame matching it at (200, 860)
+        tpl = np.full((20, 40, 3), 50, dtype=np.uint8)
+        tpl[4:16, 6:34] = (20, 180, 240)
+        bot._retry_tpl = tpl
+        popup_frame = np.zeros((1600, 900, 3), dtype=np.uint8)
+        popup_frame[860:880, 200:240] = tpl
+        reconnecting_frame = np.zeros((1600, 900, 3), dtype=np.uint8)
+
+        play_calls = []
+        end_calls = []
+
+        class _IP:
+            def read_elixir(self, s, rect, force=True):
+                return None  # Reconnecting / eliminated overlay: elixir HUD absent!
+
+        class _Reader:
+            def reward_panel_open(self, s):
+                return False
+
+            def player_hp(self, s):
+                return 3
+
+            def quest_icon(self, s):
+                return None
+
+            def all_players_hp(self, s):
+                return None, None
+
+        class _GL:
+            def __init__(self):
+                self.reader = _Reader()
+                self.run_state = RunState(round_num=4, current_hp=3)
+                self.planner = type(
+                    "P", (), {"ruler": type("Ru", (), {"id": "royale_king"})(), "board_manager": None}
+                )()
+
+            def phase(self, s):
+                return "deploy"
+
+            def deploy_phase(self, s, orb_collector=None):
+                play_calls.append(s)
+                return {"elixir": None, "reason": "no_elixir"}
+
+        bot.image_processor = _IP()
+        bot.game_logic = _GL()
+        bot.adb = _TaggedFrameADB([reconnecting_frame, reconnecting_frame])
+        bot.adb.stream_active = False
+
+        # 1. handle_disconnect_popup must reset watchdog properly (not nonexistent _last_transition_ts!)
+        self.assertTrue(bot.handle_disconnect_popup(popup_frame))
+        self.assertEqual(bot.watchdog._frozen_count, 0)
+        self.assertGreater(bot.watchdog._last_progress_ts, 0.0)
+        self.assertEqual(bot._orb_static_blacklist, [])
+
+        # 2. handle_deploy_phase with reason="no_elixir" must NOT clobber _pending_round_record
+        orig_rec = bot._pending_round_record
+        bot.handle_deploy_phase(reconnecting_frame)
+        self.assertIs(bot._pending_round_record, orig_rec)
+
+        # 3. run() must skip handle_deploy_phase when elixir is None and call handle_end_screen
+        play_calls.clear()
+        bot.adb = _TaggedFrameADB([reconnecting_frame])
+        bot.collect_orbs = lambda s, is_battle=None: 0
+        bot.handle_deploy_phase = lambda s: (play_calls.append(s) or {"elixir": None, "reason": "no_elixir"})
+
+        def _fake_end(s, stop_on_rematch=False):
+            end_calls.append(stop_on_rematch)
+            return "finished"
+
+        bot.handle_end_screen = _fake_end
+        with patch.object(bot_mod.time, "sleep", lambda _t: None):
+            bot.run(auto_search=False, max_matches=1)
+
+        self.assertEqual(play_calls, [])
+        self.assertEqual(end_calls, [True])
+
+    def test_rematch_resets_last_deploy_ts_and_watchdog_preserving_r1_modifier(self):
+        bot = object.__new__(MergeTacticsBot)
+        bot.watchdog = BotWatchdog()
+        bot.watchdog._frozen_count = 12
+        bot._deploy_played = True
+        bot._deploy_done_elixir = 5
+        bot._last_phase = "battle"
+        bot._last_deploy_ts = time.time() - 120.0  # >90s ago from Match 1!
+        bot._last_quest_ts = time.time()
+        bot._last_reward_claimed_ts = time.time()
+        bot._last_reward_sig = (4, ("team_size", "unlock_1"))
+        bot._summary_logged = True
+        bot._pending_round_record = {"round": 4}
+        bot._orb_taps = [(10, 10, time.time())]
+        bot._orb_spot_hits = [[10, 10, 2]]
+        bot._orb_static_blacklist = [(10, 10)]
+        bot.adb = _TaggedFrameADB(["rematch_screen"])
+        bot.adb.stream_active = False
+
+        class _IP:
+            def find_template(self, s, tpl, thr):
+                return (286, 1477) if "rematch" in tpl else None
+
+        class _Reader:
+            def results_placement(self, s):
+                return 2
+
+        start_runs = []
+
+        class _GL:
+            def __init__(self):
+                self.reader = _Reader()
+                self.run_state = RunState(round_num=4)
+                self.planner = type("P", (), {"ruler": type("Ru", (), {"label": "Royale King", "id": "royale_king"})()})()
+                self.planner_mode = "expectimax"
+
+            def start_run(self):
+                start_runs.append(1)
+                self.run_state = RunState(round_num=1)
+
+            def deploy_phase(self, s, orb_collector=None):
+                return {"elixir": 5, "reason": "done"}
+
+        bot.image_processor = _IP()
+        bot.game_logic = _GL()
+
+        with patch.object(bot_mod.time, "sleep", lambda _t: None):
+            res = bot.handle_end_screen("rematch_screen", stop_on_rematch=False)
+        self.assertEqual(res, "rematch")
+        self.assertEqual(bot._last_deploy_ts, 0.0)
+        self.assertEqual(bot._last_quest_ts, 0.0)
+        self.assertEqual(bot._orb_taps, [])
+        self.assertEqual(bot._orb_static_blacklist, [])
+        self.assertEqual(bot.watchdog._frozen_count, 0)
+        self.assertEqual(len(start_runs), 1)
+
+        # Match 2 R1 detects modifier BEFORE handle_deploy_phase; must NOT be wiped by >90s gap!
+        bot.game_logic.run_state.modifier = "negocios_fructiferos"
+        bot.handle_deploy_phase("r1_screen")
+        self.assertEqual(len(start_runs), 1)
+        self.assertEqual(bot.game_logic.run_state.modifier, "negocios_fructiferos")
 
 
 if __name__ == "__main__":

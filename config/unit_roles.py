@@ -46,6 +46,7 @@ TROOP_ROLES = {
     "knight": "front",
     "goblin_machine": "front",
     "royal_giant": "front",
+    "trait_dummy": "front",
     # Mid-row melee DPS & assassins (Row 1)
     "mini_pekka": "mid",
     "barbarian": "mid",

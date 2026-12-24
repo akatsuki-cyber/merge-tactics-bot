@@ -17,11 +17,12 @@ import time
 import cv2
 
 from core.adb_controller import ADBController
+from core.async_runner import AsyncDecisionRunner
 from core.scrcpy_controller import ScrcpyController
 from core.image_processing import ImageProcessor
 from core.dataset_collector import AutoDatasetCollector
 from core.game_logic import DEFAULT_PLANNER_MODE, PLANNER_MODES, GameLogic
-from core.ui_wait import wait_for_frame
+from core.ui_wait import is_fast_transport, wait_for_frame
 from core.watchdog import BotWatchdog
 from config.paths import ADB_PATH
 from config.board_layout import (
@@ -38,6 +39,9 @@ from config.board_layout import (
     PANEL_CLOSE_TAP,
     REWARD_ICON_RECTS,
     REWARD_OPTION_CENTERS,
+    RETRY_CONNECTION_BUTTON,
+    RETRY_CONNECTION_RECT,
+    RETRY_CONNECTION_THRESHOLD,
     SELL_BUTTON,
     SELL_THRESHOLD,
     UNKNOWN_REWARD_DIR,
@@ -71,6 +75,40 @@ TRANSPORT_MODES = ("auto", "scrcpy", "adb")
 DEFAULT_TRANSPORT_MODE = "auto"
 
 
+def _reward_exclusive_tier(reward_id):
+    """Return 1, 2, or 3 if `reward_id` belongs exclusively to one Season 12 tier, else None."""
+    if not reward_id:
+        return None
+    if reward_id in ("extra_elixir", "steady_income", "equipment") or reward_id.startswith("equipment_"):
+        return 1
+    if reward_id in ("trait_dummy", "merge_elixir", "trait_emblem") or reward_id.startswith("trait_emblem_"):
+        return 2
+    if (
+        reward_id in ("team_size", "troop_copy_3", "legendary_equipment")
+        or reward_id.startswith("legendary_equipment_")
+    ):
+        return 3
+    return None
+
+
+def _is_valid_chained_options(new_opts, options_before, claimed_tier):
+    """True only when `new_opts` looks like a genuine next-tier panel (never a fading old panel)."""
+    if claimed_tier >= 3 or not new_opts:
+        return False
+    # At least one slot must display a genuinely new recognised icon (not just an icon fading to None).
+    has_new_icon = False
+    for idx, opt in enumerate(new_opts):
+        if opt is None:
+            continue
+        prev = options_before[idx] if idx < len(options_before) else None
+        if opt != prev:
+            has_new_icon = True
+        ex_tier = _reward_exclusive_tier(opt)
+        if ex_tier is not None and ex_tier <= claimed_tier:
+            return False
+    return has_new_icon
+
+
 class MergeTacticsBot:
     def __init__(
         self,
@@ -99,6 +137,10 @@ class MergeTacticsBot:
             planner_mode=planner_mode,
             dataset_collector=self.dataset_collector if collect_dataset else None,
         )
+        self.async_runner = AsyncDecisionRunner()
+        self.game_logic.planner.async_runner = self.async_runner
+        if getattr(self.game_logic.planner, "board_manager", None) is not None:
+            self.game_logic.planner.board_manager.async_runner = self.async_runner
         self.last_elixir_value = 0
         self._deploy_played = False
         self._deploy_done_elixir = None
@@ -108,6 +150,8 @@ class MergeTacticsBot:
         self._last_quest_ts = 0.0
         self._last_reward_claimed_ts = 0.0
         self._last_reward_sig = None
+        self._idle_non_match_since = None
+        self._last_dismiss_tap_ts = 0.0
         self._summary_logged = False
         self._pending_round_record = None
         self._modifier_captured_match = None
@@ -115,6 +159,12 @@ class MergeTacticsBot:
         self._orb_taps = []
         self._orb_spot_hits = []
         self._orb_static_blacklist = []
+        self._retry_popup_times = []
+        self._retry_tpl = (
+            cv2.imread(RETRY_CONNECTION_BUTTON)
+            if os.path.isfile(RETRY_CONNECTION_BUTTON)
+            else None
+        )
         self.board_roster = {}
         with open("grid_positions.json") as f:
             grid = json.load(f)
@@ -274,6 +324,23 @@ class MergeTacticsBot:
         self.game_logic.run_state.total_orbs += len(targets)
         return len(targets)
 
+    def _reset_match_runtime_state(self):
+        """Clear per-match runtime timers/caches before starting a new match."""
+        self._deploy_played = False
+        self._deploy_done_elixir = None
+        self._last_phase = None
+        self._last_deploy_ts = 0.0
+        self._last_quest_ts = 0.0
+        self._summary_logged = False
+        self._pending_round_record = None
+        self._last_reward_claimed_ts = 0.0
+        self._last_reward_sig = None
+        self._orb_taps = []
+        self._orb_spot_hits = []
+        self._orb_static_blacklist = []
+        if hasattr(self, "watchdog") and hasattr(self.watchdog, "reset"):
+            self.watchdog.reset()
+
     def search_match(self, screen):
         """Press the lobby 'Batalla' button to start a match"""
         pos = self.image_processor.find_template(screen, SEARCH_BUTTON, SEARCH_THRESHOLD)
@@ -281,15 +348,7 @@ class MergeTacticsBot:
             return False
         logger.info(f"[SEARCH] pressing Batalla at {pos}")
         self.adb.tap(*pos)
-        self._deploy_played = False
-        self._deploy_done_elixir = None
-        self._last_phase = None
-        self._last_deploy_ts = 0.0
-        self._summary_logged = False
-        self._last_reward_claimed_ts = 0.0
-        self._last_reward_sig = None
-        self._orb_spot_hits = []
-        self._orb_static_blacklist = []
+        self._reset_match_runtime_state()
         self.game_logic.start_run()
         time.sleep(2.0)
         return True
@@ -304,7 +363,7 @@ class MergeTacticsBot:
                 continue
             x0, y0, x1, y1 = REWARD_ICON_RECTS[index]
             crop = screen[y0:y1, x0:x1]
-            if crop.size == 0:
+            if crop.size == 0 or float(crop.mean()) > 215.0:
                 continue
             path = os.path.join(
                 UNKNOWN_REWARD_DIR, f"unknown_{int(time.time())}_{index}.png"
@@ -326,15 +385,17 @@ class MergeTacticsBot:
             best_box = [screen, options, known_before]
 
             def _icons_settled(f):
-                if f is None or not self.game_logic.reader.reward_panel_open(f):
+                if f is None:
                     return False
+                if not self.game_logic.reader.reward_panel_open(f):
+                    return "closed"
                 opts = self.game_logic.reader.reward_options(f)
                 known_now = sum(1 for o in opts if o is not None)
                 if known_now > best_box[2]:
                     best_box[0], best_box[1], best_box[2] = f, opts, known_now
                 return known_now >= len(opts) and len(opts) > 0
 
-            wait_for_frame(
+            _, settle_ev = wait_for_frame(
                 self.adb,
                 _icons_settled,
                 timeout_s=0.60,
@@ -342,15 +403,56 @@ class MergeTacticsBot:
                 min_wait_s=0.12,
                 fallback_sleep_s=0.28,
             )
+            if settle_ev == "closed":
+                logger.info("[QUEST] reward panel closed while icons settled; skipping phantom claim")
+                return None
             screen, options = best_box[0], best_box[1]
-        self.save_unknown_rewards(screen, options)
         state = self.game_logic.run_state
+        tier = min(3, len(state.rewards_taken) + 1)
+        since_last_claim = time.time() - self._last_reward_claimed_ts
         reward_sig = (state.round_num, tuple(options))
         is_duplicate_panel = (
-            self._last_reward_sig == reward_sig
-            and (time.time() - self._last_reward_claimed_ts) < 4.0
+            self._last_reward_sig == reward_sig and since_last_claim < 4.0
         )
-        tier = min(3, len(state.rewards_taken) + 1)
+        # Guard against a fading lower-tier panel re-entering take_reward right after claim
+        # (e.g. fading T1 icons misread as another T1 reward while tier already advanced to T2).
+        is_stale_lower_tier = (
+            not is_duplicate_panel
+            and len(state.rewards_taken) >= 1
+            and since_last_claim < 4.0
+            and any(
+                (ex_t := _reward_exclusive_tier(opt)) is not None and ex_t < tier
+                for opt in options
+            )
+        )
+        if is_stale_lower_tier:
+            _, closed_on_own = wait_for_frame(
+                self.adb,
+                lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+                timeout_s=0.25,
+                poll_s=0.05,
+                min_wait_s=0.12,
+                fallback_sleep_s=0.20,
+            )
+            if closed_on_own:
+                logger.info(
+                    f"[QUEST] fading lower-tier panel {options} closed on its own (tier=T{tier}); skipping phantom claim"
+                )
+                return None
+            logger.info(
+                f"[QUEST] stale lower-tier panel {options} seen within 4s (tier=T{tier}); closing without double-credit"
+            )
+            self.adb.tap(*REWARD_OPTION_CENTERS[0])
+            wait_for_frame(
+                self.adb,
+                lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+                timeout_s=0.75,
+                poll_s=0.05,
+                min_wait_s=0.14,
+                fallback_sleep_s=0.35,
+            )
+            return None
+        self.save_unknown_rewards(screen, options)
         best = choose_ids(
             [name for name in options if name],
             plan=state.plan,
@@ -383,10 +485,11 @@ class MergeTacticsBot:
                 return False
             if not self.game_logic.reader.reward_panel_open(f):
                 return "closed"
-            # When a heavy HP drop unlocks T1 & T2 simultaneously, claiming T1
-            # transitions directly into T2's panel without closing in between!
+            # When a heavy HP drop unlocks two tiers simultaneously, claiming T1/T2
+            # transitions directly into the next tier's panel without closing in between.
+            # Reject fading partial/lower-tier icons so single-tier fade-out never triggers.
             new_opts = tuple(self.game_logic.reader.reward_options(f))
-            if new_opts != options_before and any(o is not None for o in new_opts):
+            if _is_valid_chained_options(new_opts, options_before, tier):
                 return "chained"
             return False
 
@@ -420,6 +523,18 @@ class MergeTacticsBot:
                 "[QUEST] reward panel did not close after 2 taps; deferring without double-credit"
             )
             return None
+        if acc_ev == "chained" and is_fast_transport(self.adb):
+            # Confirm the next-tier panel actually stays open rather than closing
+            # mid-fade-out (which would cause a spurious chained log or phantom claim).
+            _, closed_after = wait_for_frame(
+                self.adb,
+                lambda f: f is not None and not self.game_logic.reader.reward_panel_open(f),
+                timeout_s=0.22,
+                poll_s=0.05,
+                min_wait_s=0.14,
+            )
+            if closed_after:
+                acc_ev = "closed"
         if acc_ev == "chained":
             logger.info("[QUEST] chained next-tier reward panel detected immediately after claim")
         # Confirm panel stays closed (prevents scrcpy fade-out flicker from re-entering take_reward)
@@ -430,6 +545,12 @@ class MergeTacticsBot:
         if best == "team_size":
             state.has_extra_team_size = True
             logger.info("[QUEST] +1 team size unlocked (max board cap raised to 7)")
+        elif best == "trait_dummy":
+            state.num_dummies = getattr(state, "num_dummies", 0) + 1
+            logger.info(
+                f"[QUEST] Trait Dummy #{state.num_dummies} unlocked "
+                f"(board visual cap +1, frontline tank priority)"
+            )
         elif best and best.startswith("troop_copy:") and len(state.rewards_taken) < 3:
             troop = best.split(":", 1)[1]
             gain = 1 if tier == 1 else (2 if tier == 2 else 4)
@@ -437,8 +558,9 @@ class MergeTacticsBot:
             logger.info(
                 f"[QUEST] +{gain} copies of {troop} tracked ({state.star(troop)}*)"
             )
-        state.rewards_taken.append(best or "unknown")
-        return best
+        claimed = best or "unknown"
+        state.rewards_taken.append(claimed)
+        return claimed
 
     def claim_quest_reward(self, screen=None):
         """Claim a ready Ruler Quest reward, and return what was taken, if any"""
@@ -484,7 +606,7 @@ class MergeTacticsBot:
             rec["final_place"] = final_place
             # When eliminated (#2/#3/#4), the top HP bar disappears on the results
             # screen so hp_end stays at the previous round's HP; mark loss explicitly.
-            if final_place in (2, 3, 4) and rec.get("result") == "win":
+            if final_place in (2, 3, 4) and rec.get("result") in ("win", "unknown"):
                 rec["result"] = "loss"
         append_round_record(rec)
 
@@ -500,6 +622,88 @@ class MergeTacticsBot:
         logger.info(f"[SUMMARY] {line}")
         append_match_summary(line)
         self._summary_logged = True
+
+    def handle_disconnect_popup(self, screen):
+        """Detect Clash Royale 'Conexión perdida / Reintentar' modal (< 0.3 ms) and reconnect.
+
+        If 3 disconnect popups happen within 90s, toggles tablet Wi-Fi via ADB to
+        force a clean network handshake before tapping Reintentar.
+        """
+        if screen is None or getattr(self, "_retry_tpl", None) is None:
+            return False
+        x0, y0, x1, y1 = RETRY_CONNECTION_RECT
+        roi = screen[y0:y1, x0:x1]
+        tpl = self._retry_tpl
+        if roi.shape[0] < tpl.shape[0] or roi.shape[1] < tpl.shape[1]:
+            return False
+        res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+        _, score, _, loc = cv2.minMaxLoc(res)
+        if score < RETRY_CONNECTION_THRESHOLD:
+            return False
+
+        cx = x0 + loc[0] + tpl.shape[1] // 2
+        cy = y0 + loc[1] + tpl.shape[0] // 2
+        now = time.time()
+        self._retry_popup_times = [t for t in self._retry_popup_times if now - t < 90.0]
+        self._retry_popup_times.append(now)
+
+        if len(self._retry_popup_times) >= 3 and hasattr(self.adb, "_adb_cmd"):
+            import subprocess
+
+            logger.warning(
+                f"[NET] {len(self._retry_popup_times)} disconnect popups in 90s -> cycling tablet Wi-Fi"
+            )
+            try:
+                subprocess.run(self.adb._adb_cmd("shell", "svc", "wifi", "disable"), timeout=5)
+                time.sleep(2.5)
+                subprocess.run(self.adb._adb_cmd("shell", "svc", "wifi", "enable"), timeout=5)
+                time.sleep(6.0)
+            except Exception as e:
+                logger.warning(f"[NET] Wi-Fi cycle failed: {e}")
+            self._retry_popup_times.clear()
+
+        logger.warning(
+            f"[NET] Conexión perdida popup detected (TM={score:.2f}) -> tapping Reintentar at ({cx}, {cy})"
+        )
+        t_retry = time.monotonic()
+        was_battle = (self._last_phase == "battle")
+        self.adb.tap(cx, cy)
+        self._deploy_played = False
+        self._deploy_done_elixir = None
+        # Preserve `battle` across reconnect so returning into next round's `deploy`
+        # still triggers `on_new_round()` instead of freezing `state.round_num`!
+        self._last_phase = "battle" if was_battle else None
+        self._idle_non_match_since = None
+        self._orb_taps = []
+        self._orb_spot_hits = []
+        self._orb_static_blacklist = []
+        # Reset watchdog timers & counters so reconnect reload never trips stale_round / frozen_frame
+        if hasattr(self, "watchdog") and hasattr(self.watchdog, "reset"):
+            self.watchdog.reset()
+
+        def _reconnected(f):
+            if f is None or getattr(self, "game_logic", None) is None:
+                return False
+            ph = self.game_logic.phase(f)
+            if ph == "battle":
+                return True
+            if ph == "deploy":
+                ip = getattr(self, "image_processor", None)
+                if ip is None:
+                    return True
+                return ip.read_elixir(f, list(ELIXIR_RECT), force=True) is not None
+            return False
+
+        wait_for_frame(
+            self.adb,
+            _reconnected,
+            timeout_s=6.0,
+            poll_s=0.25,
+            min_wait_s=1.5,
+            after_ts=t_retry,
+            fallback_sleep_s=5.0,
+        )
+        return True
 
     def handle_end_screen(self, screen, stop_on_rematch=False):
         """Leave the results/elimination screens and start the next match.
@@ -533,14 +737,7 @@ class MergeTacticsBot:
             self.adb.tap(*pos)
             if name == "rematch":
                 self._log_match_summary()
-                self._deploy_played = False
-                self._deploy_done_elixir = None
-                self._last_phase = None
-                self._summary_logged = False
-                self._last_reward_claimed_ts = 0.0
-                self._last_reward_sig = None
-                self._orb_spot_hits = []
-                self._orb_static_blacklist = []
+                self._reset_match_runtime_state()
                 self.game_logic.start_run()
                 time.sleep(0.8)
                 return "rematch"
@@ -562,7 +759,7 @@ class MergeTacticsBot:
         summary = self.game_logic.deploy_phase(screen, orb_collector=self.collect_orbs)
         if summary["elixir"] is not None:
             self.last_elixir_value = summary["elixir"]
-        if summary.get("reason") != "no_cards":
+        if summary.get("reason") not in ("no_cards", "no_elixir"):
             state = self.game_logic.run_state
             if getattr(state, "_all_hps", None) is None and hasattr(self.game_logic.reader, "all_players_hp"):
                 fresh_hp_frame = self.adb.screenshot() if hasattr(self.adb, "screenshot") else screen
@@ -615,11 +812,20 @@ class MergeTacticsBot:
                 time.sleep(ERROR_DELAY)
                 continue
 
+            if self.handle_disconnect_popup(screen):
+                continue
+
             if self.game_logic.reader.reward_panel_open(screen):
                 # The panel covers the shop and the elixir badge: take the reward
                 # before anything reads the board.
-                self.take_reward(screen)
-                self._deploy_played = False
+                if self.take_reward(screen):
+                    self._deploy_played = False
+                    st = self.game_logic.run_state
+                    if (
+                        self.game_logic.planner.ruler.id == "royale_king"
+                        and len(st.rewards_taken) < min(3, (10 - st.current_hp) // 3)
+                    ):
+                        self._last_quest_ts = 0.0
                 continue
 
             # Check the tiny top-left phase ROI FIRST (<1ms) to skip expensive
@@ -630,6 +836,11 @@ class MergeTacticsBot:
             )
             if wd_st.action == "reconnect":
                 logger.warning(f"[WATCHDOG] {wd_st.reason}")
+                if "frozen_frame" in wd_st.reason and hasattr(self.adb, "stop_scrcpy"):
+                    try:
+                        self.adb.stop_scrcpy()
+                    except Exception:
+                        pass
                 if hasattr(self.adb, "connect"):
                     try:
                         self.adb.connect()
@@ -641,10 +852,12 @@ class MergeTacticsBot:
 
             if phase == "deploy":
                 match_started = True
+                self._idle_non_match_since = None
                 if self._last_phase == "battle":
                     hp = self.game_logic.reader.player_hp(screen)
                     self._flush_pending_round(hp_end=hp if hp is not None else self.game_logic.run_state.current_hp)
-                    self.game_logic.on_new_round()
+                    if hasattr(self.game_logic, "on_new_round"):
+                        self.game_logic.on_new_round()
                     self._orb_spot_hits = []
                     self._orb_static_blacklist = []
                     if hp is not None:
@@ -770,6 +983,44 @@ class MergeTacticsBot:
                         # Refresh screenshot so orb elixir is reflected immediately
                         time.sleep(0.15)
                         screen = self.adb.screenshot()
+                    # Guard against post-reconnect / match-ending transition frames where
+                    # the faint deploy label matches while the elixir HUD is absent:
+                    # avoid hammering play()/BoardManager with elixir=None and check end buttons!
+                    ip_check = getattr(self, "image_processor", None)
+                    if (
+                        ip_check is not None
+                        and ip_check.read_elixir(screen, list(ELIXIR_RECT), force=True) is None
+                    ):
+                        stop_here = (
+                            match_started
+                            and max_matches is not None
+                            and (matches_done + 1) >= max_matches
+                        )
+                        end_res = self.handle_end_screen(screen, stop_on_rematch=stop_here)
+                        if end_res == "finished":
+                            matches_done += 1
+                            logger.info(f"[BOT] completed {matches_done}/{max_matches} match(es), stopping")
+                            break
+                        if end_res == "rematch":
+                            if match_started:
+                                matches_done += 1
+                                match_started = False
+                                if max_matches is not None:
+                                    logger.info(f"[BOT] completed match {matches_done}/{max_matches}")
+                                    if matches_done >= max_matches:
+                                        logger.info(
+                                            f"[BOT] completed {matches_done}/{max_matches} match(es), stopping"
+                                        )
+                                        break
+                            last_search = time.time()
+                            self._idle_non_match_since = None
+                            continue
+                        if end_res:
+                            last_search = time.time()
+                            self._idle_non_match_since = None
+                            continue
+                        time.sleep(0.5)
+                        continue
                     # Scout our next opponent once per round (R4+) while plenty
                     # of deploy time remains -> feeds counter-positioning & All-In!
                     bm = self.game_logic.planner.board_manager
@@ -783,7 +1034,7 @@ class MergeTacticsBot:
                     if (
                         summary
                         and summary.get("elixir") is not None
-                        and summary.get("reason") not in ("no_cards", "tap_ignored")
+                        and summary.get("reason") not in ("no_cards", "tap_ignored", "no_elixir")
                     ):
                         self._deploy_played = True
                         self._deploy_done_elixir = summary["elixir"]
@@ -792,6 +1043,7 @@ class MergeTacticsBot:
 
             elif phase == "battle":
                 match_started = True
+                self._idle_non_match_since = None
                 self._last_phase = "battle"
                 self._deploy_played = False
                 self._deploy_done_elixir = None
@@ -822,13 +1074,34 @@ class MergeTacticsBot:
                                 logger.info(f"[BOT] completed {matches_done}/{max_matches} match(es), stopping")
                                 break
                     last_search = time.time()
+                    self._idle_non_match_since = None
                     continue
                 if end_res:
                     last_search = time.time()
+                    self._idle_non_match_since = None
                     continue
                 if auto_search and time.time() - last_search >= SEARCH_RETRY_SECONDS:
                     if self.search_match(screen):
                         last_search = time.time()
+                        self._idle_non_match_since = None
+                        continue
+                # Auto-dismiss Lucky Drop chests / daily reward overlays blocking the lobby:
+                # wait >= 16s outside match AND >= 20s after tapping Batalla/rematch so
+                # matchmaking never triggers a stray tap that dismisses the R1 modifier banner!
+                if auto_search:
+                    now_idle = time.time()
+                    if self._idle_non_match_since is None:
+                        self._idle_non_match_since = now_idle
+                    elif (
+                        now_idle - self._idle_non_match_since >= 16.0
+                        and now_idle - last_search >= 20.0
+                        and now_idle - self._last_dismiss_tap_ts >= 1.6
+                    ):
+                        self._last_dismiss_tap_ts = now_idle
+                        logger.info(
+                            "[LOBBY] idle outside match/Batalla (>=16s) -> tapping (450, 820) to open chest / dismiss overlay"
+                        )
+                        self.adb.tap(450, 820)
                 time.sleep(1.0)
 
 
@@ -881,6 +1154,8 @@ def main():
         logger.info("[BOT] interrupted by user")
     finally:
         bot._log_match_summary()
+        if hasattr(bot, "async_runner") and bot.async_runner is not None:
+            bot.async_runner.close()
         if hasattr(bot.adb, "close"):
             bot.adb.close()
 

@@ -28,7 +28,7 @@ from config.quest_rewards import REWARD_TIERS, choose_ids, score_any
 from config.rulers import DEFAULT_RULER
 from config.target_comp import TARGET_COMP, _TIER_OF
 from config.traits import shared_traits_with, thresholds_completed
-from config.unit_costs import is_free_cycle_troop, sell_value
+from config.unit_costs import is_free_cycle_troop, sell_value, unit_costs
 from config.unit_roles import combat_power
 from core.combat_surrogate import (
     DEFAULT_SURROGATE_PATH,
@@ -548,15 +548,32 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         n_dum = int((mods or {}).get("num_dummies") or 0)
         u_kos = int((mods or {}).get("undead_kos") or 0)
 
-        # Always cash out explicit pending_sell or Tier-D troops first
-        priority_trash = [v for v in victims if v in state.pending_sell or _TIER_OF.get(v) == "D"]
+        # Always cash out explicit pending_sell, excess 3* duplicates, or Tier-D troops first
+        priority_trash = [
+            v for v in victims
+            if v in state.pending_sell
+            or v in state.excess_sell_bench
+            or _TIER_OF.get(v) == "D"
+            or units_dict.get(v, 0) >= 4
+        ]
         pool_v = priority_trash if priority_trash else list(victims)
         if len(pool_v) == 1:
             return pool_v[0]
 
+        board_names = set(state.board_map.values())
         embs = []
         for v in pool_v:
-            rem_units = {k: c for k, c in units_dict.items() if k != v and c > 0}
+            rem_units = {}
+            for k, c in units_dict.items():
+                if c <= 0:
+                    continue
+                if k == v:
+                    if c >= 4:
+                        rem_units[k] = 4
+                    elif c == 3 and v in board_names:
+                        rem_units[k] = 2
+                    continue
+                rem_units[k] = c
             field = select_optimal_field(
                 rem_units,
                 state,
@@ -616,7 +633,8 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             return None
         if self.is_controlled_loss_phase(state, elixir):
             return None
-        if elixir >= 6:
+        is_1v1 = getattr(state, "_alive_count", None) == 2
+        if elixir >= (9 if (is_1v1 or len(units_dict) >= 9) else 6):
             return None
         if self.surrogate is None or not self.surrogate.ready:
             return None
@@ -651,23 +669,28 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         icm = self._icm_for(state) if ecfg.enable_icm_tempo else None
         urgent = all_in or (icm is not None and (icm.bubble_survival or icm.ko_risk >= 0.40))
 
+        eff_plan = state.effective_plan()
         # Candidates strictly NOT on the optimal board and NOT currently in the shop
         benched_1star = [
             n for n, cnt in units_dict.items()
             if cnt == 1 and n not in field_names and n not in shop_names
         ]
-        if benched_1star and (urgent or len(benched_1star) >= ecfg.liq_min_bench_deadwood):
-            # Sell the least valuable / lowest-tier benched 1* unit first (frees elixir immediately)
+        if benched_1star and (urgent or is_1v1 or len(benched_1star) >= ecfg.liq_min_bench_deadwood):
+            # Sell low-cost / non-synergistic benched 1* deadwood FIRST;
+            # keep high-cost (4/5) 1* units that share a trait with the real board
+            # (e.g. Mega Knight 1* waiting for 2* to upgrade Knight 2*) as last resort!
             benched_1star.sort(
                 key=lambda n: (
-                    0 if n not in state.plan else 1,
+                    1 if (unit_costs.get(n, 2) >= 4 and (shared_traits_with(field_names, n) > 0 or n in eff_plan)) else 0,
+                    0 if n not in eff_plan else 1,
+                    0 if shared_traits_with(field_names, n) == 0 else 1,
                     -sell_value(n, star=1),
                 )
             )
             return benched_1star[0]
 
         # Under All-In / ICM survival late-game, also liquidate unused 2* bench deadwood (cnt == 2)
-        if urgent and ecfg.liq_all_in_2star and state.round_num >= 4 and elixir <= 4:
+        if (urgent or is_1v1) and ecfg.liq_all_in_2star and state.round_num >= 4 and elixir <= (6 if is_1v1 else 4):
             benched_2star = [
                 n for n, cnt in units_dict.items()
                 if cnt == 2 and n not in field_names and n not in shop_names
@@ -675,7 +698,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             if benched_2star:
                 benched_2star.sort(
                     key=lambda n: (
-                        0 if n not in state.plan else 1,
+                        0 if n not in eff_plan else 1,
                         -sell_value(n, star=2),
                     )
                 )
@@ -713,13 +736,26 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         active = state.active_troops()
         carries = state.carry_troops()
         all_in = self.is_all_in(state)
+        is_1v1 = getattr(state, "_alive_count", None) == 2
+        board_names = set(state.board_map.values())
+        eff_plan = state.effective_plan()
         tracker = self._sync_tracker(state, cards, pool_tracker=pool_tracker)
 
-        # 0. Absolute #1: Instant 3* / 4* spike
+        # 0. Absolute #1: Instant 3* spike (or optimal 4* on a core board/plan carry only)
         instant_3s = [
             c for c in affordable
             if _TIER_OF.get(c.name, "C") != "D"
-            and state.copies.get(c.name, 0) in (3, 7)
+            and (
+                state.copies.get(c.name, 0) == 3
+                or (
+                    state.copies.get(c.name, 0) == 7
+                    and (
+                        c.name in board_names
+                        or (not board_names and c.name in eff_plan)
+                        or _TIER_OF.get(c.name) in ("S", "A")
+                    )
+                )
+            )
         ]
         if instant_3s:
             instant_3s.sort(
@@ -732,13 +768,23 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             return instant_3s[0], "merge"
 
         # 1. Spear Goblin MERGE (+2 pure elixir profit!)
+        #    Do NOT refresh the shop via Spear merge when a core board/plan 1*->2*
+        #    upgrade is sitting in the exact same shop!
+        has_core_2star_merge = any(
+            not is_free_cycle_troop(c.name)
+            and _TIER_OF.get(c.name, "C") != "D"
+            and self._is_merge_candidate(c, state)
+            and state.copies.get(c.name, 0) == 1
+            and (c.name in board_names or c.name in eff_plan)
+            for c in affordable
+        )
         spear_merges = [
             c for c in affordable
             if is_free_cycle_troop(c.name)
             and self._is_merge_candidate(c, state)
             and state.copies.get(c.name, 0) < 4
         ]
-        if spear_merges:
+        if spear_merges and not has_core_2star_merge:
             return spear_merges[0], "spear_merge"
 
         # 2. Merges ranked by instant-star group + Surrogate EV tie-break
@@ -815,9 +861,17 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             scored.append((base_sc + eff_bonus, base_sc, comp, c))
 
         free_first = self._is_free_first_buy(state)
+        late_full_comp = (state.round_num >= 4 and len(active) >= MAX_DISTINCT_TROOPS)
         synergy_cards = [
             (sc, comp, c) for sc, _, comp, c in scored
-            if comp > 0 and _TIER_OF.get(c.name) != "D"
+            if comp > 0
+            and _TIER_OF.get(c.name) != "D"
+            and (
+                not late_full_comp
+                or c.name in state.plan
+                or _TIER_OF.get(c.name) in ("S", "A", "B")
+                or comp >= 2
+            )
         ]
         if synergy_cards and (
             len(active) < MAX_DISTINCT_TROOPS
@@ -841,7 +895,10 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         if self.ruler.enable_shop_cycling and not (
             free_first and any(c.cost >= 3 for c in affordable)
         ):
-            spears = [c for c in affordable if is_free_cycle_troop(c.name)]
+            spears = [
+                c for c in affordable
+                if is_free_cycle_troop(c.name) and state.copies.get(c.name, 0) < 4
+            ]
             if spears:
                 return spears[0], "spear_cycle"
 
@@ -884,10 +941,12 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         if (
             ecfg.enable_icm_tempo
             and not all_in
+            and not getattr(state, "scout_threat_high", False)
             and mod.sell_next_round_elixir == 0
-            and state.round_num <= ecfg.strong_board_max_round
+            and 3 <= state.round_num <= ecfg.strong_board_max_round
             and state.current_hp >= ecfg.strong_board_min_hp
             and elixir < 12
+            and any(cnt >= 2 for cnt in state.copies.values())
         ):
             # Case A: Board ALREADY crushes the round meta -> stop bleeding -1 cycles!
             if base_p >= ecfg.strong_board_hold_p:
@@ -917,27 +976,43 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             state.round_cycle_buys = max(0, saved_cyc - weak_bonus)
             try:
                 safe_cards = [c for c in cards if not self._is_dead_chase(c.name, state, tracker)]
-                if not safe_cards:
-                    return None, "dead_copy_blocked"
-                return super(TurnSearchPlanner, self).choose_action(safe_cards, elixir, state)
+                if safe_cards:
+                    act_c, act_t = super(TurnSearchPlanner, self).choose_action(safe_cards, elixir, state)
+                    if act_c is not None:
+                        return act_c, act_t
+                unblock_c, unblock_t = self._unblock_owned_cycle(cards, elixir, state)
+                if unblock_c is not None:
+                    return unblock_c, unblock_t
+                return (None, "dead_copy_blocked") if not safe_cards else (None, act_t)
             finally:
                 state.round_cycle_buys = saved_cyc
 
         safe_cards = [c for c in cards if not self._is_dead_chase(c.name, state, tracker)]
-        if not safe_cards:
-            return None, "dead_copy_blocked"
-        return super(TurnSearchPlanner, self).choose_action(safe_cards, elixir, state)
+        if safe_cards:
+            act_c, act_t = super(TurnSearchPlanner, self).choose_action(safe_cards, elixir, state)
+            if act_c is not None:
+                return act_c, act_t
+        else:
+            act_t = "dead_copy_blocked"
+        unblock_c, unblock_t = self._unblock_owned_cycle(cards, elixir, state)
+        if unblock_c is not None:
+            return unblock_c, unblock_t
+        return None, act_t
 
-    def _wanted_unaffordable_card(self, cards, elixir, state):
+    def _wanted_unaffordable_card(self, cards, elixir, state, pool_tracker=None):
         """Extend sell-to-fund with high-surrogate-impact unaffordable carries."""
-        base_wanted = super()._wanted_unaffordable_card(cards, elixir, state)
+        base_wanted = super()._wanted_unaffordable_card(
+            cards, elixir, state, pool_tracker=pool_tracker
+        )
         if base_wanted is not None or not self.expectimax_config.enable_surrogate_sell_fund:
             return base_wanted
         if elixir is None or self.is_controlled_loss_phase(state, elixir):
             return None
         unaff = [
             c for c in cards
-            if c.cost > elixir and (c.cost - elixir) <= 3 and _TIER_OF.get(c.name) != "D"
+            if self._effective_cost(c, state) > elixir
+            and (self._effective_cost(c, state) - elixir) <= 3
+            and _TIER_OF.get(c.name) != "D"
         ]
         if not unaff:
             return None

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 # or disable the fallback entirely with ADB_AUTO_CONNECT=0.
 DEFAULT_ADB_ENDPOINTS = ("127.0.0.1:5555", "127.0.0.1:5556", "127.0.0.1:5565")
 AUTO_CONNECT_TIMEOUT = 5
+ADB_COMMAND_TIMEOUT = 10
 
 
 def _auto_connect_enabled():
@@ -121,6 +122,14 @@ class ADBController:
         )
         return emulator
 
+    def connect(self) -> bool:
+        """Verify or re-detect the attached ADB device serial."""
+        detected = self._detect_serial()
+        if detected:
+            self.serial = detected
+            return True
+        return bool(self.serial)
+
     def _adb_cmd(self, *args):
         """Build an adb command bound to the selected device"""
         cmd = [self.adb_path]
@@ -151,6 +160,7 @@ class ADBController:
             self._adb_cmd("exec-out", "screencap | gzip -1"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            timeout=ADB_COMMAND_TIMEOUT,
         )
         data = result.stdout
         if not data or len(data) < 20 or data[:2] != b"\x1f\x8b":
@@ -167,6 +177,7 @@ class ADBController:
             self._adb_cmd("exec-out", "screencap"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            timeout=ADB_COMMAND_TIMEOUT,
         )
         return self._decode_raw_rgba(result.stdout)
 
@@ -176,6 +187,7 @@ class ADBController:
             self._adb_cmd("exec-out", "screencap", "-p"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            timeout=ADB_COMMAND_TIMEOUT,
         )
         if not result.stdout:
             error = result.stderr.decode(errors="replace").strip() or "empty output"
@@ -205,7 +217,10 @@ class ADBController:
     def tap(self, x, y):
         """Perform a tap at coordinates (x, y)"""
         try:
-            subprocess.run(self._adb_cmd("shell", "input", "tap", str(int(x)), str(int(y))))
+            subprocess.run(
+                self._adb_cmd("shell", "input", "tap", str(int(x)), str(int(y))),
+                timeout=ADB_COMMAND_TIMEOUT,
+            )
         except Exception as e:
             logger.error(f"Tap failed at ({x}, {y}): {e}")
             raise
@@ -219,14 +234,16 @@ class ADBController:
             return
         cmds = [f"input tap {int(x)} {int(y)}" for x, y in points]
         sep = f" && sleep {delay_s:.2f} && " if delay_s > 0 else " && "
+        timeout_s = max(float(ADB_COMMAND_TIMEOUT), len(points) * (max(0.0, delay_s) + 0.5) + 5.0)
         try:
-            subprocess.run(self._adb_cmd("shell", sep.join(cmds)))
+            subprocess.run(self._adb_cmd("shell", sep.join(cmds)), timeout=timeout_s)
         except Exception as e:
             logger.error(f"Batch tap failed for {points}: {e}")
             raise
 
     def swipe(self, x1, y1, x2, y2, duration_ms=220):
         """Perform a drag/swipe gesture from (x1, y1) to (x2, y2)."""
+        timeout_s = max(float(ADB_COMMAND_TIMEOUT), float(duration_ms) / 1000.0 + 5.0)
         try:
             subprocess.run(
                 self._adb_cmd(
@@ -238,7 +255,8 @@ class ADBController:
                     str(int(x2)),
                     str(int(y2)),
                     str(int(duration_ms)),
-                )
+                ),
+                timeout=timeout_s,
             )
         except Exception as e:
             logger.error(f"Swipe failed ({x1},{y1})->({x2},{y2}): {e}")
@@ -260,6 +278,7 @@ class ADBController:
                 self._adb_cmd("exec-out", cmd),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                timeout=max(float(ADB_COMMAND_TIMEOUT), float(wait_s) + 5.0),
             )
             data = result.stdout
             if data and len(data) >= 20 and data[:2] == b"\x1f\x8b":
@@ -283,6 +302,7 @@ class ADBController:
                 self._adb_cmd("exec-out", cmd),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                timeout=max(float(ADB_COMMAND_TIMEOUT), float(duration_ms) / 1000.0 + float(wait_s) + 5.0),
             )
             data = result.stdout
             if data and len(data) >= 20 and data[:2] == b"\x1f\x8b":

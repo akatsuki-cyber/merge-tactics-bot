@@ -632,6 +632,10 @@ class BoardReader:
             bx = gx + w // 2
             by = gy + HEALTH_BAR_TO_BODY_DY
             row, col, hx, hy = self._nearest_hex(bx, by)
+            # Reject tall bench bars creeping above y=1165 (whose body lands on the
+            # bench ~90px below row 3) so they never spoof a phantom row-3 board troop!
+            if abs(by - hy) > 58 or abs(bx - hx) > 65:
+                continue
             if (row, col) in seen_hexes:
                 continue
             seen_hexes.add((row, col))
@@ -658,12 +662,30 @@ class BoardReader:
                     )
 
         # Fallback: include slots flagged occupied by wood ratio if bar was occluded
+        # or if a tall unit (e.g. mega_knight/pekka 2*/3*) pushed its bar slightly
+        # above PLAYER_BENCH_BAR_RECT (y=1135..1180, safely below row-3 bars <=1085).
+        img_w = screen.shape[1] if screen is not None else 900
         for slot_idx in self.occupied_bench_slots(screen):
             if slot_idx not in by_slot:
                 cx, cy = BENCH_CELLS[slot_idx]
-                by_slot[slot_idx] = DetectedUnit(
-                    x=cx, y=cy, star=1, bar_x=cx, bar_y=cy - 80, slot_idx=slot_idx
-                )
+                high_rect = (max(0, cx - 65), 1135, min(img_w, cx + 65), 1180)
+                high_bars = [
+                    b for b in self._detect_friendly_bars(screen, high_rect)
+                    if abs((b[0] + b[2] // 2) - cx) <= 46
+                    and min(
+                        range(len(BENCH_CELLS)),
+                        key=lambda i: abs((b[0] + b[2] // 2) - BENCH_CELLS[i][0]),
+                    ) == slot_idx
+                ]
+                if high_bars:
+                    gx, gy, _, _, star = max(high_bars, key=lambda b: b[4])
+                    by_slot[slot_idx] = DetectedUnit(
+                        x=cx, y=cy, star=star, bar_x=gx, bar_y=gy, slot_idx=slot_idx
+                    )
+                else:
+                    by_slot[slot_idx] = DetectedUnit(
+                        x=cx, y=cy, star=1, bar_x=cx, bar_y=cy - 80, slot_idx=slot_idx
+                    )
 
         return [by_slot[i] for i in sorted(by_slot)]
 
@@ -723,7 +745,17 @@ class BoardReader:
         cols = np.where(cyan.mean(axis=0) > 80)[0]
         if len(cols) < 5:
             return None
-        return float(min(1.0, (cols[-1] + 1) / float(w)))
+        # Trace contiguous left-anchored bar run (allowing <=12px anti-alias gaps)
+        # so stray bottom-right cyan UI pixels never spoof a 100% full timer!
+        max_gap = max(12, int(w * 0.015))
+        bar_end = int(cols[0])
+        for c in cols[1:]:
+            ci = int(c)
+            if ci - bar_end <= max_gap:
+                bar_end = ci
+            else:
+                break
+        return float(min(1.0, (bar_end + 1) / float(w)))
 
     def top_bar_matchup(self, screen):
         """Detect our portrait card (cyan glow) and next LIVE opponent's card (pink glow).
@@ -825,6 +857,7 @@ class BoardReader:
         units = []
         center_y = 890.0 * sy
         grass_x0, grass_w = 155.0 * sx, 590.0 * sx
+        dedup_r2 = (42.0 * sx) ** 2
         for i in range(1, count):
             rx, ry, rw, rh, area = stats[i]
             if not (min_w <= rw <= max_w and min_h <= rh <= max_h and area >= min_area):
@@ -837,10 +870,24 @@ class BoardReader:
             star = self._classify_star(hsv_full, gx, gy, rh, is_enemy=True)
             col = max(0, min(4, int((cx - grass_x0) / (grass_w / 5.0))))
             dist_from_mid = abs(cy - center_y)
-            row = 0 if dist_from_mid <= 125 * sy else (1 if dist_from_mid <= 230 * sy else 2)
-            units.append(
-                DetectedUnit(x=cx, y=cy, star=star, bar_x=gx, bar_y=gy, row=row, col=col)
+            row = (
+                0 if dist_from_mid <= 106 * sy
+                else (1 if dist_from_mid <= 183 * sy else (2 if dist_from_mid <= 260 * sy else 3))
             )
+            cand = DetectedUnit(x=cx, y=cy, star=star, bar_x=gx, bar_y=gy, row=row, col=col)
+            # Deduplicate fragmented/split red health bars belonging to the same troop
+            dup_idx = next(
+                (
+                    idx for idx, existing in enumerate(units)
+                    if (existing.x - cx) ** 2 + (existing.y - cy) ** 2 < dedup_r2
+                ),
+                None,
+            )
+            if dup_idx is not None:
+                if cand.star > units[dup_idx].star:
+                    units[dup_idx] = cand
+            else:
+                units.append(cand)
         return units
 
     def results_placement(self, screen):
