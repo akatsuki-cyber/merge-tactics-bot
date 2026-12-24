@@ -41,7 +41,7 @@ MODIFIERS = {
         description="Every troop sold grants +1 elixir orb at the start of the next round.",
         sell_next_round_elixir=1,
         extra_cycle_buys=2,
-        immediate_sell_all_cycles=False,
+        immediate_sell_all_cycles=True,
     ),
     "invita_la_casa": ModifierProfile(
         id="invita_la_casa",

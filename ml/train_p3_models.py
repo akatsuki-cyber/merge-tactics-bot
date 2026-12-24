@@ -86,10 +86,37 @@ def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
         print(f"[ERROR] Only {len(samples)} crops found in {crops_root}. Collect more with `--collect-dataset`!")
         return 1
 
+    # Stratified per-class split (85/15) so every class with >=2 crops is
+    # guaranteed to appear in both train and validation!
+    by_cls = {}
+    for item in samples:
+        by_cls.setdefault(item[1], []).append(item)
     rng = random.Random(42)
-    rng.shuffle(samples)
-    split = max(1, int(len(samples) * 0.85))
-    train_samples, val_samples = samples[:split], samples[split:]
+    train_samples, val_samples = [], []
+    for cid, items in sorted(by_cls.items()):
+        rng.shuffle(items)
+        if len(items) == 1:
+            train_samples.extend(items)
+        else:
+            n_val = max(1, int(round(len(items) * 0.15)))
+            val_samples.extend(items[:n_val])
+            train_samples.extend(items[n_val:])
+    rng.shuffle(train_samples)
+    print(
+        f"[P3] Dataset split: {len(train_samples)} train / {len(val_samples)} val "
+        f"across {len(by_cls)}/{len(CANONICAL_CLASSES)} classes"
+    )
+
+    # Capped inverse-sqrt class weights to handle 5..73 crop imbalance cleanly
+    cls_counts = np.zeros(len(CANONICAL_CLASSES), dtype=np.float32)
+    for _, cid in train_samples:
+        cls_counts[cid] += 1.0
+    weights_np = np.ones(len(CANONICAL_CLASSES), dtype=np.float32)
+    nz = cls_counts > 0
+    if nz.any():
+        med = float(np.median(cls_counts[nz]))
+        raw_w = np.sqrt(med / np.maximum(cls_counts, 1.0))
+        weights_np[nz] = np.clip(raw_w[nz], 0.6, 2.5)
 
     class _CropDS(Dataset):
         def __init__(self, items, augment=False):
@@ -149,9 +176,12 @@ def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = _FastUnitNet(len(CANONICAL_CLASSES)).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
-    loss_fn = nn.CrossEntropyLoss(label_smoothing=0.05)
+    loss_fn = nn.CrossEntropyLoss(
+        weight=torch.from_numpy(weights_np).to(device),
+        label_smoothing=0.05,
+    )
 
     train_dl = DataLoader(_CropDS(train_samples, augment=True), batch_size=batch_size, shuffle=True)
     val_dl = DataLoader(_CropDS(val_samples, augment=False), batch_size=batch_size, shuffle=False)
@@ -169,33 +199,43 @@ def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
         sched.step()
 
         model.eval()
-        correct = total = 0
+        correct = total = hi_conf_ok = hi_conf_tot = 0
         with torch.no_grad():
             for xb, yb in val_dl:
                 xb, yb = xb.to(device), yb.to(device)
-                preds = model(xb).argmax(dim=1)
+                logits = model(xb)
+                probs = torch.softmax(logits, dim=1)
+                confs, preds = probs.max(dim=1)
                 correct += int((preds == yb).sum().item())
                 total += int(yb.numel())
+                hi = confs >= 0.72
+                hi_conf_ok += int(((preds == yb) & hi).sum().item())
+                hi_conf_tot += int(hi.sum().item())
         acc = correct / max(1, total)
         if acc >= best_acc:
             best_acc = acc
             best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
         if ep % 5 == 0 or ep == epochs:
-            print(f"  epoch {ep:2d}/{epochs} | val_acc={acc*100:.1f}% (best={best_acc*100:.1f}%)")
+            hc_str = f"{100.0*hi_conf_ok/hi_conf_tot:.1f}% ({hi_conf_tot}/{total})" if hi_conf_tot else "0%"
+            print(
+                f"  epoch {ep:2d}/{epochs} | val_acc={acc*100:.1f}% "
+                f"(best={best_acc*100:.1f}%) | conf>=0.72 prec={hc_str}"
+            )
 
     os.makedirs(DEFAULT_MODELS_DIR, exist_ok=True)
     model.load_state_dict(best_state)
     model.to("cpu").eval()
     dummy = torch.randn(1, 3, 96, 96)
-    torch.onnx.export(
-        model,
-        dummy,
-        DEFAULT_CROP_MODEL,
+    export_kwargs = dict(
         input_names=["images"],
         output_names=["logits"],
         dynamic_axes={"images": {0: "batch"}, "logits": {0: "batch"}},
         opset_version=12,
     )
+    try:
+        torch.onnx.export(model, dummy, DEFAULT_CROP_MODEL, dynamo=False, **export_kwargs)
+    except TypeError:
+        torch.onnx.export(model, dummy, DEFAULT_CROP_MODEL, **export_kwargs)
     with open(DEFAULT_CLASSES_JSON, "w", encoding="utf-8") as f:
         json.dump(list(CANONICAL_CLASSES), f, indent=2)
     print(f"[OK] Exported {DEFAULT_CROP_MODEL} (val_acc={best_acc*100:.1f}%)")
@@ -216,9 +256,40 @@ def cmd_train_yolo(dataset_dir, weights="yolo11n.pt", epochs=80, imgsz=640):
         print(f"[ERROR] Missing {yaml_path}. Collect live frames first with `--collect-dataset`.")
         return 1
 
+    # Ultralytics resolves `path: .` against CWD instead of `data.yaml`'s folder:
+    # write a resolved copy pointing explicitly to the absolute `dataset/yolo` dir.
+    yolo_root = os.path.dirname(yaml_path)
+    with open(yaml_path, encoding="utf-8") as f:
+        raw_yaml = f.read()
+    resolved_lines = []
+    for ln in raw_yaml.splitlines():
+        if ln.strip().startswith("path:"):
+            resolved_lines.append(f"path: {yolo_root.replace(os.sep, '/')}")
+        else:
+            resolved_lines.append(ln)
+    resolved_yaml = os.path.join(yolo_root, "_resolved_data.yaml")
+    with open(resolved_yaml, "w", encoding="utf-8") as f:
+        f.write("\n".join(resolved_lines) + "\n")
+
+    import torch
+
+    is_cuda = torch.cuda.is_available()
     model = YOLO(weights)
-    model.train(data=yaml_path, epochs=epochs, imgsz=imgsz, project="ml/runs", name="p3_board")
-    onnx_out = model.export(format="onnx", imgsz=imgsz, opset=12, simplify=True)
+    model.train(
+        data=resolved_yaml,
+        epochs=epochs,
+        imgsz=imgsz,
+        batch=16 if is_cuda else 8,
+        workers=2 if is_cuda else 0,
+        patience=15,
+        project=os.path.abspath(os.path.join("ml", "runs")),
+        name="p3_board",
+        exist_ok=True,
+    )
+    try:
+        onnx_out = model.export(format="onnx", imgsz=imgsz, opset=12, simplify=True)
+    except Exception:
+        onnx_out = model.export(format="onnx", imgsz=imgsz, opset=12, simplify=False)
     os.makedirs(DEFAULT_MODELS_DIR, exist_ok=True)
     import shutil
 
@@ -295,16 +366,20 @@ def cmd_colab_bundle(dataset_dir):
 
     zip_path = os.path.join("ml", "p3_colab_bundle.zip")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.write(os.path.join("ml", "train_p3_models.py"))
-        zf.write(os.path.join("core", "yolo_vision.py"))
-        zf.write(os.path.join("core", "dataset_collector.py"))
-        zf.write(os.path.join("config", "unit_costs.py"))
-        zf.write(os.path.join("config", "board_layout.py"))
+        for rel in (
+            "ml/train_p3_models.py",
+            "core/yolo_vision.py",
+            "core/dataset_collector.py",
+            "config/unit_costs.py",
+            "config/board_layout.py",
+        ):
+            zf.write(rel.replace("/", os.sep), rel)
         if os.path.isdir(dataset_dir):
             for dirpath, _, filenames in os.walk(dataset_dir):
                 for fn in filenames:
                     full = os.path.join(dirpath, fn)
-                    zf.write(full, os.path.relpath(full, "."))
+                    arc = os.path.relpath(full, ".").replace("\\", "/")
+                    zf.write(full, arc)
     print(f"[OK] Generated {nb_path} and {zip_path}")
     return 0
 

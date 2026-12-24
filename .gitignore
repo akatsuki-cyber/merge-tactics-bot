@@ -14,3 +14,5 @@ __pycache__/
 dataset/
 ml/runs/
 ml/p3_colab_bundle.zip
+runs/
+*.pt

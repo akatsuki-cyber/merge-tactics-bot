@@ -117,6 +117,11 @@ END_BUTTONS = {
 }
 END_BUTTON_THRESHOLD = 0.9
 
+# Network disconnect modal ("Conexión perdida" -> "Reintentar" button)
+RETRY_CONNECTION_BUTTON = "templates/buttons/retry_connection.png"
+RETRY_CONNECTION_RECT = (100, 800, 380, 960)
+RETRY_CONNECTION_THRESHOLD = 0.85
+
 # Lobby "Batalla" (search match) button word, matched to start a match
 SEARCH_BUTTON = "templates/buttons/search.png"
 SEARCH_THRESHOLD = 0.9

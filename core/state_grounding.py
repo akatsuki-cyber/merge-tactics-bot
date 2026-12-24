@@ -59,25 +59,74 @@ def reconcile_state_with_perception(
             "changes": [],
         }
 
-    # 1. Populate persistent board map in 0 taps
+    # 1. Populate persistent board map in 0 taps (accept high-conf crop or >=0.80 yolo),
+    #    strictly preserving already-confirmed `trait_dummy` hexes!
     for u in board_units:
         if u.row is not None and u.col is not None:
-            state.board_map[(u.row, u.col)] = u.name
+            if state.board_map.get((u.row, u.col)) == "trait_dummy":
+                continue
+            if getattr(u, "source", "crop") != "yolo" or u.confidence >= 0.80:
+                state.board_map[(u.row, u.col)] = u.name
 
-    # 2. Aggregate exact ground-truth copies across board + bench
+    # 2. Aggregate ground-truth copies strictly from bar-anchored `UnitCropClassifier`
+    #    (98.1% precision) excluding `trait_dummy` hexes so raw YOLO false positives or
+    #    misclassified dummies NEVER hallucinate phantom troops!
+    trusted_board = [
+        u for u in board_units
+        if getattr(u, "source", "crop") != "yolo"
+        and state.board_map.get((u.row, u.col)) != "trait_dummy"
+    ]
+    trusted_bench = [u for u in bench_units if getattr(u, "source", "crop") != "yolo"]
+    if not trusted_board and not trusted_bench:
+        return {
+            "mode": "none",
+            "coverage": 0.0,
+            "board_named": len(board_units),
+            "bench_named": len(bench_units),
+            "changes": [],
+        }
+
     observed = {}
-    for u in board_units + bench_units:
+    min_conf_by_name = {}
+    for u in trusted_board + trusted_bench:
         observed[u.name] = observed.get(u.name, 0) + star_to_copies(u.star)
+        prev_c = min_conf_by_name.get(u.name)
+        min_conf_by_name[u.name] = u.confidence if prev_c is None else min(prev_c, u.confidence)
 
-    recognized = len(board_units) + len(bench_units)
+    recognized = len(trusted_board) + len(trusted_bench)
+    mapped_dummies = sum(1 for nm in state.board_map.values() if nm == "trait_dummy")
+    dummy_bars = max(getattr(state, "num_dummies", 0), mapped_dummies)
+    eff_board_expected = (
+        max(len(trusted_board), total_board_detected - dummy_bars)
+        if total_board_detected is not None
+        else len(trusted_board)
+    )
     expected_total = (
-        (total_board_detected if total_board_detected is not None else len(board_units))
-        + (total_bench_detected if total_bench_detected is not None else len(bench_units))
+        eff_board_expected
+        + (total_bench_detected if total_bench_detected is not None else len(trusted_bench))
     )
     coverage = float(recognized) / float(max(1, expected_total))
 
+    prev_bench_slots = getattr(state, "_last_bench_slot_names", None)
+    if prev_bench_slots is None:
+        prev_bench_slots = {}
+        state._last_bench_slot_names = prev_bench_slots
+
     changes = []
-    if coverage >= full_coverage_threshold and expected_total > 0:
+    min_obs_conf = min((u.confidence for u in trusted_board + trusted_bench), default=0.0)
+    is_pandora = getattr(state, "modifier", None) == "el_banco_de_pandora"
+    min_expected = (
+        max(1, len(state.active_troops()) - 1)
+        if is_pandora
+        else max(2, len(state.active_troops()))
+    )
+    can_full_sync = (
+        coverage >= full_coverage_threshold
+        and expected_total > 0
+        and min_obs_conf >= 0.85
+        and expected_total >= min_expected
+    )
+    if can_full_sync:
         mode = "full"
         # Drop phantom / Pandora-mutated troops no longer physically present
         for name in list(state.copies):
@@ -93,11 +142,45 @@ def reconcile_state_with_perception(
                 changes.append(f"{name}({prev}->{obs_cnt})")
     else:
         mode = "partial"
+        # Slot-level Pandora mutation detection: even when total coverage < 90%,
+        # if `el_banco_de_pandora` transformed a previously seen bench slot from
+        # `old_name` to a high-confidence `new_name != old_name` and `old_name`
+        # is absent from all observed slots, decrement `old_name` safely!
+        if is_pandora:
+            for u in trusted_bench:
+                if u.slot_idx is None or u.confidence < 0.80:
+                    continue
+                old_name = prev_bench_slots.get(u.slot_idx)
+                if old_name and old_name != u.name and old_name not in observed:
+                    old_cnt = state.copies.get(old_name, 0)
+                    if old_cnt > 0:
+                        dec = star_to_copies(u.star)
+                        new_old = max(0, old_cnt - dec)
+                        if new_old == 0:
+                            state.copies.pop(old_name, None)
+                            state.pending_sell.discard(old_name)
+                            state.excess_sell_bench.discard(old_name)
+                        else:
+                            state.copies[old_name] = new_old
+                        changes.append(f"pandora:{old_name}({old_cnt}->{new_old})->{u.name}")
         for name, obs_cnt in observed.items():
             prev = state.copies.get(name, 0)
             if obs_cnt > prev:
-                state.copies[name] = obs_cnt
-                changes.append(f"+{name}({prev}->{obs_cnt})")
+                # In partial sync, guard against single-frame misreads:
+                # - Require >= 0.85 confidence on ALL detections introducing a brand-new troop
+                # - Never promote `< 4` into a phantom 3* (`>= 4`) in partial mode
+                #   (cap at 3 so we NEVER suppress a real 3* upgrade in the shop!)
+                if prev == 0 and min_conf_by_name.get(name, 0.0) < 0.85:
+                    continue
+                capped_cnt = min(obs_cnt, 3) if prev < 4 else min(obs_cnt, prev + 1)
+                if capped_cnt > prev:
+                    state.copies[name] = capped_cnt
+                    changes.append(f"+{name}({prev}->{capped_cnt})")
+
+    # Remember confident bar-anchored bench slot identities for next round's Pandora diff
+    for u in trusted_bench:
+        if u.slot_idx is not None and u.confidence >= 0.80:
+            prev_bench_slots[u.slot_idx] = u.name
 
     if changes:
         logger.info(

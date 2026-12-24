@@ -39,6 +39,26 @@ class WatchdogTests(unittest.TestCase):
         st = wd.record_frame(f, phase="deploy", round_num=1, now=3.0)
         self.assertEqual(st.action, "reconnect")
         self.assertIn("frozen_frame", st.reason)
+        # Counter resets after triggering reconnect so next frame does not spam reconnect
+        self.assertEqual(wd.record_frame(f, phase="deploy", round_num=1, now=4.0).action, "ok")
+        self.assertEqual(wd.record_frame(f, phase="deploy", round_num=1, now=5.0).action, "ok")
+        st2 = wd.record_frame(f, phase="deploy", round_num=1, now=6.0)
+        self.assertEqual(st2.action, "reconnect")
+
+    def test_reset_clears_state_between_matches(self):
+        wd = BotWatchdog(stale_round_seconds=60.0, frozen_frame_limit=3)
+        f = np.ones((160, 90, 3), dtype=np.uint8)
+        wd.record_error("err")
+        wd.record_frame(f, phase="deploy", round_num=4, now=10.0)
+        wd.record_frame(f, phase="deploy", round_num=4, now=11.0)
+        wd.reset(now=200.0)
+        self.assertEqual(wd._last_progress_ts, 200.0)
+        self.assertIsNone(wd._last_sig)
+        self.assertEqual(wd._frozen_count, 0)
+        self.assertEqual(wd._error_streak, 0)
+        self.assertIsNone(wd._last_phase)
+        self.assertIsNone(wd._last_round)
+        self.assertEqual(wd.record_frame(f, phase="deploy", round_num=1, now=201.0).action, "ok")
 
     def test_stale_round_trips_only_inside_active_match(self):
         wd = BotWatchdog(stale_round_seconds=60.0, frozen_frame_limit=100)

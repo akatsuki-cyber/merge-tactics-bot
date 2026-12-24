@@ -83,8 +83,10 @@ class BotWatchdog:
                 self._frozen_count = 0
 
         if self._frozen_count >= self.frozen_frame_limit:
+            repeats = self._frozen_count
+            self._frozen_count = 0
             return WatchdogStatus(
-                "reconnect", f"frozen_frame (repeats={self._frozen_count})"
+                "reconnect", f"frozen_frame (repeats={repeats})"
             )
 
         # Only trip stale-round watchdog while actively inside a match phase

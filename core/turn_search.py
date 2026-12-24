@@ -135,12 +135,19 @@ class TurnSearchPlanner(DeployPlanner):
 
         # Tier 0: instant 4* / 3* / 2* (strictly highest instant value!)
         # Tier 1: non-merging 2->3 progress (ranked by live hit odds + tier)
+        board_names = set(state.board_map.values())
+        eff_plan = state.effective_plan()
+        on_board_or_plan = (
+            (name in board_names or name in eff_plan)
+            if board_names
+            else (name in eff_plan or state.is_protected(name))
+        )
         if inst >= 4:
             rank_group = 0
         elif inst == 3:
             rank_group = 1
         elif inst == 2:
-            rank_group = 2 if (state.is_protected(name) or base_score >= 3.0) else 3
+            rank_group = 2 if on_board_or_plan else 3
         else:
             rank_group = 4
 
@@ -202,26 +209,46 @@ class TurnSearchPlanner(DeployPlanner):
         all_in = self.is_all_in(state)
         tracker = self._sync_tracker(state, cards, pool_tracker=pool_tracker)
 
-        # 0. ABSOLUTE #1 PRIORITY: Instant 3* / 4* power-spike merge!
-        #    Strictly require copies in (3, 7) so an already-3* troop (copies=4)
-        #    never buys a useless 5th/6th duplicate onto the board!
+        # 0. ABSOLUTE #1 PRIORITY: Instant 3* power-spike (or optimal 4* on core board/plan carry only!)
+        board_names = set(state.board_map.values())
+        eff_plan = state.effective_plan()
         instant_3s = [
             c for c in affordable
             if _TIER_OF.get(c.name, "C") != "D"
-            and state.copies.get(c.name, 0) in (3, 7)
+            and (
+                state.copies.get(c.name, 0) == 3
+                or (
+                    state.copies.get(c.name, 0) == 7
+                    and (
+                        c.name in board_names
+                        or (not board_names and c.name in eff_plan)
+                        or _TIER_OF.get(c.name) in ("S", "A")
+                    )
+                )
+            )
         ]
         if instant_3s:
             instant_3s.sort(key=lambda c: self._merge_sort_key(c, state, tracker))
             return instant_3s[0], "merge"
 
         # 1. Spear Goblin MERGE (+2 pure elixir profit! Cap < 4 so it never stacks to x6!)
+        #    Do NOT refresh the shop via Spear merge when a core board/plan 1*->2*
+        #    upgrade is sitting in the exact same shop!
+        has_core_2star_merge = any(
+            not is_free_cycle_troop(c.name)
+            and _TIER_OF.get(c.name, "C") != "D"
+            and self._is_merge_candidate(c, state)
+            and state.copies.get(c.name, 0) == 1
+            and (c.name in board_names or c.name in eff_plan)
+            for c in affordable
+        )
         spear_merges = [
             c for c in affordable
             if is_free_cycle_troop(c.name)
             and self._is_merge_candidate(c, state)
             and state.copies.get(c.name, 0) < 4
         ]
-        if spear_merges:
+        if spear_merges and not has_core_2star_merge:
             return spear_merges[0], "spear_merge"
 
         # 2. Merges (core keeps vs dead-copy-gated 2->3 vs merge_sell)
@@ -284,9 +311,21 @@ class TurnSearchPlanner(DeployPlanner):
             for c in new_cards
             if not is_free_cycle_troop(c.name)
         ]
+        # In R4+ once our 6-unit comp is already built, do NOT clog the bench with
+        # off-plan Tier C 1* units just for a stray single-trait synergy — save elixir to
+        # roll for 3* upgrades unless the card is in `state.plan`, Tier S/A/B, or hits
+        # a major synergy spike (comp >= 2)!
+        late_full_comp = (state.round_num >= 4 and len(active) >= MAX_DISTINCT_TROOPS)
         synergy_cards = [
             (sc, comp, c) for sc, comp, c in scored
-            if comp > 0 and _TIER_OF.get(c.name) != "D"
+            if comp > 0
+            and _TIER_OF.get(c.name) != "D"
+            and (
+                not late_full_comp
+                or c.name in state.plan
+                or _TIER_OF.get(c.name) in ("S", "A", "B")
+                or comp >= 2
+            )
         ]
         if synergy_cards and (
             len(active) < MAX_DISTINCT_TROOPS
@@ -318,7 +357,10 @@ class TurnSearchPlanner(DeployPlanner):
         if self.ruler.enable_shop_cycling and not (
             self._is_free_first_buy(state) and any(c.cost >= 3 for c in affordable)
         ):
-            spears = [c for c in affordable if is_free_cycle_troop(c.name)]
+            spears = [
+                c for c in affordable
+                if is_free_cycle_troop(c.name) and state.copies.get(c.name, 0) < 4
+            ]
             if spears:
                 return spears[0], "spear_cycle"
 
@@ -340,6 +382,12 @@ class TurnSearchPlanner(DeployPlanner):
         if not safe_cards:
             return None, "dead_copy_blocked"
         return super().choose_action(safe_cards, elixir, state)
+
+    def _wanted_unaffordable_card(self, cards, elixir, state, pool_tracker=None):
+        """Filter out dead-chase 3rd copies so play() never sells bench units for blocked cards."""
+        tracker = self._sync_tracker(state, cards, pool_tracker=pool_tracker)
+        safe_cards = [c for c in cards if not self._is_dead_chase(c.name, state, tracker)]
+        return super()._wanted_unaffordable_card(safe_cards, elixir, state)
 
     def score_shop(self, cards, elixir, state, pool_tracker=None):
         """Return diagnostic ranking of affordable shop cards for EV autopsy."""

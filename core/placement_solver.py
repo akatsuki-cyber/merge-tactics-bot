@@ -480,6 +480,8 @@ _UNIT_2D_PROFILE = {
     "boss_bandit":      (1380.0, 178.0, 1.10, 1.5, "single"),
     "golden_knight":    (1520.0, 156.0, 1.15, 1.4, "single"),
     "skeleton_king":    (1760.0, 152.0, 1.45, 1.5, "splash"),
+    # Special arena objects
+    "trait_dummy":      (1200.0,   0.0, 2.00, 1.0, "single"),
 }
 
 
@@ -503,10 +505,12 @@ def _point_to_segment_dist(pt, a, b):
 
 def _spawn_2d_team(layout, stars, is_enemy):
     units = []
+    star_map = stars or {}
     for (r, c), name in layout.items():
         prof = _UNIT_2D_PROFILE.get(name, (900.0, 100.0, 1.35, 1.5, "single"))
         hp, dmg, hs, rng_h, kind = prof
-        st = min(4, max(1, int((stars or {}).get(name, 1))))
+        raw_st = star_map.get((r, c), star_map.get(name, 1))
+        st = min(4, max(1, int(raw_st)))
         # Full 8x5 arena: enemy occupies rows 0..3 (row 0 = farthest, row 3 = center),
         # our team occupies rows 4..7 (our row 0 -> 4 center, our row 3 -> 7 backline).
         ar = (3 - r) if is_enemy else (4 + r)
@@ -653,9 +657,11 @@ def solve_placement_sim(
         c = eu.get("col")
         if r is None or c is None:
             continue
-        enemy_layout[(int(r), int(c))] = eu["name"]
-        enemy_stars[eu["name"]] = int(eu.get("star", 1))
-    if not enemy_layout:
+        pos = (max(0, min(ROWS - 1, int(r))), max(0, min(COLS - 1, int(c))))
+        enemy_layout[pos] = eu["name"]
+        enemy_stars[pos] = int(eu.get("star", 1))
+    enemy_count = int((scout_intel or {}).get("enemy_count") or 0)
+    if not enemy_layout or (enemy_count >= 4 and len(enemy_layout) < max(2, int(enemy_count * 0.6))):
         geo["mode"] = "geometric"
         return geo
 
@@ -690,13 +696,32 @@ def solve_placement_sim(
 
     best_score, best_strat, best_lay, best_out = sim_ranked[0]
     cur_sim_sc = None
+    swaps = []
     if current_map:
         cur_sim_sc = simulate_layout_2d(current_map, stars, enemy_layout, enemy_stars)["score"]
-    swaps = (
-        _extract_minimal_swaps(current_map, best_lay, max_moves=max_moves)
-        if (current_map and cur_sim_sc is not None and best_score > cur_sim_sc + 0.5)
-        else []
-    )
+        # Verify the ACTUAL layout reached after applying <= max_moves swaps so partial
+        # execution of a multi-swap target never degrades the 2D combat score!
+        best_exec = None  # (exec_score, strat, exec_lay, exec_out, exec_swaps)
+        for cand_sc, cand_strat, cand_lay, _ in sim_ranked:
+            if cand_sc <= cur_sim_sc + 0.5:
+                continue
+            cand_swaps = _extract_minimal_swaps(current_map, cand_lay, max_moves=max_moves)
+            if not cand_swaps:
+                continue
+            exec_lay = dict(current_map)
+            for s_pos, d_pos in cand_swaps:
+                if s_pos not in exec_lay:
+                    continue
+                if d_pos in exec_lay:
+                    exec_lay[s_pos], exec_lay[d_pos] = exec_lay[d_pos], exec_lay[s_pos]
+                else:
+                    exec_lay[d_pos] = exec_lay.pop(s_pos)
+            exec_out = simulate_layout_2d(exec_lay, stars, enemy_layout, enemy_stars)
+            exec_sc = exec_out["score"]
+            if exec_sc > cur_sim_sc + 0.5 and (best_exec is None or exec_sc > best_exec[0]):
+                best_exec = (exec_sc, cand_strat, exec_lay, exec_out, cand_swaps)
+        if best_exec is not None:
+            best_score, best_strat, best_lay, best_out, swaps = best_exec
     return {
         "mode": "micro_sim_2d",
         "layout": best_lay,

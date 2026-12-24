@@ -18,11 +18,18 @@ Runs in a strict time budget (~5.5s max) at the end of a deploy pass:
 """
 
 from dataclasses import replace
+from itertools import combinations
 import logging
+import math
 import time
 
-from config.board_layout import BENCH_CELLS, PANEL_CLOSE_TAP, PLAYER_HEX_ROWS
-from config.traits import TROOP_TRAITS
+from config.board_layout import (
+    BENCH_CELLS,
+    HEALTH_BAR_TO_BODY_DY,
+    PANEL_CLOSE_TAP,
+    PLAYER_HEX_ROWS,
+)
+from config.traits import THRESHOLDS, TROOP_TRAITS, trait_counts
 from config.unit_roles import PREFERRED_HEXES, combat_power, troop_role
 from core.placement_solver import solve_placement_sim
 from core.state_grounding import reconcile_state_with_perception
@@ -49,11 +56,40 @@ def _star_to_copies(star):
 
 
 class BoardManager:
-    def __init__(self, reader, adb, dataset_collector=None, surrogate=None):
+    def __init__(self, reader, adb, dataset_collector=None, surrogate=None, async_runner=None):
         self.reader = reader
         self.adb = adb
         self.dataset_collector = dataset_collector
         self.surrogate = surrogate
+        self.async_runner = async_runner
+        self._prefetched_placement = None
+        self._fast_1v1 = False
+
+    @staticmethod
+    def _bench_grab_point(bu):
+        """Return reliable plank torso grab `(gx, gy)` from canonical `BENCH_CELLS`.
+
+        Never use raw `bu.y + BENCH_GRAB_DY`: tall units (Dark Prince, Mega Knight,
+        PEKKA) have high health bars at y=1135..1180 so subtracting 25px drags empty
+        arena grass above the bench instead of the troop!
+        """
+        if bu.slot_idx is not None and 0 <= bu.slot_idx < len(BENCH_CELLS):
+            bx, by = BENCH_CELLS[bu.slot_idx]
+            gx = bx if abs(bu.x - bx) <= 50 else bu.x
+            return gx, by + BENCH_GRAB_DY
+        return bu.x, bu.y + BENCH_GRAB_DY
+
+    @staticmethod
+    def _hex_drop_point(fu):
+        """Return canonical hex center `(tx, ty)` for a board unit `fu`."""
+        if (
+            fu.row is not None
+            and fu.col is not None
+            and 0 <= fu.row < len(PLAYER_HEX_ROWS)
+            and 0 <= fu.col < len(PLAYER_HEX_ROWS[fu.row])
+        ):
+            return PLAYER_HEX_ROWS[fu.row][fu.col]
+        return fu.x, fu.y
 
     @staticmethod
     def _preferred_hex_order(role, scout_intel=None, is_assassin=False):
@@ -312,17 +348,23 @@ class BoardManager:
 
     def _drag(self, x1, y1, x2, y2, duration_ms=DRAG_DURATION_MS):
         # Binary scrcpy control drags include built-in grab/drop pauses at 60Hz,
-        # so they can run crisply (~340ms) without needing the 520ms shell padding.
+        # so standard drags run crisply (~360ms, or ~280ms in 1v1!), while explicit
+        # slow retry drags (> DRAG_DURATION_MS) keep their full duration to stick!
+        fast_cap = 280 if self._fast_1v1 else 360
         eff_ms = (
-            min(duration_ms, 360)
-            if getattr(self.adb, "control_active", False)
-            else duration_ms
+            duration_ms
+            if duration_ms > DRAG_DURATION_MS
+            else (
+                min(duration_ms, fast_cap)
+                if getattr(self.adb, "control_active", False)
+                else duration_ms
+            )
         )
         self.adb.swipe(x1, y1, x2, y2, duration_ms=eff_ms)
         if not is_fast_transport(self.adb):
             time.sleep(0.35)
         else:
-            time.sleep(0.10)
+            time.sleep(0.06 if self._fast_1v1 else 0.10)
 
     @staticmethod
     def _duplicate_board_hexes(board_units, board_map):
@@ -337,7 +379,7 @@ class BoardManager:
         by_name = {}
         unit_star = {(u.row, u.col): u.star for u in board_units if u.row is not None}
         for pos, name in board_map.items():
-            if pos not in unit_star:
+            if pos not in unit_star or name == "trait_dummy":
                 continue
             by_name.setdefault(name, []).append((unit_star[pos], pos))
         dups = {}
@@ -375,11 +417,13 @@ class BoardManager:
     def optimize(self, screen, state, allow_deploy=True, budget=5.5):
         """Optimize board vs bench lineup and positioning within `budget` seconds."""
         actions = {"star_swaps": 0, "deploys": 0, "value_swaps": 0, "repositions": 0}
+        self._prefetched_placement = None
         if screen is None or not allow_deploy:
             return actions
         if self.reader.phase(screen) != "deploy":
             return actions
 
+        self._fast_1v1 = getattr(state, "_alive_count", None) == 2
         deadline = time.time() + budget
         board_units = self.reader.board_units(screen)
         bench_units = self.reader.bench_units_detected(screen)
@@ -388,6 +432,25 @@ class BoardManager:
             f"{[(u.row, u.col, f'{u.star}*') for u in board_units]} | "
             f"{len(bench_units)} bench {[(u.slot_idx, f'{u.star}*') for u in bench_units]}"
         )
+
+        # Transient empty-board guard (e.g. Royal Commission flash in M2 R5):
+        # if we clearly have >=2 active troops on R2+, re-capture once after 150ms
+        # before concluding that battle transition started!
+        if (
+            not board_units
+            and state.round_num >= 2
+            and len(state.active_troops()) >= 2
+            and time.time() < deadline - 1.0
+            and hasattr(self.adb, "screenshot")
+        ):
+            time.sleep(0.15)
+            retry_screen = self.adb.screenshot()
+            if retry_screen is not None and self.reader.phase(retry_screen) == "deploy":
+                retry_board = self.reader.board_units(retry_screen)
+                if retry_board:
+                    screen = retry_screen
+                    board_units = retry_board
+                    bench_units = self.reader.bench_units_detected(retry_screen)
 
         # Safety guard: if 0 board units detected on R2+, battle transition started
         if not board_units and state.round_num >= 2:
@@ -414,15 +477,70 @@ class BoardManager:
                 total_bench_detected=len(bench_units),
             )
             for pu in perceived_own.get("bench", ()):
-                if pu.slot_idx is not None and pu.confidence >= 0.72:
+                if pu.slot_idx is not None and (
+                    (getattr(pu, "source", "crop") != "yolo" and pu.confidence >= 0.72)
+                    or pu.confidence >= 0.85
+                ):
                     bench_name_cache[pu.slot_idx] = pu.name
 
+        # Ground-truth anti-drift clamp (pre-ONNX safety net): if the arena has
+        # >=2 visible units and ZERO gold 3* stars anywhere on board or bench,
+        # clamp any phantom 3* (`copies >= 4`) back to 3 — EXCEPT any troop whose
+        # mapped hex is still non-empty grass with an occluded health bar!
+        detected_hexes = {(u.row, u.col) for u in board_units if u.row is not None}
+        occluded_mapped_names = {
+            nm for pos, nm in state.board_map.items()
+            if pos in occupied_hexes and pos not in detected_hexes
+        }
+        if (
+            len(board_units) >= 2
+            and not any(u.star >= 3 for u in board_units)
+            and not any(u.star >= 3 for u in bench_units)
+        ):
+            clamped = []
+            for nm, cnt in list(state.copies.items()):
+                if cnt >= 4 and nm not in occluded_mapped_names:
+                    state.copies[nm] = 3
+                    clamped.append(nm)
+            if clamped:
+                logger.info(
+                    f"[GROUND] 0 visual 3* on board+bench -> clamped phantom 3* copies 4->3 for {clamped}"
+                )
+
         # --- Step 1: Deploy strongest bench units into TRULY open board slots FIRST ---
-        # Compare team_cap against BOTH detected bars and visually occupied grass
-        # hexes so we NEVER drag a 1* bench unit onto an already-occupied 2*/3* hex!
+        # Keep `occupied_hexes` strictly for safe empty-hex targeting (never drop on
+        # a non-green hex!), and count actual troops as detected bars UNION known
+        # `board_map` hexes still visually non-empty (protects an occluded 3* Dark
+        # Prince while ensuring orbs/shadows on UNMAPPED empty hexes NEVER fake a
+        # full board and leave us fighting 4v6 / 5v6!).
         team_cap = min(6, state.round_num + 1) + (1 if state.has_extra_team_size else 0)
-        true_board_count = max(len(board_units), len(occupied_hexes))
-        open_slots = max(0, team_cap - true_board_count)
+        # Trait Dummies stand on the arena with a friendly health bar WITHOUT
+        # consuming a real troop slot -> add `state.num_dummies` to visual cap!
+        visual_board_cap = team_cap + getattr(state, "num_dummies", 0)
+        confirmed_board_hexes = detected_hexes | (occupied_hexes & set(state.board_map.keys()))
+        true_board_count = max(len(board_units), len(confirmed_board_hexes))
+        if (
+            true_board_count < visual_board_cap
+            and len(occupied_hexes) > true_board_count
+            and bench_units
+            and time.time() < deadline - 0.8
+            and hasattr(self.adb, "screenshot")
+        ):
+            time.sleep(0.14)
+            confirm_screen = self.adb.screenshot()
+            if confirm_screen is not None and self.reader.phase(confirm_screen) == "deploy":
+                confirm_board = self.reader.board_units(confirm_screen)
+                if len(confirm_board) > len(board_units):
+                    screen = confirm_screen
+                    board_units = confirm_board
+                    bench_units = self.reader.bench_units_detected(confirm_screen)
+                    occupied_hexes = self._occupied_hexes(confirm_screen, board_units)
+                    detected_hexes = {(u.row, u.col) for u in board_units if u.row is not None}
+                    confirmed_board_hexes = detected_hexes | (
+                        occupied_hexes & set(state.board_map.keys())
+                    )
+                    true_board_count = max(len(board_units), len(confirmed_board_hexes))
+        open_slots = max(0, visual_board_cap - true_board_count)
         if open_slots > 0 and bench_units and time.time() < deadline:
             active = state.active_troops()
             carries = state.carry_troops()
@@ -447,10 +565,8 @@ class BoardManager:
                             frame_key=f"{state.match_id}_R{state.round_num}_own",
                         )
                 if name is None:
-                    if bu.star < 2:
-                        continue
                     eff_star = bu.star
-                    pwr = 45.0 * eff_star
+                    pwr = 45.0 * eff_star if eff_star >= 2 else 15.0
                     role = "front"
                     label = f"unknown_{eff_star}*"
                 elif name in state.pending_sell:
@@ -478,22 +594,53 @@ class BoardManager:
                 if dest is None:
                     break
                 r, c, hx, hy = dest
+                gx, gy = self._bench_grab_point(bu)
                 logger.info(
                     f"[BOARD] deploying {label} ({eff_star}*, {role}) from "
                     f"bench[{bu.slot_idx}] -> hex({r},{c})"
                 )
-                self._drag(bu.x, bu.y + BENCH_GRAB_DY, hx, hy)
+                t_dep = time.monotonic()
+                self._drag(gx, gy, hx, hy)
+                # Under fast scrcpy transport, verify the bench slot actually vacated;
+                # if a tall unit didn't unstick on drag #1, retry once from plank center!
+                if (
+                    is_fast_transport(self.adb)
+                    and bu.slot_idx is not None
+                    and 0 <= bu.slot_idx < len(BENCH_CELLS)
+                    and hasattr(self.reader, "occupied_bench_slots")
+                    and time.time() < deadline - 0.6
+                ):
+                    _, dep_ok = wait_for_frame(
+                        self.adb,
+                        lambda f: (
+                            f is None
+                            or self.reader.phase(f) != "deploy"
+                            or bu.slot_idx not in self.reader.occupied_bench_slots(f)
+                        ),
+                        timeout_s=0.32,
+                        poll_s=0.05,
+                        min_wait_s=0.06,
+                        after_ts=t_dep,
+                    )
+                    if not dep_ok:
+                        bx_c, by_c = BENCH_CELLS[bu.slot_idx]
+                        logger.info(
+                            f"[BOARD] retrying deploy {label} from plank center "
+                            f"bench[{bu.slot_idx}] -> hex({r},{c})"
+                        )
+                        self._drag(bx_c, by_c, hx, hy, duration_ms=580)
                 occupied_hexes.add((r, c))
                 if name is not None:
                     state.board_map[(r, c)] = name
                     board_names_known.add(name)
                 used_bench_slots.add(bu.slot_idx)
+                bench_name_cache.pop(bu.slot_idx, None)
                 actions["deploys"] += 1
                 open_slots -= 1
 
             if actions["deploys"] > 0 and time.time() < deadline:
                 screen = self.adb.screenshot()
-                if self.reader.phase(screen) != "deploy":
+                if screen is None or self.reader.phase(screen) != "deploy":
                     return actions
                 board_units = self.reader.board_units(screen)
                 bench_units = self.reader.bench_units_detected(screen)
@@ -569,6 +716,8 @@ class BoardManager:
                 if (fu.row, fu.col) in used_board_hexes:
                     continue
                 known_f = state.board_map.get((fu.row, fu.col))
+                if known_f == "trait_dummy":
+                    continue
                 is_dup = (fu.row, fu.col) in dup_hexes
                 # Never inflate a 1*/2* duplicate's star to the primary 3*'s star!
                 eff_f_star = fu.star if is_dup else (max(fu.star, state.star(known_f)) if known_f else fu.star)
@@ -597,56 +746,86 @@ class BoardManager:
                     f"[BOARD] star swap: {label_b} bench[{bu.slot_idx}] -> "
                     f"{target.star}* hex({target.row},{target.col})"
                 )
-                # Aim slightly below hex centre (troop feet/base) where Merge Tactics
-                # reliably accepts bench->board swap drops.
-                t_drag1 = time.monotonic()
-                self._drag(bx, by + BENCH_GRAB_DY, tx, ty + 16, duration_ms=DRAG_DURATION_MS)
+                # Aim slightly below hex centre on rows 0-2 where Merge Tactics
+                # reliably accepts bench->board swap drops; keep row 3 centered
+                # so drops never graze the wooden bench lip directly below row 3.
+                drop_y = ty if target.row == 3 else (ty + 16)
+                self._drag(bx, by + BENCH_GRAB_DY, tx, drop_y, duration_ms=DRAG_DURATION_MS)
+                t_after_drag1 = time.monotonic()
                 swapped_ok = True
                 if time.time() < deadline - 0.5:
                     def _swap_settled(f):
                         if f is None:
-                            return True
+                            return "ok"
                         if self.reader.phase(f) != "deploy":
-                            return True
+                            return "phase_ended"
                         after_u = self.reader.board_units(f)
-                        return not any(
-                            u.row == target.row and u.col == target.col and u.star < bu.star
+                        if any(
+                            u.row == target.row and u.col == target.col and u.star >= bu.star
                             for u in after_u
-                        )
+                        ):
+                            return "ok"
+                        # Occlusion fallback: confirm only if board is still populated,
+                        # target is not still lower-star, and the bench slot no longer
+                        # holds the >=bu.star unit (rules out mid-drag snap-back!).
+                        if after_u:
+                            after_bench = self.reader.bench_units_detected(f)
+                            still_on_bench = any(
+                                b.slot_idx == bu.slot_idx and b.star >= bu.star
+                                for b in after_bench
+                            )
+                            target_still_low = any(
+                                u.row == target.row and u.col == target.col and u.star < bu.star
+                                for u in after_u
+                            )
+                            if not still_on_bench and not target_still_low:
+                                return "ok"
+                        return False
 
                     _, settled1 = wait_for_frame(
                         self.adb,
                         _swap_settled,
                         timeout_s=0.65,
                         poll_s=0.05,
-                        min_wait_s=0.08 if is_fast_transport(self.adb) else 0.0,
-                        after_ts=t_drag1,
+                        min_wait_s=0.0,
+                        after_ts=t_after_drag1,
                         fallback_sleep_s=0.0,
                     )
+                    if settled1 == "phase_ended":
+                        return actions
                     if not settled1:
-                        # Retry directly onto the troop body derived from its live
-                        # health bar (centered on the hex feet at bar_y + 138).
-                        retry_x = int(target.bar_x + 30) if target.bar_x else tx
-                        retry_y = min(1218, int(target.bar_y + 138)) if target.bar_y else (ty + 24)
+                        # Retry grabbing at wooden plank center `(bx, by)` (catches
+                        # short bench troops like goblin/firecracker) and drop on
+                        # target hex center clamped around its live health-bar body.
+                        retry_x = tx
+                        if target.bar_y:
+                            raw_ry = int(target.bar_y + HEALTH_BAR_TO_BODY_DY)
+                            retry_y = max(ty - 20, min(ty + 10, raw_ry))
+                        else:
+                            retry_y = ty
                         logger.info(
                             f"[BOARD] star swap retry (slower drag to body): "
                             f"bench[{bu.slot_idx}] -> hex({target.row},{target.col}) "
                             f"({retry_x},{retry_y})"
                         )
-                        t_drag2 = time.monotonic()
-                        self._drag(bx, by - 30, retry_x, retry_y, duration_ms=520)
-                        _, swapped_ok = wait_for_frame(
+                        self._drag(bx, by, retry_x, retry_y, duration_ms=580)
+                        t_after_drag2 = time.monotonic()
+                        _, settled2 = wait_for_frame(
                             self.adb,
                             _swap_settled,
                             timeout_s=0.70,
                             poll_s=0.05,
-                            min_wait_s=0.08 if is_fast_transport(self.adb) else 0.0,
-                            after_ts=t_drag2,
+                            min_wait_s=0.0,
+                            after_ts=t_after_drag2,
                             fallback_sleep_s=0.0,
                         )
+                        if settled2 == "phase_ended":
+                            return actions
+                        swapped_ok = bool(settled2)
                 used_board_hexes.add((target.row, target.col))
                 if swapped_ok:
                     used_bench_slots.add(bu.slot_idx)
+                    bench_name_cache.pop(bu.slot_idx, None)
                     if bu_name:
                         state.board_map[(target.row, target.col)] = bu_name
                     else:
@@ -676,6 +855,7 @@ class BoardManager:
                             self._drag(rx, ry, dx, dy)
                             occupied_hexes.discard((target.row, target.col))
                             occupied_hexes.add((dr, dc))
+                            used_board_hexes.add((dr, dc))
                             state.board_map.pop((target.row, target.col), None)
                             state.board_map[(dr, dc)] = bu_name
                             actions["repositions"] += 1
@@ -689,16 +869,54 @@ class BoardManager:
 
         if actions["star_swaps"] > 0 and time.time() < deadline:
             screen = self.adb.screenshot()
-            if self.reader.phase(screen) != "deploy":
+            if screen is None or self.reader.phase(screen) != "deploy":
                 return actions
             board_units = self.reader.board_units(screen)
             bench_units = self.reader.bench_units_detected(screen)
             occupied_hexes = self._occupied_hexes(screen, board_units)
             self._prune_board_map(state, occupied_hexes)
 
-        # --- Step 3: Same-star smart value/synergy swap (Pivot / Round 2+) ---
+        # --- Step 3: P4 Surrogate multi-swap lineup optimizer (up to 3 swaps/round) ---
+        # When P3 ONNX (or persistent `board_map`) knows our arena + bench and the
+        # P4 neural surrogate is ready, evaluate exact C(n, k) subsets against the
+        # scouted enemy (or round meta bank) in < 1 ms to execute multi-unit trait
+        # pivots (e.g. clan(4) / ranger(4)) that single-swap linear scoring misses!
+        surrogate_swapped = False
         if (
             state.pivoted
+            and self.surrogate is not None
+            and self.surrogate.ready
+            and bench_units
+            and len(board_units) >= 3
+            and time.time() < deadline - 0.5
+        ):
+            surrogate_swapped = self._surrogate_multi_swap(
+                screen,
+                state,
+                board_units,
+                bench_units,
+                occupied_hexes,
+                used_board_hexes,
+                used_bench_slots,
+                bench_name_cache,
+                deadline,
+                actions,
+                max_swaps=(4 if self._fast_1v1 else 3),
+                min_dp_win=(0.010 if self._fast_1v1 else 0.025),
+            )
+            if surrogate_swapped and time.time() < deadline:
+                screen = self.adb.screenshot()
+                if screen is None or self.reader.phase(screen) != "deploy":
+                    return actions
+                board_units = self.reader.board_units(screen)
+                bench_units = self.reader.bench_units_detected(screen)
+                occupied_hexes = self._occupied_hexes(screen, board_units)
+                self._prune_board_map(state, occupied_hexes)
+
+        # --- Step 3b: Fallback single-swap smart value/synergy swap (Pivot / Round 2+) ---
+        if (
+            not surrogate_swapped
+            and state.pivoted
             and bench_units
             and board_units
             and time.time() < deadline - 0.5
@@ -706,7 +924,9 @@ class BoardManager:
             # Score bench vs board using ONLY units actually on the board when
             # board_map has entries (prevents bench duplicates from zeroing out
             # synergy scores of a 5-cost Archer Queen 2* sitting on bench!).
-            board_active = list(dict.fromkeys(state.board_map.values())) or state.active_troops()
+            board_active = [
+                nm for nm in dict.fromkeys(state.board_map.values()) if nm != "trait_dummy"
+            ] or state.active_troops()
             carries = state.carry_troops()
             dup_hexes = self._duplicate_board_hexes(board_units, state.board_map)
             board_max_star = {}
@@ -760,6 +980,7 @@ class BoardManager:
                         cur_team = [
                             (nm, max(1, state.star(nm)))
                             for nm in dict.fromkeys(state.board_map.values())
+                            if nm != "trait_dummy"
                         ]
                         embs = [encode_team(cur_team, rounds_lost=state.loss_bonuses)]
                         for idx_rep in range(len(cur_team)):
@@ -801,6 +1022,8 @@ class BoardManager:
                         continue
                     is_dup = (fu.row, fu.col) in dup_hexes
                     known_pre = state.board_map.get((fu.row, fu.col))
+                    if known_pre == "trait_dummy":
+                        continue
                     is_pending_pre = known_pre in state.pending_sell if known_pre else False
                     if not is_dup and not is_pending_pre and fu.star > bu_eff_star:
                         continue
@@ -881,8 +1104,11 @@ class BoardManager:
                         f"bench[{bu.slot_idx}] -> replaced {f_name} ({true_f_star}*, p={f_pwr:.0f}) "
                         f"at hex({fu.row},{fu.col})"
                     )
-                    self._drag(bu.x, bu.y + BENCH_GRAB_DY, fu.x, fu.y)
+                    gx, gy = self._bench_grab_point(bu)
+                    tx, ty = self._hex_drop_point(fu)
+                    self._drag(gx, gy, tx, ty)
                     state.board_map[(fu.row, fu.col)] = b_name
+                    bench_name_cache.pop(bu.slot_idx, None)
                     actions["value_swaps"] += 1
                     if is_dup:
                         # If the primary copy is ALREADY 3*, cash out this excess
@@ -948,6 +1174,315 @@ class BoardManager:
 
         return actions
 
+    def _surrogate_multi_swap(
+        self,
+        screen,
+        state,
+        board_units,
+        bench_units,
+        occupied_hexes,
+        used_board_hexes,
+        used_bench_slots,
+        bench_name_cache,
+        deadline,
+        actions,
+        max_swaps=3,
+        min_dp_win=0.025,
+    ):
+        """Evaluate global C(n, k) board+bench lineups via P4 neural surrogate and execute up to `max_swaps`.
+
+        Returns True if >= 1 surrogate-guided swap was executed, False otherwise.
+        """
+        import numpy as np
+        from core.combat_surrogate import encode_team
+
+        dup_hexes = self._duplicate_board_hexes(board_units, state.board_map)
+
+        # 1. Gather known board slots (require high coverage so surrogate sees the real team)
+        board_entries = []  # (fu, name, eff_star, is_dup, is_pending, locked)
+        dummy_on_board = 0
+        for fu in board_units:
+            if fu.row is None or fu.col is None:
+                continue
+            pos = (fu.row, fu.col)
+            nm = state.board_map.get(pos)
+            if nm == "trait_dummy":
+                dummy_on_board += 1
+                continue
+            if not nm:
+                continue
+            is_dup = pos in dup_hexes
+            is_pending = nm in state.pending_sell
+            eff_star = fu.star if (is_dup or is_pending) else max(fu.star, state.star(nm))
+            locked = (
+                pos in used_board_hexes
+                or (not is_dup and not is_pending and eff_star >= 3)
+            )
+            board_entries.append((fu, nm, eff_star, is_dup, is_pending, locked))
+
+        real_board_count = max(
+            len(board_entries),
+            len(board_units) - max(dummy_on_board, getattr(state, "num_dummies", 0)),
+        )
+        if len(board_entries) < max(3, real_board_count - 1):
+            return False
+
+        board_max_star = {}
+        for _, nm, eff_star, _, _, _ in board_entries:
+            board_max_star[nm] = max(board_max_star.get(nm, 0), eff_star)
+
+        # 2. Gather known bench candidates (zero-tap cache first; up to 2 SIFT probes if needed)
+        # Keep only the highest visual-star slot per troop name so a 1* 3rd copy on
+        # bench never gets inflated to 2* ahead of the real 2* bench copy!
+        bench_entries = []  # (bu, name, eff_star)
+        seen_bench_names = set()
+        probed = 0
+        for bu in sorted(bench_units, key=lambda u: -u.star):
+            if bu.slot_idx in used_bench_slots:
+                continue
+            nm = bench_name_cache.get(bu.slot_idx)
+            if nm is None and probed < 2 and time.time() < deadline - 1.2:
+                probed += 1
+                nm = self._identify_cell(bu.x, bu.y)
+                if nm is not None:
+                    bench_name_cache[bu.slot_idx] = nm
+                    if self.dataset_collector is not None:
+                        self.dataset_collector.record_unit(
+                            screen,
+                            nm,
+                            bu.x,
+                            bu.y,
+                            zone="bench",
+                            match_id=state.match_id,
+                            round_num=state.round_num,
+                            pos_key=("bench", bu.slot_idx),
+                            frame_key=f"{state.match_id}_R{state.round_num}_own",
+                        )
+            if nm is None or nm in state.pending_sell or nm in state.excess_sell_bench:
+                continue
+            if nm in seen_bench_names:
+                continue
+            if board_max_star.get(nm, 0) >= bu.star:
+                if board_max_star.get(nm, 0) >= 3 or state.copies.get(nm, 0) >= 4:
+                    state.excess_sell_bench.add(nm)
+                continue
+            eff_b_star = max(bu.star, state.star(nm)) if nm not in board_max_star else bu.star
+            seen_bench_names.add(nm)
+            bench_entries.append((bu, nm, eff_b_star))
+
+        if not bench_entries:
+            return False
+
+        # 3. Build opponent embedding from 0-tap scouted enemy units when coverage is high
+        #    (avoid evaluating a 6-unit team against a 2-unit partial enemy snapshot!)
+        opp_emb = None
+        scout_intel = state.scout_intel or {}
+        enemy_units = scout_intel.get("enemy_units") or []
+        enemy_count = int(scout_intel.get("enemy_count") or len(enemy_units))
+        if len(enemy_units) >= max(2, int(enemy_count * 0.6)):
+            opp_field = [(e["name"], int(e.get("star", 1))) for e in enemy_units if e.get("name")]
+            if len(opp_field) >= max(2, int(enemy_count * 0.6)):
+                opp_emb = encode_team(opp_field)
+
+        locked_board = [e for e in board_entries if e[5]]
+        flex_board = [e for e in board_entries if not e[5]]
+        if not flex_board:
+            return False
+
+        # Current baseline team
+        cur_team = [(nm, st) for _, nm, st, _, _, _ in board_entries]
+        cur_dup_count = len(cur_team) - len({nm for nm, _ in cur_team})
+        k_flex = len(flex_board)
+        # Pool of flexible slots: indices 0..k_flex-1 are flex_board, k_flex.. are bench_entries
+        pool_items = [("board", i, flex_board[i][1], flex_board[i][2]) for i in range(k_flex)] + [
+            ("bench", j, bench_entries[j][1], bench_entries[j][2]) for j in range(len(bench_entries))
+        ]
+        locked_names = {nm for _, nm, _, _, _, _ in locked_board}
+
+        # Enumerate valid subsets within <= max_swaps from current flex_board
+        valid_subsets = []  # (out_board_idxs, in_bench_idxs, team_list, evicts_bad)
+        bad_board_idxs = {i for i, e in enumerate(flex_board) if e[3] or e[4]}
+
+        use_exact = math.comb(len(pool_items), k_flex) <= 84
+        if use_exact:
+            for comb in combinations(range(len(pool_items)), k_flex):
+                chosen_set = set(comb)
+                out_idxs = [i for i in range(k_flex) if i not in chosen_set]
+                in_idxs = [idx - k_flex for idx in comb if idx >= k_flex]
+                if not in_idxs or len(in_idxs) > max_swaps:
+                    continue
+                kept_board_items = [pool_items[idx] for idx in comb if idx < k_flex]
+                in_bench_items = [pool_items[idx] for idx in comb if idx >= k_flex]
+                kept_names = set(locked_names) | {nm for _, _, nm, _ in kept_board_items}
+                in_names = [nm for _, _, nm, _ in in_bench_items]
+                # Never bring in a duplicate of any kept/locked/incoming unit
+                if len(set(in_names)) != len(in_names) or any(nm in kept_names for nm in in_names):
+                    continue
+                cand_team = (
+                    [(nm, st) for _, nm, st, _, _, _ in locked_board]
+                    + [(nm, st) for _, _, nm, st in kept_board_items]
+                    + [(nm, st) for _, _, nm, st in in_bench_items]
+                )
+                new_dup_count = len(cand_team) - len({nm for nm, _ in cand_team})
+                if new_dup_count > 0 and new_dup_count >= cur_dup_count:
+                    continue
+                evicts_bad = any(i in bad_board_idxs for i in out_idxs)
+                valid_subsets.append((out_idxs, in_idxs, cand_team, evicts_bad))
+        else:
+            # 1-swap and 2-swap combinations when pool is very large
+            for r in range(1, min(max_swaps, k_flex, len(bench_entries)) + 1):
+                if r > 2:
+                    break
+                for out_comb in combinations(range(k_flex), r):
+                    out_set = set(out_comb)
+                    kept = [flex_board[i] for i in range(k_flex) if i not in out_set]
+                    kept_names = set(locked_names) | {e[1] for e in kept}
+                    for in_comb in combinations(range(len(bench_entries)), r):
+                        in_names = [bench_entries[j][1] for j in in_comb]
+                        if len(set(in_names)) != r or any(nm in kept_names for nm in in_names):
+                            continue
+                        cand_team = (
+                            [(nm, st) for _, nm, st, _, _, _ in locked_board]
+                            + [(e[1], e[2]) for e in kept]
+                            + [(bench_entries[j][1], bench_entries[j][2]) for j in in_comb]
+                        )
+                        new_dup_count = len(cand_team) - len({nm for nm, _ in cand_team})
+                        if new_dup_count > 0 and new_dup_count >= cur_dup_count:
+                            continue
+                        evicts_bad = any(i in bad_board_idxs for i in out_comb)
+                        valid_subsets.append((list(out_comb), list(in_comb), cand_team, evicts_bad))
+
+        if not valid_subsets:
+            return False
+
+        try:
+            num_dummies = getattr(state, "num_dummies", 0)
+            embs = [encode_team(cur_team, rounds_lost=state.loss_bonuses, num_dummies=num_dummies)] + [
+                encode_team(t, rounds_lost=state.loss_bonuses, num_dummies=num_dummies)
+                for _, _, t, _ in valid_subsets
+            ]
+            p_arr, m_arr = self.surrogate.evaluate_boards_vs_meta(
+                np.stack(embs, axis=0), round_num=state.round_num, opp_emb=opp_emb
+            )
+        except Exception as e:
+            logger.debug(f"[BOARD] surrogate multi-swap skipped: {e}")
+            return False
+
+        def _active_syn_count(team_pairs):
+            distinct = list(dict.fromkeys(nm for nm, _ in team_pairs if nm != "trait_dummy"))
+            return sum(
+                sum(1 for th in THRESHOLDS if cnt >= th)
+                for cnt in trait_counts(distinct).values()
+            )
+
+        base_p = float(p_arr[0])
+        base_score = base_p + 0.03 * float(m_arr[0])
+        cur_stars = sum(st for _, st in cur_team)
+        cur_syns = _active_syn_count(cur_team)
+        best_idx = None
+        best_score = base_score
+        best_dp = 0.0
+        for k, (out_idxs, in_idxs, cand_team, evicts_bad) in enumerate(valid_subsets):
+            p_k = float(p_arr[k + 1])
+            sc_k = p_k + 0.03 * float(m_arr[k + 1])
+            dp_k = p_k - base_p
+            cand_stars = sum(st for _, st in cand_team)
+            cand_syns = _active_syn_count(cand_team)
+            # Reward real star upgrades and newly unlocked synergy thresholds even when
+            # the surrogate win-prob delta is modest (+0.4%+), matching human 1v1 swaps!
+            has_structural_gain = (cand_stars > cur_stars) or (cand_syns > cur_syns)
+            req_dp = 0.0 if evicts_bad else (0.004 if has_structural_gain else min_dp_win)
+            # Slight per-swap penalty (0.004) prefers fewer drags when EV ties
+            eff_sc = sc_k - 0.004 * (len(in_idxs) - 1)
+            if dp_k >= req_dp and eff_sc > best_score:
+                best_score = eff_sc
+                best_idx = k
+                best_dp = dp_k
+
+        if best_idx is None:
+            return False
+
+        out_idxs, in_idxs, _, _ = valid_subsets[best_idx]
+        # Role-match incoming bench units to outgoing board hexes:
+        # back -> highest row (row 3/2), front -> lowest row (row 0/1)
+        out_objs = [flex_board[i] for i in out_idxs]
+        in_objs = [bench_entries[j] for j in in_idxs]
+        role_order = {"front": 0, "mid": 1, "back": 2}
+        in_objs.sort(key=lambda x: (role_order.get(troop_role(x[1]), 1), -x[2]))
+        out_objs.sort(key=lambda x: (x[0].row if x[0].row is not None else 1, x[2]))
+
+        swaps_done = 0
+        for (bu, b_name, b_star), (fu, f_name, f_star, is_dup, is_pending, _) in zip(in_objs, out_objs):
+            if time.time() >= deadline - 0.3:
+                break
+            dup_tag = " [DUP->BENCH]" if is_dup else (" [SELL->BENCH]" if is_pending else "")
+            logger.info(
+                f"[BOARD] P4 surrogate multi-swap ({swaps_done + 1}/{len(in_objs)}, "
+                f"dp={best_dp:+.1%}){dup_tag}: {b_name} ({b_star}*) bench[{bu.slot_idx}] "
+                f"-> replaced {f_name} ({f_star}*) at hex({fu.row},{fu.col})"
+            )
+            gx, gy = self._bench_grab_point(bu)
+            tx, ty = self._hex_drop_point(fu)
+            is_last_swap = (swaps_done + 1 == len(in_objs))
+            if (
+                is_last_swap
+                and self.async_runner is not None
+                and not (troop_role(b_name) == "back" and fu.row is not None and fu.row <= 1)
+            ):
+                # Overlap PlacementSolver computation with the final drag animation!
+                post_map = dict(state.board_map)
+                post_map[(fu.row, fu.col)] = b_name
+                post_stars = {nm: state.star(nm) for nm in post_map.values()}
+                post_intel = state.scout_intel
+                cache_key = tuple(sorted(post_map.items()))
+                _, pref_plan = self.async_runner.run_overlapped(
+                    lambda gx=gx, gy=gy, tx=tx, ty=ty: self._drag(gx, gy, tx, ty),
+                    lambda: solve_placement_sim(
+                        list(post_map.values()),
+                        stars=post_stars,
+                        scout_intel=post_intel,
+                        current_map=post_map,
+                        max_moves=MAX_REPOSITIONS_PER_ROUND,
+                    ),
+                )
+                self._prefetched_placement = (cache_key, pref_plan)
+            else:
+                self._drag(gx, gy, tx, ty)
+            state.board_map[(fu.row, fu.col)] = b_name
+            used_board_hexes.add((fu.row, fu.col))
+            used_bench_slots.add(bu.slot_idx)
+            bench_name_cache.pop(bu.slot_idx, None)
+            actions["value_swaps"] += 1
+            swaps_done += 1
+
+            if is_dup:
+                primary_star = dup_hexes.get((fu.row, fu.col), 0)
+                if primary_star >= 3 or state.copies.get(f_name, 0) >= 4:
+                    state.excess_sell_bench.add(f_name)
+            elif f_star == 1 and not state.is_protected(f_name):
+                state.pending_sell.add(f_name)
+
+            # Immediate safety pull-back if a ranged carry landed on row 0-1
+            if troop_role(b_name) == "back" and fu.row is not None and fu.row <= 1 and time.time() < deadline - 0.4:
+                safe_dest = self._best_empty_hex("back", occupied_hexes, scout_intel=state.scout_intel)
+                if safe_dest is not None and safe_dest[0] > fu.row:
+                    dr, dc, dx, dy = safe_dest
+                    rx, ry = PLAYER_HEX_ROWS[fu.row][fu.col]
+                    logger.info(
+                        f"[BOARD] immediate pull-back ranged {b_name} "
+                        f"({fu.row},{fu.col}) -> back ({dr},{dc})"
+                    )
+                    self._drag(rx, ry, dx, dy)
+                    occupied_hexes.discard((fu.row, fu.col))
+                    occupied_hexes.add((dr, dc))
+                    used_board_hexes.add((dr, dc))
+                    state.board_map.pop((fu.row, fu.col), None)
+                    state.board_map[(dr, dc)] = b_name
+                    self._prefetched_placement = None
+                    actions["repositions"] += 1
+
+        return swaps_done > 0
+
     def _optimize_positioning(self, board_units, occupied_hexes, state, deadline, actions):
         """Ensure tanks hold row 0, melee DPS hold row 1, and ranged sit in row 3 corners.
 
@@ -956,9 +1491,13 @@ class BoardManager:
         """
         unit_by_hex = {(u.row, u.col): u for u in board_units if u.row is not None}
 
-        # Probe up to 3 unknown units on exposed rows (row 0 frontline first, then row 3)
-        # so auto-deployed ranged carries (e.g. Executioner / Magic Archer) are caught!
+        # Probe up to 3 unknown units on exposed rows (row 0 frontline first, then row 3;
+        # also rows 1-2 when an unmapped Trait Dummy is active so dummies on any row get
+        # tagged and protected from swaps, and backline dummies get pushed to row 0!)
+        num_dummies = getattr(state, "num_dummies", 0)
+        mapped_dummies = sum(1 for nm in state.board_map.values() if nm == "trait_dummy")
         probed = 0
+        probe_rows = (0, 1, 2, 3) if num_dummies > mapped_dummies else (0, 3)
         probe_order = sorted(
             [u for u in board_units if (u.row, u.col) not in state.board_map],
             key=lambda u: (0 if u.row == 0 else (1 if u.row == 3 else 2), u.col),
@@ -966,12 +1505,29 @@ class BoardManager:
         for fu in probe_order:
             if probed >= 3 or time.time() >= deadline - 0.6:
                 break
-            if fu.row not in (0, 3):
+            if fu.row not in probe_rows:
                 continue
             probed += 1
             name = self._identify_cell(fu.x, fu.y)
             if name is not None:
                 state.board_map[(fu.row, fu.col)] = name
+            elif num_dummies > mapped_dummies and fu.star == 1:
+                # Confirm we are still in deploy phase so a battle-transition miss
+                # never mis-tags a real 1* troop as a trait_dummy!
+                still_deploy = True
+                if hasattr(self.adb, "screenshot"):
+                    chk = self.adb.screenshot()
+                    if chk is not None and self.reader.phase(chk) != "deploy":
+                        still_deploy = False
+                if still_deploy:
+                    # Trait Dummies have a 1* health bar with no troop card portrait:
+                    # tag as `trait_dummy` (role='front') so Priority 3 tanks it on row 0
+                    # and Step 2/3 swaps strictly skip it!
+                    state.board_map[(fu.row, fu.col)] = "trait_dummy"
+                    mapped_dummies += 1
+                    logger.info(
+                        f"[BOARD] detected trait_dummy at hex({fu.row},{fu.col}) -> frontline tank"
+                    )
 
         # Build lists of mispositioned units using persistent board_map
         exposed_ranged = []  # (row, col, name) with role='back' in row 0 or 1
@@ -1144,13 +1700,21 @@ class BoardManager:
             and time.time() < deadline
         ):
             stars = {name: state.star(name) for name in mapped_board.values()}
-            plan = solve_placement_sim(
-                list(mapped_board.values()),
-                stars=stars,
-                scout_intel=state.scout_intel,
-                current_map=mapped_board,
-                max_moves=MAX_REPOSITIONS_PER_ROUND - moves_done,
-            )
+            pref_key = tuple(sorted(mapped_board.items()))
+            if (
+                moves_done == 0
+                and self._prefetched_placement is not None
+                and self._prefetched_placement[0] == pref_key
+            ):
+                plan = self._prefetched_placement[1]
+            else:
+                plan = solve_placement_sim(
+                    list(mapped_board.values()),
+                    stars=stars,
+                    scout_intel=state.scout_intel,
+                    current_map=mapped_board,
+                    max_moves=MAX_REPOSITIONS_PER_ROUND - moves_done,
+                )
             gain = (
                 plan["score"] - plan["current_score"]
                 if plan["current_score"] is not None

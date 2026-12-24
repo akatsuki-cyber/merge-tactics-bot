@@ -58,6 +58,7 @@ class PerceivedUnit:
     col: int = None
     slot_idx: int = None
     bbox: tuple = None  # optional (x0, y0, x1, y1) in 900x1600 pixels
+    source: str = "crop"  # "crop" (bar-anchored UnitCropClassifier) or "yolo"
 
 
 def load_class_names(classes_path=DEFAULT_CLASSES_JSON):
@@ -252,7 +253,7 @@ class YoloBoardDetector:
         model_path=DEFAULT_YOLO_MODEL,
         classes_path=DEFAULT_CLASSES_JSON,
         imgsz=640,
-        conf_threshold=0.45,
+        conf_threshold=0.78,
         iou_threshold=0.45,
     ):
         self.imgsz = int(imgsz)
@@ -365,20 +366,21 @@ class YoloBoardDetector:
                     best = (d2, r, c, hx, hy)
         return best[1], best[2], best[3], best[4]
 
-    def detect_units(self, screen, reader=None, enemy_view=False):
+    def detect_units(self, screen, reader=None, enemy_view=False, bar_lookup=None):
         """Convert raw YOLO boxes into zone-assigned, star-enriched `PerceivedUnit` lists."""
         raw = self.detect_raw(screen)
         if not raw:
             return []
 
-        bar_lookup = []
-        if reader is not None and screen is not None:
-            if enemy_view and hasattr(reader, "enemy_units_detected"):
-                bar_lookup = list(reader.enemy_units_detected(screen))
-            elif not enemy_view:
-                bar_lookup = list(reader.board_units(screen)) + list(
-                    reader.bench_units_detected(screen)
-                )
+        if bar_lookup is None:
+            bar_lookup = []
+            if reader is not None and screen is not None:
+                if enemy_view and hasattr(reader, "enemy_units_detected"):
+                    bar_lookup = list(reader.enemy_units_detected(screen))
+                elif not enemy_view:
+                    bar_lookup = list(reader.board_units(screen)) + list(
+                        reader.bench_units_detected(screen)
+                    )
 
         def _match_star(cx, cy):
             best_star, best_d2 = 1, 75 * 75
@@ -401,7 +403,10 @@ class YoloBoardDetector:
                     continue
                 col = max(0, min(4, int((cx - 155.0) / (590.0 / 5.0))))
                 dist_mid = abs(cy - 890.0)
-                row = 0 if dist_mid <= 125 else (1 if dist_mid <= 230 else 2)
+                row = (
+                    0 if dist_mid <= 106
+                    else (1 if dist_mid <= 183 else (2 if dist_mid <= 260 else 3))
+                )
                 units.append(
                     PerceivedUnit(
                         name=name,
@@ -413,9 +418,10 @@ class YoloBoardDetector:
                         row=row,
                         col=col,
                         bbox=(x0, y0, x1, y1),
+                        source="yolo",
                     )
                 )
-            elif 1220 <= cy <= 1365 and 155 <= cx <= 645:
+            elif 1242 <= cy <= 1365 and 155 <= cx <= 645:
                 slot_idx = min(range(len(BENCH_CELLS)), key=lambda i: abs(cx - BENCH_CELLS[i][0]))
                 bx, by = BENCH_CELLS[slot_idx]
                 units.append(
@@ -428,9 +434,10 @@ class YoloBoardDetector:
                         y=by,
                         slot_idx=slot_idx,
                         bbox=(x0, y0, x1, y1),
+                        source="yolo",
                     )
                 )
-            elif 870 <= cy <= 1225 and 165 <= cx <= 735:
+            elif 870 <= cy < 1242 and 165 <= cx <= 735:
                 row, col, hx, hy = self._nearest_player_hex(cx, cy)
                 units.append(
                     PerceivedUnit(
@@ -443,6 +450,7 @@ class YoloBoardDetector:
                         row=row,
                         col=col,
                         bbox=(x0, y0, x1, y1),
+                        source="yolo",
                     )
                 )
         return units
@@ -475,10 +483,10 @@ class ZeroTapPerception:
 
         board_by_hex = {}
         bench_by_slot = {}
+        b_det = list(reader.board_units(screen))
+        bn_det = list(reader.bench_units_detected(screen))
 
         if self.crop_classifier.ready:
-            b_det = reader.board_units(screen)
-            bn_det = reader.bench_units_detected(screen)
             for pu in self.crop_classifier.classify_units(screen, b_det, zone="board"):
                 if pu.row is not None:
                     board_by_hex[(pu.row, pu.col)] = pu
@@ -487,14 +495,34 @@ class ZeroTapPerception:
                     bench_by_slot[pu.slot_idx] = pu
 
         if self.yolo_detector.ready:
-            for pu in self.yolo_detector.detect_units(screen, reader=reader, enemy_view=False):
+            occ_bench = (
+                set(reader.occupied_bench_slots(screen))
+                if hasattr(reader, "occupied_bench_slots")
+                else None
+            )
+            has_empty_check = hasattr(reader, "is_hex_empty")
+            for pu in self.yolo_detector.detect_units(
+                screen, reader=reader, enemy_view=False, bar_lookup=b_det + bn_det
+            ):
                 if pu.zone == "board" and pu.row is not None:
                     prev = board_by_hex.get((pu.row, pu.col))
-                    if prev is None or pu.confidence > prev.confidence:
+                    if prev is None and has_empty_check and reader.is_hex_empty(screen, pu.row, pu.col):
+                        continue
+                    if (
+                        prev is None
+                        or (prev.source == "yolo" and pu.confidence > prev.confidence)
+                        or (prev.confidence < 0.72 and pu.confidence > prev.confidence)
+                    ):
                         board_by_hex[(pu.row, pu.col)] = pu
                 elif pu.zone == "bench" and pu.slot_idx is not None:
                     prev = bench_by_slot.get(pu.slot_idx)
-                    if prev is None or pu.confidence > prev.confidence:
+                    if prev is None and occ_bench is not None and pu.slot_idx not in occ_bench:
+                        continue
+                    if (
+                        prev is None
+                        or (prev.source == "yolo" and pu.confidence > prev.confidence)
+                        or (prev.confidence < 0.72 and pu.confidence > prev.confidence)
+                    ):
                         bench_by_slot[pu.slot_idx] = pu
 
         return {
@@ -507,20 +535,103 @@ class ZeroTapPerception:
         if not self.enabled or screen is None or reader is None:
             return []
 
-        if self.crop_classifier.ready:
-            e_det = reader.enemy_units_detected(screen)
-            crop_hits = self.crop_classifier.classify_units(screen, e_det, zone="enemy")
-            if crop_hits and not self.yolo_detector.ready:
-                return crop_hits
-            if self.yolo_detector.ready:
-                yolo_hits = self.yolo_detector.detect_units(screen, reader=reader, enemy_view=True)
-                # Merge by nearest (row, col), preferring higher confidence
-                by_pos = {(u.row, u.col): u for u in crop_hits}
-                for yu in yolo_hits:
-                    key = (yu.row, yu.col)
-                    if key not in by_pos or yu.confidence > by_pos[key].confidence:
-                        by_pos[key] = yu
-                return list(by_pos.values())
+        e_det = list(reader.enemy_units_detected(screen)) if hasattr(reader, "enemy_units_detected") else []
+        crop_hits = (
+            self.crop_classifier.classify_units(screen, e_det, zone="enemy")
+            if self.crop_classifier.ready
+            else []
+        )
+        if not self.yolo_detector.ready:
             return crop_hits
 
-        return self.yolo_detector.detect_units(screen, reader=reader, enemy_view=True)
+        yolo_hits = self.yolo_detector.detect_units(
+            screen, reader=reader, enemy_view=True, bar_lookup=e_det
+        )
+        # Spatial proximity fusion: prevent a YOLO box and a bar-anchored crop on the
+        # SAME physical troop (e.g. straddling a row/col boundary) from being emitted
+        # twice as duplicate enemies (`musketeer(2*), musketeer(2*)`).
+        fused = list(crop_hits)
+        used_bar_idxs = set()
+        for ch in crop_hits:
+            best_bi, best_d2 = None, 50 * 50
+            for bi, ed in enumerate(e_det):
+                if bi in used_bar_idxs:
+                    continue
+                d2 = (ch.x - ed.x) ** 2 + (ch.y - ed.y) ** 2
+                if d2 < best_d2:
+                    best_d2 = d2
+                    best_bi = bi
+            if best_bi is not None:
+                used_bar_idxs.add(best_bi)
+
+        for yu in sorted(yolo_hits, key=lambda u: -u.confidence):
+            # Check spatial / cell collision with any already-accepted unit
+            match_idx = None
+            best_d2 = 75 * 75
+            for idx, existing in enumerate(fused):
+                d2 = (yu.x - existing.x) ** 2 + (yu.y - existing.y) ** 2
+                same_cell = (
+                    yu.row is not None
+                    and existing.row == yu.row
+                    and existing.col == yu.col
+                )
+                if d2 < best_d2 or same_cell:
+                    best_d2 = min(best_d2, d2)
+                    match_idx = idx
+            if match_idx is not None:
+                prev = fused[match_idx]
+                if (prev.source == "yolo" and yu.confidence > prev.confidence) or (
+                    prev.confidence < 0.72 and yu.confidence > prev.confidence
+                ):
+                    # Preserve bar-anchored coordinates/star when upgrading a low-conf crop
+                    fused[match_idx] = (
+                        PerceivedUnit(
+                            name=yu.name,
+                            star=prev.star,
+                            confidence=yu.confidence,
+                            zone="enemy",
+                            x=prev.x,
+                            y=prev.y,
+                            row=prev.row,
+                            col=prev.col,
+                            bbox=yu.bbox,
+                            source="yolo",
+                        )
+                        if prev.source == "crop"
+                        else yu
+                    )
+                continue
+
+            if e_det:
+                # Anchor unmatched YOLO detections to an unclassified red health bar so
+                # background/bench ghosts never inflate enemy count beyond detected bars.
+                best_bi, best_bd2 = None, 85 * 85
+                for bi, ed in enumerate(e_det):
+                    if bi in used_bar_idxs:
+                        continue
+                    d2 = (yu.x - ed.x) ** 2 + (yu.y - ed.y) ** 2
+                    if d2 < best_bd2:
+                        best_bd2 = d2
+                        best_bi = bi
+                if best_bi is None:
+                    continue
+                ed = e_det[best_bi]
+                used_bar_idxs.add(best_bi)
+                fused.append(
+                    PerceivedUnit(
+                        name=yu.name,
+                        star=int(ed.star),
+                        confidence=yu.confidence,
+                        zone="enemy",
+                        x=int(ed.x),
+                        y=int(ed.y),
+                        row=ed.row,
+                        col=ed.col,
+                        bbox=yu.bbox,
+                        source="yolo",
+                    )
+                )
+            else:
+                fused.append(yu)
+
+        return fused

@@ -791,9 +791,18 @@ def simulate_battle(
         for action_order in range(2):
             side_idx = (initiative + tick + action_order) % 2
             attackers, defenders, kos_cnt = sides[side_idx]
+            last_stand_active = (
+                match_modifier == "ultimo_esfuerzo"
+                and sum(
+                    1 for x in attackers if x.hp > 0.0 and not x.is_summon and not x.is_dummy
+                ) == 1
+            )
             for u in list(attackers):
                 if u.hp <= 0.0:
                     continue
+                last_stand_mult = (
+                    2.0 if (last_stand_active and not u.is_summon and not u.is_dummy) else 1.0
+                )
                 if u.cloak_timer > 0.0:
                     u.cloak_timer = max(0.0, u.cloak_timer - dt)
                 if u.clan_haste_timer > 0.0:
@@ -831,36 +840,37 @@ def simulate_battle(
                         casts = 2 if (u.superstar_recast > 0.0 and rng.random() < u.superstar_recast) else 1
                         for _ in range(casts):
                             ab = u.ability
+                            ab_dmg = u.dmg * u.ability_val * last_stand_mult
                             if ab == "mk_jump":
                                 tgts = _select_targets(u, defenders, max_targets=3)
                                 for t in tgts:
-                                    _apply_damage(u, t, u.dmg * u.ability_val, 2.0, defenders, attackers, kos_cnt)
+                                    _apply_damage(u, t, ab_dmg, 2.0, defenders, attackers, kos_cnt)
                             elif ab == "musk_push":
                                 tgts = _select_targets(u, defenders, max_targets=3)
                                 for t in tgts:
-                                    _apply_damage(u, t, u.dmg * u.ability_val, 0.5, defenders, attackers, kos_cnt)
+                                    _apply_damage(u, t, ab_dmg, 0.5, defenders, attackers, kos_cnt)
                             elif ab == "pekka_sweep":
                                 tgts = _select_targets(u, defenders, max_targets=2)
                                 for t in tgts:
-                                    _apply_damage(u, t, u.dmg * u.ability_val, 0.0, defenders, attackers, kos_cnt)
+                                    _apply_damage(u, t, ab_dmg, 0.0, defenders, attackers, kos_cnt)
                             elif ab == "gm_rocket":
                                 tgts = _select_targets(u, defenders, max_targets=2, farthest=True)
                                 for t in tgts:
-                                    _apply_damage(u, t, u.dmg * u.ability_val, 0.0, defenders, attackers, kos_cnt)
+                                    _apply_damage(u, t, ab_dmg, 0.0, defenders, attackers, kos_cnt)
                             elif ab == "rg_stun":
                                 tgts = _select_targets(u, defenders, max_targets=1)
                                 if tgts:
-                                    _apply_damage(u, tgts[0], u.dmg * u.ability_val, 1.0, defenders, attackers, kos_cnt)
+                                    _apply_damage(u, tgts[0], ab_dmg, 1.0, defenders, attackers, kos_cnt)
                             elif ab == "giant_slam":
                                 tgts = _select_targets(u, defenders, max_targets=1)
                                 if tgts:
-                                    _apply_damage(u, tgts[0], u.dmg * u.ability_val, 0.5, defenders, attackers, kos_cnt)
+                                    _apply_damage(u, tgts[0], ab_dmg, 0.5, defenders, attackers, kos_cnt)
                             elif ab in ("dash_burst", "bb_dash", "gk_dash"):
                                 tgts = _select_targets(u, defenders, max_targets=1, farthest=(ab == "gk_dash"))
                                 if ab == "bb_dash":
                                     u.cloak_timer = max(u.cloak_timer, 0.5)
                                 if tgts:
-                                    _apply_damage(u, tgts[0], u.dmg * u.ability_val, 0.0, defenders, attackers, kos_cnt)
+                                    _apply_damage(u, tgts[0], ab_dmg, 0.0, defenders, attackers, kos_cnt)
                             elif ab == "mp_pancake":
                                 healed = u.hp + u.max_hp * u.ability_val
                                 u.hp = u.max_hp if healed > u.max_hp else healed
@@ -879,7 +889,7 @@ def simulate_battle(
                     if not tgts:
                         break
                     primary = tgts[0]
-                    dmg = u.dmg * rng.uniform(0.95, 1.05)
+                    dmg = u.dmg * last_stand_mult * rng.uniform(0.95, 1.05)
 
                     # Blaster row-distance bonus
                     if u.blaster_row_bonus > 0.0:
