@@ -1,4 +1,4 @@
-import { Activity, Terminal, BarChart3, Settings, FolderOpen } from "lucide-react";
+import { Activity, Terminal, BarChart3, Bug, Settings, FolderOpen } from "lucide-react";
 import type { BotRunState, NavTab } from "../lib/types";
 import { StatusBadge } from "./StatusBadge";
 
@@ -7,6 +7,7 @@ interface SidebarProps {
   onSelect: (tab: NavTab) => void;
   botState: BotRunState;
   errorCount: number;
+  pendingBugCount: number;
   onOpenLogs: () => void;
 }
 
@@ -14,10 +15,18 @@ const ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: "overview", label: "Vue globale", icon: Activity },
   { id: "console", label: "Console live", icon: Terminal },
   { id: "history", label: "Historique & Stats", icon: BarChart3 },
+  { id: "bugs", label: "Historique Bugs", icon: Bug },
   { id: "settings", label: "Paramètres", icon: Settings },
 ];
 
-export function Sidebar({ active, onSelect, botState, errorCount, onOpenLogs }: SidebarProps) {
+export function Sidebar({
+  active,
+  onSelect,
+  botState,
+  errorCount,
+  pendingBugCount,
+  onOpenLogs,
+}: SidebarProps) {
   return (
     <aside className="flex w-52 shrink-0 flex-col justify-between border-r border-borderSubtle bg-surface/70 p-3">
       <nav className="space-y-1">
@@ -42,6 +51,11 @@ export function Sidebar({ active, onSelect, botState, errorCount, onOpenLogs }: 
               {item.id === "console" && errorCount > 0 && (
                 <span className="rounded bg-statusErr/20 px-1.5 py-0.5 text-[10px] font-mono text-statusErr tabular-nums">
                   {errorCount}
+                </span>
+              )}
+              {item.id === "bugs" && pendingBugCount > 0 && (
+                <span className="rounded bg-statusWarn/20 px-1.5 py-0.5 text-[10px] font-mono text-statusWarn tabular-nums">
+                  {pendingBugCount}
                 </span>
               )}
             </button>

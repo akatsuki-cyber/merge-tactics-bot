@@ -10,7 +10,9 @@ import {
   Gamepad2,
   Sparkles,
   Trophy,
-  Code2,
+  Lock,
+  Minus,
+  Plus,
 } from "lucide-react";
 import type {
   BotConfig,
@@ -38,10 +40,10 @@ interface PlayerViewProps {
 }
 
 const MATCH_PRESETS: Array<{ label: string; value: number }> = [
-  { label: "1 partie", value: 1 },
-  { label: "3 parties", value: 3 },
-  { label: "5 parties", value: 5 },
-  { label: "10 parties", value: 10 },
+  { label: "1", value: 1 },
+  { label: "3", value: 3 },
+  { label: "5", value: 5 },
+  { label: "10", value: 10 },
   { label: "Non-stop", value: 0 },
 ];
 
@@ -81,6 +83,13 @@ export function PlayerView({
   onOpenDevMode,
 }: PlayerViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [exactInput, setExactInput] = useState(() =>
+    config.default_matches === 0 ? "" : String(config.default_matches)
+  );
+
+  useEffect(() => {
+    setExactInput(config.default_matches === 0 ? "" : String(config.default_matches));
+  }, [config.default_matches]);
 
   useEffect(() => {
     if (status.state !== "running" && status.state !== "paused") return;
@@ -126,12 +135,33 @@ export function PlayerView({
   const elapsed =
     status.started_at_ms && isActive ? formatTimer(nowMs - status.started_at_ms) : null;
 
+  const applyExactNumber = (raw: string) => {
+    const digitsOnly = raw.replace(/[^0-9]/g, "");
+    setExactInput(digitsOnly);
+    if (digitsOnly === "") return;
+    const parsed = Math.max(1, Math.min(999, parseInt(digitsOnly, 10)));
+    onMatchesChange(parsed);
+  };
+
+  const stepMatches = (delta: number) => {
+    const base = config.default_matches === 0 ? 1 : config.default_matches;
+    const next = Math.max(1, Math.min(999, base + delta));
+    onMatchesChange(next);
+  };
+
+  const matchSummaryLabel =
+    config.default_matches === 0
+      ? "En continu (jusqu'à arrêt manuel)"
+      : config.default_matches === 1
+      ? "1 partie exacte"
+      : `${config.default_matches} parties exactes`;
+
   return (
     <div className="mx-auto max-w-4xl space-y-5 py-2">
       {/* Hero Launch Card */}
       <Card className="p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1.5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-lg space-y-1.5">
             <div className="flex items-center gap-2.5">
               <StatusBadge state={status.state} />
               {elapsed && (
@@ -142,23 +172,26 @@ export function PlayerView({
             </div>
             <h1 className="text-xl font-semibold text-ink tracking-tight">{headline}</h1>
             <p className="text-sm text-inkMuted">
-              {isActive
+              {isPaused
+                ? "Le bot attend la reprise. Clique sur Reprendre pour continuer ou sur Arrêter pour fermer proprement."
+                : isRunning
                 ? "Tu peux laisser la tablette posée : le bot gère les achats, les fusions et le placement automatiquement."
-                : "Choisis le nombre de parties à jouer puis clique sur Lancer. La résolution de ton écran sera restaurée automatiquement à la fin."}
+                : "Choisis exactement le nombre de parties à jouer puis clique sur Lancer. La résolution de ton écran sera restaurée automatiquement à la fin."}
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          {/* Always-visible Launch / Pause-Resume / Stop controls */}
+          <div className="flex flex-wrap items-center gap-2">
             {!isActive ? (
               <Button
                 variant="primary"
                 size="lg"
                 disabled={busy}
                 onClick={onStart}
-                className="h-11 px-6 text-sm font-semibold"
+                className="h-11 px-5 text-sm font-semibold"
               >
                 <Play className="h-4 w-4 fill-current" />
-                Lancer le bot
+                Lancer
               </Button>
             ) : isPaused ? (
               <Button
@@ -166,7 +199,7 @@ export function PlayerView({
                 size="lg"
                 disabled={busy}
                 onClick={onResume}
-                className="h-11 px-5"
+                className="h-11 px-5 text-sm font-semibold"
               >
                 <Play className="h-4 w-4 fill-current" />
                 Reprendre
@@ -177,50 +210,106 @@ export function PlayerView({
                 size="lg"
                 disabled={busy}
                 onClick={onPause}
-                className="h-11 px-5"
+                className="h-11 px-5 text-sm font-semibold"
               >
                 <Pause className="h-4 w-4" />
                 Pause
               </Button>
             )}
 
-            {isActive && (
+            {!isActive && (
               <Button
-                variant="danger"
+                variant="ghost"
                 size="lg"
-                disabled={busy}
-                onClick={onStop}
-                className="h-11 px-5"
+                disabled
+                title="Disponible une fois le bot lancé"
+                className="h-11 px-4"
               >
-                <Square className="h-3.5 w-3.5 fill-current" />
-                Arrêter
+                <Pause className="h-4 w-4" />
+                Pause
               </Button>
             )}
+
+            <Button
+              variant="danger"
+              size="lg"
+              disabled={!isActive || busy}
+              onClick={onStop}
+              className="h-11 px-4"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              Arrêter
+            </Button>
           </div>
         </div>
 
-        {/* Simple Match Count Selector */}
+        {/* Exact Match Count Selector + Quick Presets */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-borderSubtle pt-4">
-          <span className="text-xs font-medium text-inkMuted">Nombre de parties à enchaîner :</span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {MATCH_PRESETS.map((preset) => {
-              const selected = config.default_matches === preset.value;
-              return (
-                <button
-                  key={preset.value}
-                  type="button"
-                  disabled={isActive}
-                  onClick={() => onMatchesChange(preset.value)}
-                  className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                    selected
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-borderSubtle bg-canvas text-inkMuted hover:text-ink hover:bg-surfaceHover"
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
+          <div>
+            <div className="text-xs font-medium text-ink">Nombre de parties à enchaîner</div>
+            <div className="text-[11px] text-inkMuted">{matchSummaryLabel}</div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Exact numeric stepper */}
+            <div className="flex items-center rounded-md border border-borderSubtle bg-canvas">
+              <button
+                type="button"
+                disabled={isActive || config.default_matches === 1}
+                onClick={() => stepMatches(-1)}
+                aria-label="Diminuer le nombre de parties"
+                className="flex h-8 w-8 items-center justify-center text-inkMuted hover:text-ink hover:bg-surfaceHover disabled:opacity-40 rounded-l-md"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="Nombre exact de parties"
+                disabled={isActive}
+                value={exactInput}
+                maxLength={3}
+                placeholder="∞"
+                onChange={(e) => applyExactNumber(e.target.value)}
+                onBlur={() => {
+                  if (exactInput === "" && config.default_matches !== 0) {
+                    setExactInput(String(config.default_matches));
+                  }
+                }}
+                className="h-8 w-14 bg-transparent text-center font-mono text-xs font-semibold text-ink focus:outline-none disabled:opacity-50 tabular-nums"
+              />
+              <button
+                type="button"
+                disabled={isActive || config.default_matches >= 999}
+                onClick={() => stepMatches(1)}
+                aria-label="Augmenter le nombre de parties"
+                className="flex h-8 w-8 items-center justify-center text-inkMuted hover:text-ink hover:bg-surfaceHover disabled:opacity-40 rounded-r-md"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Quick presets */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {MATCH_PRESETS.map((preset) => {
+                const selected = config.default_matches === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    disabled={isActive}
+                    onClick={() => onMatchesChange(preset.value)}
+                    className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                      selected
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-borderSubtle bg-canvas text-inkMuted hover:text-ink hover:bg-surfaceHover"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -360,16 +449,16 @@ export function PlayerView({
         </Card>
       </div>
 
-      {/* Subtle footer shortcut to Developer Mode */}
+      {/* Subtle footer shortcut to locked Developer Mode */}
       <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-inkMuted">
-        <span>Version prototype · Aucun mot de passe ni donnée envoyée sur Internet</span>
+        <span>Version prototype · Aucune donnée envoyée sur Internet</span>
         <button
           type="button"
           onClick={onOpenDevMode}
           className="inline-flex items-center gap-1.5 text-inkMuted hover:text-accent transition-colors"
         >
-          <Code2 className="h-3.5 w-3.5" />
-          Passer en Mode Développeur (Ctrl+Shift+D)
+          <Lock className="h-3.5 w-3.5" />
+          Mode Développeur protégé (Ctrl+Shift+D)
         </button>
       </div>
     </div>

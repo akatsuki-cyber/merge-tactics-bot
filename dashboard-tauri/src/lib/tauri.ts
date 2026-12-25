@@ -2,12 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AuditReport,
+  AuthVerifyResult,
   BotConfig,
   BotStatusPayload,
+  BugRegistryPayload,
+  DevAuthStatus,
   LogEntry,
   MatchRecord,
   PrereqItem,
 } from "./types";
+import { FALLBACK_BUG_REGISTRY } from "./bugsFallback";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -101,6 +105,164 @@ export const MOCK_LOGS: LogEntry[] = [
   { id: 4, ts: "16:14:21", level: "INFO", tag: "ITEM", message: "INFO: [ITEM] equipped equipment_axe -> golden_knight (0, 2) (diff=27.8)" },
   { id: 5, ts: "16:18:10", level: "WARN", tag: "NET", message: "WARNING: [NET] Conexión perdida popup detected (TM=0.99) -> tapping Reintentar" },
 ];
+
+// Browser-preview PBKDF2-HMAC-SHA256 verification (same salted hash as Rust backend, zero plaintext password)
+const BROWSER_AUTH = {
+  saltHex: "4d54426f7453313244657653616c7431",
+  hashHex: "c3e9aea9bf993e78dcc310ebccfcc11c49cf8f6b8f8c9e4c3b24706bbf5acdde",
+  iterations: 100_000,
+  isCustom: false,
+  unlocked: false,
+  failed: 0,
+  lockedUntilMs: 0,
+};
+
+function hexToBytes(hex: string): Uint8Array {
+  const arr = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < arr.length; i += 1) {
+    arr[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return arr;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function derivePbkdf2Sha256(password: string, saltHex: string, iterations: number): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const saltBytes = hexToBytes(saltHex);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: saltBytes.buffer as ArrayBuffer, iterations, hash: "SHA-256" },
+    key,
+    256
+  );
+  return new Uint8Array(bits);
+}
+
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export async function apiGetDevAuthStatus(): Promise<DevAuthStatus> {
+  if (!isTauriRuntime()) {
+    const locked = Math.max(0, Math.ceil((BROWSER_AUTH.lockedUntilMs - Date.now()) / 1000));
+    return {
+      unlocked: BROWSER_AUTH.unlocked,
+      is_custom_password: BROWSER_AUTH.isCustom,
+      locked_secs: locked,
+    };
+  }
+  return invoke<DevAuthStatus>("get_dev_auth_status");
+}
+
+export async function apiVerifyDevPassword(password: string): Promise<AuthVerifyResult> {
+  if (!isTauriRuntime()) {
+    const now = Date.now();
+    if (BROWSER_AUTH.lockedUntilMs > now) {
+      const secs = Math.ceil((BROWSER_AUTH.lockedUntilMs - now) / 1000);
+      return {
+        ok: false,
+        locked_secs: secs,
+        remaining_attempts: 0,
+        message: `Trop de tentatives. Réessaie dans ${secs} s.`,
+      };
+    }
+    if (password.length < 4 || password.length > 64 || hasControlChars(password)) {
+      return {
+        ok: false,
+        locked_secs: 0,
+        remaining_attempts: Math.max(0, 5 - BROWSER_AUTH.failed),
+        message: "Le mot de passe doit contenir entre 4 et 64 caractères valides.",
+      };
+    }
+    const derived = await derivePbkdf2Sha256(password, BROWSER_AUTH.saltHex, BROWSER_AUTH.iterations);
+    const expected = hexToBytes(BROWSER_AUTH.hashHex);
+    if (constantTimeEqual(derived, expected)) {
+      BROWSER_AUTH.unlocked = true;
+      BROWSER_AUTH.failed = 0;
+      BROWSER_AUTH.lockedUntilMs = 0;
+      return {
+        ok: true,
+        locked_secs: 0,
+        remaining_attempts: 5,
+        message: "Mode Développeur déverrouillé.",
+      };
+    }
+    BROWSER_AUTH.failed += 1;
+    if (BROWSER_AUTH.failed >= 5) {
+      BROWSER_AUTH.lockedUntilMs = now + 30_000;
+      return {
+        ok: false,
+        locked_secs: 30,
+        remaining_attempts: 0,
+        message: "Mot de passe incorrect. Accès bloqué pendant 30 s.",
+      };
+    }
+    const rem = 5 - BROWSER_AUTH.failed;
+    return {
+      ok: false,
+      locked_secs: 0,
+      remaining_attempts: rem,
+      message: `Mot de passe incorrect (${rem} essai(s) restant(s)).`,
+    };
+  }
+  return invoke<AuthVerifyResult>("verify_dev_password", { password });
+}
+
+export async function apiLockDevMode(): Promise<void> {
+  if (!isTauriRuntime()) {
+    BROWSER_AUTH.unlocked = false;
+    return;
+  }
+  await invoke("lock_dev_mode");
+}
+
+export async function apiChangeDevPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    if (!BROWSER_AUTH.unlocked) throw new Error("Déverrouille d'abord le Mode Développeur.");
+    if (newPassword.length < 4 || newPassword.length > 64 || hasControlChars(newPassword)) {
+      throw new Error("Le nouveau mot de passe doit contenir entre 4 et 64 caractères valides.");
+    }
+    const curDerived = await derivePbkdf2Sha256(currentPassword, BROWSER_AUTH.saltHex, BROWSER_AUTH.iterations);
+    if (!constantTimeEqual(curDerived, hexToBytes(BROWSER_AUTH.hashHex))) {
+      throw new Error("Le mot de passe actuel est incorrect.");
+    }
+    const salt = new Uint8Array(16);
+    crypto.getRandomValues(salt);
+    const saltHex = bytesToHex(salt);
+    const nextDerived = await derivePbkdf2Sha256(newPassword, saltHex, BROWSER_AUTH.iterations);
+    BROWSER_AUTH.saltHex = saltHex;
+    BROWSER_AUTH.hashHex = bytesToHex(nextDerived);
+    BROWSER_AUTH.isCustom = true;
+    return "Mot de passe mis à jour pour cet aperçu (PBKDF2-SHA256 salé).";
+  }
+  return invoke<string>("change_dev_password", { currentPassword, newPassword });
+}
+
+export async function apiGetBugRegistry(): Promise<BugRegistryPayload> {
+  if (!isTauriRuntime()) return FALLBACK_BUG_REGISTRY;
+  return invoke<BugRegistryPayload>("get_bug_registry");
+}
 
 export async function apiGetBotStatus(): Promise<BotStatusPayload> {
   if (!isTauriRuntime()) {

@@ -1,8 +1,10 @@
 export type BotRunState = "stopped" | "running" | "paused" | "error";
 
-export type NavTab = "overview" | "console" | "history" | "settings";
+export type NavTab = "overview" | "console" | "history" | "bugs" | "settings";
 
 export type LogLevel = "INFO" | "WARN" | "ERROR" | "DEBUG";
+
+export type BugStatus = "open" | "to_test" | "fixed";
 
 export interface BotStatusPayload {
   state: BotRunState;
@@ -37,6 +39,46 @@ export interface MatchRecord {
   stars_2plus: number;
   stars_3: number;
   synergies: string[];
+}
+
+export interface BugEntry {
+  id: string;
+  category: "board" | "shop" | "vision" | "equip_net" | string;
+  category_label: string;
+  status: BugStatus;
+  severity: "P0" | "P1" | "P2" | string;
+  title: string;
+  symptom: string;
+  occurrences: number;
+  last_seen: string;
+  fix_summary: string;
+  tech_ref: string;
+}
+
+export interface AuditSessionEntry {
+  timestamp: string;
+  label: string;
+  result: string;
+  notes: string;
+}
+
+export interface BugRegistryPayload {
+  updated_at: string;
+  bugs: BugEntry[];
+  sessions: AuditSessionEntry[];
+}
+
+export interface AuthVerifyResult {
+  ok: boolean;
+  locked_secs: number;
+  remaining_attempts: number;
+  message: string;
+}
+
+export interface DevAuthStatus {
+  unlocked: boolean;
+  is_custom_password: boolean;
+  locked_secs: number;
 }
 
 export interface BotConfig {

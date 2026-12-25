@@ -40,3 +40,4 @@ dashboard-tauri/src-tauri/target/
 dist_exe/
 merge-tactics-dashboard.exe
 config/dashboard_config.json
+config/dev_auth.json

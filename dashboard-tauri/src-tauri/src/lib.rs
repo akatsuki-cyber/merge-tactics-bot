@@ -1,5 +1,7 @@
 mod bot_process;
+mod bugs_reader;
 mod config_store;
+mod dev_auth;
 mod prereqs;
 mod stats_reader;
 
@@ -9,13 +11,16 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
 use bot_process::{BotRunState, BotRuntime, BotStatusPayload};
+use bugs_reader::BugRegistryPayload;
 use config_store::BotConfig;
+use dev_auth::{AuthVerifyResult, DevAuthState, DevAuthStatus};
 use prereqs::PrereqItem;
 use stats_reader::MatchRecord;
 
 struct AppState {
     runtime: Arc<Mutex<BotRuntime>>,
     config: Mutex<BotConfig>,
+    dev_auth: Mutex<DevAuthState>,
 }
 
 #[tauri::command]
@@ -129,6 +134,63 @@ fn get_match_history(
 }
 
 #[tauri::command]
+fn get_bug_registry(state: State<'_, AppState>) -> Result<BugRegistryPayload, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    Ok(bugs_reader::read_bug_registry(Path::new(&cfg.bot_root)))
+}
+
+#[tauri::command]
+fn get_dev_auth_status(state: State<'_, AppState>) -> Result<DevAuthStatus, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let mut auth = state.dev_auth.lock().map_err(|_| "Verrou auth corrompu".to_string())?;
+    Ok(auth.status(Path::new(&cfg.bot_root)))
+}
+
+#[tauri::command]
+fn verify_dev_password(
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<AuthVerifyResult, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let mut auth = state.dev_auth.lock().map_err(|_| "Verrou auth corrompu".to_string())?;
+    Ok(auth.verify_and_unlock(Path::new(&cfg.bot_root), &password))
+}
+
+#[tauri::command]
+fn lock_dev_mode(state: State<'_, AppState>) -> Result<(), String> {
+    let mut auth = state.dev_auth.lock().map_err(|_| "Verrou auth corrompu".to_string())?;
+    auth.lock();
+    Ok(())
+}
+
+#[tauri::command]
+fn change_dev_password(
+    state: State<'_, AppState>,
+    current_password: String,
+    new_password: String,
+) -> Result<String, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let mut auth = state.dev_auth.lock().map_err(|_| "Verrou auth corrompu".to_string())?;
+    auth.change_password(Path::new(&cfg.bot_root), &current_password, &new_password)
+}
+
+#[tauri::command]
 fn run_auto_audit(
     state: State<'_, AppState>,
     last_matches: Option<u32>,
@@ -211,6 +273,7 @@ pub fn run() {
         .manage(AppState {
             runtime: Arc::new(Mutex::new(BotRuntime::default())),
             config: Mutex::new(initial_cfg),
+            dev_auth: Mutex::new(DevAuthState::default()),
         })
         .invoke_handler(tauri::generate_handler![
             get_bot_status,
@@ -220,6 +283,11 @@ pub fn run() {
             resume_bot,
             check_prerequisites,
             get_match_history,
+            get_bug_registry,
+            get_dev_auth_status,
+            verify_dev_password,
+            lock_dev_mode,
+            change_dev_password,
             run_auto_audit,
             read_config,
             save_config,
