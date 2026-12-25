@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import {
   isPermissionGranted,
   requestPermission,
@@ -7,6 +7,7 @@ import {
 import {
   DEFAULT_CONFIG,
   MOCK_LOGS,
+  apiAddBugEntry,
   apiChangeDevPassword,
   apiCheckPrereqs,
   apiExportLogs,
@@ -18,11 +19,13 @@ import {
   apiOpenLogsFolder,
   apiPauseBot,
   apiReadConfig,
+  apiResetTabletScreen,
   apiResumeBot,
   apiRunAutoAudit,
   apiSaveConfig,
   apiStartBot,
   apiStopBot,
+  apiUpdateBugStatus,
   apiVerifyDevPassword,
   isTauriRuntime,
   subscribeBotEvents,
@@ -30,23 +33,30 @@ import {
 import type {
   AuditReport,
   BotConfig,
+  BotProgressPayload,
   BotStatusPayload,
   BugRegistryPayload,
+  BugStatus,
   DevAuthStatus,
   LogEntry,
   MatchRecord,
   NavTab,
+  NewBugInput,
   PrereqItem,
 } from "./lib/types";
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { DevAuthModal } from "./components/DevAuthModal";
+import { ToastBar, type ToastNotice } from "./components/ToastBar";
 import { PlayerView } from "./views/PlayerView";
 import { OverviewView } from "./views/OverviewView";
 import { ConsoleView } from "./views/ConsoleView";
-import { HistoryView } from "./views/HistoryView";
 import { BugsView } from "./views/BugsView";
 import { SettingsView } from "./views/SettingsView";
+
+const HistoryView = lazy(() =>
+  import("./views/HistoryView").then((m) => ({ default: m.HistoryView }))
+);
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
@@ -60,6 +70,7 @@ export function App() {
     started_at_ms: null,
     message: "Initialisation...",
   });
+  const [progress, setProgress] = useState<BotProgressPayload | null>(null);
   const [config, setConfig] = useState<BotConfig>(DEFAULT_CONFIG);
   const [prereqs, setPrereqs] = useState<PrereqItem[]>([]);
   const [history, setHistory] = useState<MatchRecord[]>([]);
@@ -72,6 +83,15 @@ export function App() {
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  const showToast = useCallback((kind: ToastNotice["kind"], text: string) => {
+    const id = Date.now();
+    setToast({ id, kind, text });
+    window.setTimeout(() => {
+      setToast((cur) => (cur?.id === id ? null : cur));
+    }, 4200);
+  }, []);
 
   const notifyWindows = useCallback(async (title: string, body: string) => {
     if (!isTauriRuntime()) return;
@@ -146,6 +166,18 @@ export function App() {
     };
   }, []);
 
+  // Silent background USB/ADB auto-detection every 5s while idle in the desktop app
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (status.state === "running" || status.state === "paused") return;
+    const id = window.setInterval(() => {
+      apiCheckPrereqs()
+        .then(setPrereqs)
+        .catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [status.state]);
+
   const handleToggleDevMode = useCallback(() => {
     if (devMode) {
       setDevMode(false);
@@ -174,7 +206,16 @@ export function App() {
     subscribeBotEvents({
       onStatus: (s) => {
         setStatus(s);
-        if (s.state === "stopped") refreshHistory();
+        if (s.state === "stopped") {
+          setProgress(null);
+          refreshHistory();
+          if (s.message.includes("terminée proprement")) {
+            showToast("ok", "Session terminée proprement — résolution restaurée.");
+          }
+        }
+      },
+      onProgress: (p) => {
+        setProgress(p);
       },
       onLog: (entry) => {
         setLogs((prev) => {
@@ -188,8 +229,11 @@ export function App() {
       onError: (msg) => {
         setErrorBanner(msg);
         if (config.notify_on_error) {
-          notifyWindows("Merge Tactics Bot — Erreur", msg);
+          notifyWindows("Merge Tactics Control — Erreur", msg);
         }
+      },
+      onBugsUpdated: (reg) => {
+        setBugRegistry(reg);
       },
     }).then((un) => {
       cleanup = un;
@@ -197,7 +241,7 @@ export function App() {
     return () => {
       if (cleanup) cleanup();
     };
-  }, [config.notify_on_error, notifyWindows, refreshHistory]);
+  }, [config.notify_on_error, notifyWindows, refreshHistory, showToast]);
 
   const handleStart = async () => {
     setBusy(true);
@@ -205,6 +249,13 @@ export function App() {
     try {
       const st = await apiStartBot(config);
       setStatus(st);
+      setProgress({
+        match_current: 1,
+        match_total: config.default_matches,
+        round: 0,
+        phase: "starting",
+        hp: null,
+      });
     } catch (e) {
       setErrorBanner(String(e));
     } finally {
@@ -215,8 +266,11 @@ export function App() {
   const handleStop = async () => {
     setBusy(true);
     try {
-      setStatus(await apiStopBot());
+      const st = await apiStopBot();
+      setStatus(st);
+      setProgress(null);
       await refreshHistory();
+      showToast("info", st.message);
     } catch (e) {
       setErrorBanner(String(e));
     } finally {
@@ -228,6 +282,7 @@ export function App() {
     setBusy(true);
     try {
       setStatus(await apiPauseBot());
+      showToast("info", "Bot mis en pause.");
     } finally {
       setBusy(false);
     }
@@ -237,6 +292,19 @@ export function App() {
     setBusy(true);
     try {
       setStatus(await apiResumeBot());
+      showToast("ok", "Bot relancé.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetScreen = async () => {
+    setBusy(true);
+    try {
+      const msg = await apiResetTabletScreen();
+      showToast("ok", msg);
+    } catch (e) {
+      showToast("error", String(e));
     } finally {
       setBusy(false);
     }
@@ -248,6 +316,8 @@ export function App() {
     try {
       const rep = await apiRunAutoAudit(5);
       setAuditReport(rep);
+      await refreshBugRegistry();
+      showToast("ok", "Auto-Audit terminé et synchronisé avec Historique Bugs.");
     } catch (e) {
       setErrorBanner(String(e));
     } finally {
@@ -263,6 +333,17 @@ export function App() {
     return path;
   };
 
+  const handleUpdateBotRoot = async (nextRoot: string) => {
+    try {
+      await handleSaveConfig({ ...config, bot_root: nextRoot });
+      await refreshBugRegistry();
+      await refreshHistory();
+      showToast("ok", "Dossier du bot mis à jour.");
+    } catch (e) {
+      showToast("error", String(e));
+    }
+  };
+
   const handlePlayerMatchesChange = (n: number) => {
     const clamped = Math.max(0, Math.min(999, Math.trunc(n)));
     const next = { ...config, default_matches: clamped };
@@ -273,11 +354,23 @@ export function App() {
   const handleChangeDevPassword = async (curPw: string, newPw: string) => {
     const msg = await apiChangeDevPassword(curPw, newPw);
     await refreshAuthStatus();
+    showToast("ok", "Mot de passe Mode Développeur mis à jour.");
     return msg;
   };
 
+  const handleUpdateBugStatus = async (bugId: string, nextStatus: BugStatus) => {
+    const updated = await apiUpdateBugStatus(bugId, nextStatus);
+    setBugRegistry(updated);
+  };
+
+  const handleAddBug = async (input: NewBugInput) => {
+    const updated = await apiAddBugEntry(input);
+    setBugRegistry(updated);
+  };
+
   const errorCount = logs.filter((l) => l.level === "ERROR").length;
-  const pendingBugCount = bugRegistry.bugs.filter((b) => b.status !== "fixed").length;
+  const openBugCount = bugRegistry.bugs.filter((b) => b.status === "open").length;
+  const toTestBugCount = bugRegistry.bugs.filter((b) => b.status === "to_test").length;
 
   return (
     <div className={`flex h-screen flex-col bg-canvas text-ink ${config.high_contrast ? "high-contrast" : ""}`}>
@@ -291,24 +384,30 @@ export function App() {
           setAuthModalOpen(false);
           setDevMode(true);
           refreshAuthStatus();
+          showToast("ok", "Mode Développeur déverrouillé.");
         }}
       />
+
+      <ToastBar toast={toast} onDismiss={() => setToast(null)} />
 
       {!devMode ? (
         <main className="flex-1 overflow-y-auto p-6">
           <PlayerView
             status={status}
+            progress={progress}
             config={config}
             prereqs={prereqs}
             history={history}
             busy={busy}
             errorBanner={errorBanner}
             onMatchesChange={handlePlayerMatchesChange}
+            onUpdateBotRoot={handleUpdateBotRoot}
             onStart={handleStart}
             onPause={handlePause}
             onResume={handleResume}
             onStop={handleStop}
             onRefreshPrereqs={refreshPrereqs}
+            onResetScreen={handleResetScreen}
             onOpenDevMode={handleToggleDevMode}
           />
         </main>
@@ -319,7 +418,8 @@ export function App() {
             onSelect={setTab}
             botState={status.state}
             errorCount={errorCount}
-            pendingBugCount={pendingBugCount}
+            openBugCount={openBugCount}
+            toTestBugCount={toTestBugCount}
             onOpenLogs={() => apiOpenLogsFolder().catch(() => {})}
           />
           <main className="flex-1 overflow-y-auto p-5">
@@ -344,8 +444,25 @@ export function App() {
             {tab === "console" && (
               <ConsoleView logs={logs} onClear={() => setLogs([])} onExport={apiExportLogs} />
             )}
-            {tab === "history" && <HistoryView history={history} onRefresh={refreshHistory} />}
-            {tab === "bugs" && <BugsView registry={bugRegistry} onRefresh={refreshBugRegistry} />}
+            {tab === "history" && (
+              <Suspense
+                fallback={
+                  <div className="p-8 text-center text-xs text-inkMuted">
+                    Chargement des graphiques...
+                  </div>
+                }
+              >
+                <HistoryView history={history} onRefresh={refreshHistory} />
+              </Suspense>
+            )}
+            {tab === "bugs" && (
+              <BugsView
+                registry={bugRegistry}
+                onRefresh={refreshBugRegistry}
+                onUpdateStatus={handleUpdateBugStatus}
+                onAddBug={handleAddBug}
+              />
+            )}
             {tab === "settings" && (
               <SettingsView
                 config={config}

@@ -15,7 +15,7 @@ from core.board_state import DetectedUnit
 from core.flight_recorder import FlightRecorder
 from core.strategy import RunState
 from core.yolo_vision import PerceivedUnit
-from utils.auto_audit import audit_matches, format_report
+from utils.auto_audit import audit_matches, format_report, sync_bugs_registry
 
 
 class TestFlightRecorderAndAudit(unittest.TestCase):
@@ -193,6 +193,61 @@ class TestFlightRecorderAndAudit(unittest.TestCase):
         fixes = bm._resync_board_map_before_positioning(screen=object(), state=state)
         self.assertEqual(fixes, 1)
         self.assertEqual(state.board_map[(3, 0)], "princess")
+
+    def test_sync_bugs_registry_idempotent_and_reopens_fixed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg_path = os.path.join(tmp, "bugs_registry.json")
+            seed = {
+                "updated_at": "2026-12-25 19:00",
+                "bugs": [
+                    {
+                        "id": "BRD-01",
+                        "category": "board",
+                        "category_label": "Plateau & Swaps",
+                        "status": "fixed",
+                        "severity": "P0",
+                        "title": "Boucle deploy",
+                        "symptom": "Boucle",
+                        "occurrences": 6,
+                        "last_seen": "25/12 18:05",
+                        "fix_summary": "Fix",
+                        "tech_ref": "core/board_manager.py",
+                    }
+                ],
+                "sessions": [],
+            }
+            with open(reg_path, "w", encoding="utf-8") as f:
+                json.dump(seed, f)
+
+            report = {
+                "matches": [{"match_id": "m_new_01", "final_place": 2}],
+                "findings": [
+                    {"code": "DEPLOY_BOUNCE_LOOP", "match_id": "m_new_01", "round": 5},
+                    {"code": "DEPLOY_BOUNCE_LOOP", "match_id": "m_new_01", "round": 6},
+                ],
+            }
+
+            updated, n_new, touched = sync_bugs_registry(report, registry_path=reg_path)
+            self.assertTrue(updated)
+            self.assertEqual(n_new, 1)
+            self.assertEqual(touched, ["BRD-01"])
+
+            with open(reg_path, encoding="utf-8") as f:
+                after = json.load(f)
+            # Incremented once per match (+1, not +2), reopened fixed -> open, session added
+            self.assertEqual(after["bugs"][0]["occurrences"], 7)
+            self.assertEqual(after["bugs"][0]["status"], "open")
+            self.assertEqual(len(after["sessions"]), 1)
+            self.assertIn("m_new_01", after["synced_match_ids"])
+
+            # Running sync again on the same match is a strict no-op (idempotent)
+            updated2, n_new2, touched2 = sync_bugs_registry(report, registry_path=reg_path)
+            self.assertFalse(updated2)
+            self.assertEqual(n_new2, 0)
+            self.assertEqual(touched2, [])
+            with open(reg_path, encoding="utf-8") as f:
+                after2 = json.load(f)
+            self.assertEqual(after2["bugs"][0]["occurrences"], 7)
 
 
 if __name__ == "__main__":

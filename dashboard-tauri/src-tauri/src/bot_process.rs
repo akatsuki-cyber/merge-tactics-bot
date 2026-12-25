@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
-use crate::config_store::{resolve_python_exe, BotConfig, validate_config};
+use crate::config_store::{resolve_python_exe, validate_config, BotConfig};
 use crate::stats_reader::parse_summary_line;
 
 #[cfg(target_os = "windows")]
@@ -33,6 +34,15 @@ pub struct BotStatusPayload {
     pub pid: Option<u32>,
     pub started_at_ms: Option<u64>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BotProgressPayload {
+    pub match_current: u32,
+    pub match_total: u32,
+    pub round: u32,
+    pub phase: String,
+    pub hp: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +114,61 @@ fn classify_log_line(raw: &str) -> (String, String, String) {
     (level.to_string(), tag, raw.to_string())
 }
 
+fn parse_progress_line(line: &str) -> Option<BotProgressPayload> {
+    let idx = line.find("[PROGRESS]")?;
+    let rest = &line[idx + "[PROGRESS]".len()..];
+    let mut match_current = 0u32;
+    let mut match_total = 0u32;
+    let mut round = 0u32;
+    let mut phase = "lobby".to_string();
+    let mut hp: Option<u32> = None;
+
+    for tok in rest.split_whitespace() {
+        if let Some(v) = tok.strip_prefix("match=") {
+            if let Some((a, b)) = v.split_once('/') {
+                match_current = a.parse().unwrap_or(0);
+                match_total = b.parse().unwrap_or(0);
+            }
+        } else if let Some(v) = tok.strip_prefix("round=") {
+            round = v.parse().unwrap_or(0);
+        } else if let Some(v) = tok.strip_prefix("phase=") {
+            phase = v.to_string();
+        } else if let Some(v) = tok.strip_prefix("hp=") {
+            hp = v.parse().ok();
+        }
+    }
+
+    Some(BotProgressPayload {
+        match_current,
+        match_total,
+        round,
+        phase,
+        hp,
+    })
+}
+
+pub fn reset_tablet_resolution() -> Result<String, String> {
+    let mut cmd = Command::new("adb");
+    cmd.args(["shell", "wm", "size", "reset"]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Impossible d'exécuter adb : {e}"))?;
+    if out.status.success() {
+        Ok("Résolution de la tablette réinitialisée (wm size reset).".to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!("Échec wm size reset : {}", err.trim()))
+    }
+}
+
+pub fn cleanup_control_flags(bot_root: &Path) {
+    let logs = bot_root.join("logs");
+    let _ = fs::remove_file(logs.join(".pause"));
+    let _ = fs::remove_file(logs.join(".stop"));
+}
+
 pub fn spawn_bot(
     app: AppHandle,
     runtime_arc: Arc<Mutex<BotRuntime>>,
@@ -119,10 +184,15 @@ pub fn spawn_bot(
 
     {
         let rt = runtime_arc.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
-        if rt.child.is_some() && rt.status.state == BotRunState::Running {
+        if rt.child.is_some()
+            && matches!(rt.status.state, BotRunState::Running | BotRunState::Paused)
+        {
             return Err("Le bot est déjà en cours d'exécution.".into());
         }
     }
+
+    // Clear stale pause/stop flags before launching a fresh session
+    cleanup_control_flags(bot_root);
 
     let py = resolve_python_exe(bot_root);
     let mut cmd = Command::new(&py);
@@ -174,6 +244,16 @@ pub fn spawn_bot(
         rt.status = status.clone();
     }
     let _ = app.emit("bot:status", &status);
+    let _ = app.emit(
+        "bot:progress",
+        &BotProgressPayload {
+            match_current: 0,
+            match_total: cfg.default_matches,
+            round: 0,
+            phase: "starting".into(),
+            hp: None,
+        },
+    );
 
     // Stream stdout
     if let Some(out_stream) = stdout {
@@ -199,6 +279,11 @@ pub fn spawn_bot(
                     message: msg.clone(),
                 };
                 let _ = app_c.emit("bot:log", &ev);
+                if line.contains("[PROGRESS]") {
+                    if let Some(prog) = parse_progress_line(&line) {
+                        let _ = app_c.emit("bot:progress", &prog);
+                    }
+                }
                 if line.contains("[SUMMARY]") {
                     if let Some(rec) = parse_summary_line(&line, seq as usize) {
                         let _ = app_c.emit("bot:match_summary", &rec);
@@ -245,8 +330,9 @@ pub fn spawn_bot(
     // Monitor process exit
     let app_w = app.clone();
     let rt_w = runtime_arc.clone();
+    let bot_root_owned = bot_root.to_path_buf();
     thread::spawn(move || loop {
-        thread::sleep(std::time::Duration::from_millis(400));
+        thread::sleep(Duration::from_millis(400));
         let exited: Option<Option<i32>> = {
             let mut rt = match rt_w.lock() {
                 Ok(g) => g,
@@ -269,15 +355,18 @@ pub fn spawn_bot(
             }
         };
         if let Some(code) = exited {
+            cleanup_control_flags(&bot_root_owned);
             let final_status = if code == Some(0) {
                 BotStatusPayload {
                     state: BotRunState::Stopped,
                     pid: None,
                     started_at_ms: None,
-                    message: "Session terminée proprement (exit 0)".into(),
+                    message: "Session terminée proprement (résolution restaurée)".into(),
                 }
             } else {
-                let msg = format!("Processus interrompu (code={code:?})");
+                // Safety fallback: ensure tablet resolution is restored after an abnormal exit
+                let _ = reset_tablet_resolution();
+                let msg = format!("Processus interrompu (code={code:?}) · écran restauré");
                 let _ = app_w.emit("bot:error", &msg);
                 BotStatusPayload {
                     state: BotRunState::Error,
@@ -300,35 +389,87 @@ pub fn spawn_bot(
 pub fn stop_bot(
     app: &AppHandle,
     runtime_arc: &Arc<Mutex<BotRuntime>>,
+    bot_root: &Path,
 ) -> Result<BotStatusPayload, String> {
-    let pid_opt = {
+    // 1. Signal cooperative graceful stop first (remove .pause so paused bot wakes immediately)
+    let logs = bot_root.join("logs");
+    let _ = fs::create_dir_all(&logs);
+    let _ = fs::remove_file(logs.join(".pause"));
+    let _ = fs::write(logs.join(".stop"), "stop");
+
+    // 2. Wait up to 3.5s for run_tablet.py to exit cleanly and run its own restore_resolution()
+    let mut graceful_pid: Option<u32> = None;
+    let mut exited_cleanly = false;
+    for _ in 0..35 {
+        let check = {
+            let mut rt = runtime_arc.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
+            if let Some(ref mut ch) = rt.child {
+                graceful_pid = Some(ch.id());
+                match ch.try_wait() {
+                    Ok(Some(_)) => {
+                        rt.child = None;
+                        Some(true)
+                    }
+                    Ok(None) => Some(false),
+                    Err(_) => {
+                        rt.child = None;
+                        Some(true)
+                    }
+                }
+            } else {
+                None
+            }
+        };
+        match check {
+            None => {
+                exited_cleanly = true;
+                break;
+            }
+            Some(true) => {
+                exited_cleanly = true;
+                break;
+            }
+            Some(false) => {
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    // 3. Hard kill fallback if still alive + guaranteed `adb shell wm size reset`
+    let mut forced = false;
+    if !exited_cleanly {
         let mut rt = runtime_arc.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
         if let Some(ref mut ch) = rt.child {
             let pid = ch.id();
+            graceful_pid = Some(pid);
+            forced = true;
             #[cfg(target_os = "windows")]
             {
                 let mut killer = Command::new("taskkill");
                 killer
-                    .args(["/PID", &pid.to_string(), "/T"])
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
                     .creation_flags(CREATE_NO_WINDOW);
                 let _ = killer.status();
             }
             let _ = ch.kill();
             let _ = ch.wait();
             rt.child = None;
-            Some(pid)
-        } else {
-            None
         }
-    };
+    }
+
+    cleanup_control_flags(bot_root);
+    if forced {
+        let _ = reset_tablet_resolution();
+    }
 
     let status = BotStatusPayload {
         state: BotRunState::Stopped,
         pid: None,
         started_at_ms: None,
-        message: match pid_opt {
-            Some(p) => format!("Bot arrêté (PID {p})"),
-            None => "Déjà arrêté".into(),
+        message: match (graceful_pid, forced) {
+            (Some(p), false) => format!("Bot arrêté proprement (PID {p}) · résolution restaurée"),
+            (Some(p), true) => format!("Bot arrêté (PID {p}) · résolution restaurée"),
+            (None, _) => "Déjà arrêté".into(),
         },
     };
     if let Ok(mut rt) = runtime_arc.lock() {

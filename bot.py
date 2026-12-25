@@ -66,6 +66,10 @@ SEARCH_RETRY_SECONDS = 8.0
 DEPLOY_WAIT = 0.20
 BATTLE_POLL_WAIT = 0.26
 
+# Dashboard IPC control flags (read live by MergeTacticsBot.run)
+PAUSE_FLAG_PATH = os.path.join("logs", ".pause")
+STOP_FLAG_PATH = os.path.join("logs", ".stop")
+
 # Center of the bottom-right elixir drop badge (flying orbs travel here after tap)
 ELIXIR_BADGE_CENTER = (
     (ELIXIR_RECT[0] + ELIXIR_RECT[2]) // 2,
@@ -951,11 +955,34 @@ class MergeTacticsBot:
                 self._pending_round_record["all_hps"] = list(all_hps)
         return summary
 
+    def _emit_progress(self, matches_done, max_matches, phase):
+        """Emit a compact structured [PROGRESS] log line on state transitions for live dashboards."""
+        st = self.game_logic.run_state
+        cur_match = matches_done + (1 if phase in ("deploy", "battle") else 0)
+        sig = (cur_match, max_matches or 0, st.round_num, phase, st.current_hp)
+        if getattr(self, "_last_progress_sig", None) == sig:
+            return
+        self._last_progress_sig = sig
+        logger.info(
+            f"[PROGRESS] match={cur_match}/{max_matches or 0} "
+            f"round={st.round_num} phase={phase} hp={st.current_hp}"
+        )
+
     def run(self, auto_search=True, duration=None, max_matches=None):
         deadline = time.time() + duration if duration else None
         last_search = 0.0
         matches_done = 0
         match_started = False
+        was_paused = False
+        self._last_progress_sig = None
+
+        # Clear any stale stop flag left over from a previous run
+        try:
+            if os.path.isfile(STOP_FLAG_PATH):
+                os.remove(STOP_FLAG_PATH)
+        except OSError:
+            pass
+
         logger.info(
             "[BOT] running"
             + (" (auto search)" if auto_search else "")
@@ -966,6 +993,25 @@ class MergeTacticsBot:
             if deadline and time.time() >= deadline:
                 logger.info("[BOT] duration reached, stopping")
                 break
+
+            if os.path.isfile(STOP_FLAG_PATH):
+                try:
+                    os.remove(STOP_FLAG_PATH)
+                except OSError:
+                    pass
+                logger.info("[BOT] stop signal received (logs/.stop), exiting cleanly")
+                break
+
+            if os.path.isfile(PAUSE_FLAG_PATH):
+                if not was_paused:
+                    was_paused = True
+                    logger.info("[BOT] paused (logs/.pause) — waiting for resume")
+                    self._emit_progress(matches_done, max_matches, "paused")
+                time.sleep(0.4)
+                continue
+            elif was_paused:
+                was_paused = False
+                logger.info("[BOT] resumed")
 
             try:
                 screen = self.adb.screenshot()
@@ -1024,6 +1070,7 @@ class MergeTacticsBot:
             if phase == "deploy":
                 match_started = True
                 self._idle_non_match_since = None
+                self._emit_progress(matches_done, max_matches, "deploy")
                 if self._last_phase == "battle":
                     hp = self.game_logic.reader.player_hp(screen)
                     self._flush_pending_round(hp_end=hp if hp is not None else self.game_logic.run_state.current_hp)
@@ -1260,6 +1307,7 @@ class MergeTacticsBot:
             elif phase == "battle":
                 match_started = True
                 self._idle_non_match_since = None
+                self._emit_progress(matches_done, max_matches, "battle")
                 self._last_phase = "battle"
                 self._deploy_played = False
                 self._deploy_done_elixir = None
@@ -1277,6 +1325,7 @@ class MergeTacticsBot:
 
             else:
                 # Lobby, results, or transition screen
+                self._emit_progress(matches_done, max_matches, "lobby")
                 stop_here = (
                     match_started
                     and max_matches is not None

@@ -25,7 +25,10 @@ export function Titlebar({ devMode, onToggleDevMode }: TitlebarProps) {
     >
       <div data-tauri-drag-region className="flex items-center gap-2 text-xs text-inkMuted">
         <Shield className="h-3.5 w-3.5 text-accent" />
-        <span className="font-semibold text-ink tracking-tight">Merge Tactics Bot</span>
+        <span className="font-semibold text-ink tracking-tight">Merge Tactics Control</span>
+        <span className="rounded border border-borderSubtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-inkMuted">
+          v1.0
+        </span>
         <span className="rounded border border-borderSubtle bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-inkMuted">
           {devMode ? "Mode Développeur" : "Saison 12"}
         </span>

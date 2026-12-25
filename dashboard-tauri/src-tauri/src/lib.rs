@@ -8,10 +8,10 @@ mod stats_reader;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 use bot_process::{BotRunState, BotRuntime, BotStatusPayload};
-use bugs_reader::BugRegistryPayload;
+use bugs_reader::{BugRegistryPayload, NewBugInput};
 use config_store::BotConfig;
 use dev_auth::{AuthVerifyResult, DevAuthState, DevAuthStatus};
 use prereqs::PrereqItem;
@@ -19,7 +19,7 @@ use stats_reader::MatchRecord;
 
 struct AppState {
     runtime: Arc<Mutex<BotRuntime>>,
-    config: Mutex<BotConfig>,
+    config: Arc<Mutex<BotConfig>>,
     dev_auth: Mutex<DevAuthState>,
 }
 
@@ -54,7 +54,17 @@ fn start_bot(
 
 #[tauri::command]
 fn stop_bot(app: AppHandle, state: State<'_, AppState>) -> Result<BotStatusPayload, String> {
-    bot_process::stop_bot(&app, &state.runtime)
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    bot_process::stop_bot(&app, &state.runtime, Path::new(&cfg.bot_root))
+}
+
+#[tauri::command]
+fn reset_tablet_screen() -> Result<String, String> {
+    bot_process::reset_tablet_resolution()
 }
 
 #[tauri::command]
@@ -74,7 +84,7 @@ fn pause_bot(app: AppHandle, state: State<'_, AppState>) -> Result<BotStatusPayl
         let mut rt = state.runtime.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
         if rt.status.state == BotRunState::Running {
             rt.status.state = BotRunState::Paused;
-            rt.status.message = "En pause (fin de manche / recherche suspendue)".into();
+            rt.status.message = "En pause (actions suspendues jusqu'à la reprise)".into();
         }
         rt.status.clone()
     };
@@ -141,6 +151,51 @@ fn get_bug_registry(state: State<'_, AppState>) -> Result<BugRegistryPayload, St
         .map_err(|_| "Verrou config corrompu".to_string())?
         .clone();
     Ok(bugs_reader::read_bug_registry(Path::new(&cfg.bot_root)))
+}
+
+#[tauri::command]
+fn update_bug_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bug_id: String,
+    new_status: String,
+) -> Result<BugRegistryPayload, String> {
+    {
+        let auth = state.dev_auth.lock().map_err(|_| "Verrou auth corrompu".to_string())?;
+        if !auth.unlocked {
+            return Err("Déverrouille le Mode Développeur pour modifier le registre.".to_string());
+        }
+    }
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let updated = bugs_reader::update_bug_status(Path::new(&cfg.bot_root), &bug_id, &new_status)?;
+    let _ = app.emit("bugs:updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+fn add_bug_entry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: NewBugInput,
+) -> Result<BugRegistryPayload, String> {
+    {
+        let auth = state.dev_auth.lock().map_err(|_| "Verrou auth corrompu".to_string())?;
+        if !auth.unlocked {
+            return Err("Déverrouille le Mode Développeur pour ajouter un bug.".to_string());
+        }
+    }
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let updated = bugs_reader::add_bug_entry(Path::new(&cfg.bot_root), &input)?;
+    let _ = app.emit("bugs:updated", &updated);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -267,23 +322,61 @@ fn open_logs_folder(state: State<'_, AppState>) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_cfg = config_store::load_config();
+    let start_minimized = initial_cfg.start_minimized;
+    let config_arc = Arc::new(Mutex::new(initial_cfg));
+    let runtime_arc = Arc::new(Mutex::new(BotRuntime::default()));
+    let watcher_cfg = config_arc.clone();
+    let close_cfg = config_arc.clone();
+    let close_rt = runtime_arc.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
-            runtime: Arc::new(Mutex::new(BotRuntime::default())),
-            config: Mutex::new(initial_cfg),
+            runtime: runtime_arc,
+            config: config_arc,
             dev_auth: Mutex::new(DevAuthState::default()),
+        })
+        .setup(move |app| {
+            bugs_reader::start_bug_watcher(app.handle().clone(), watcher_cfg.clone());
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.minimize();
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { .. } = event {
+                let has_child = close_rt
+                    .lock()
+                    .map(|rt| rt.child.is_some())
+                    .unwrap_or(false);
+                if has_child {
+                    let bot_root = close_cfg
+                        .lock()
+                        .map(|c| c.bot_root.clone())
+                        .unwrap_or_else(|_| ".".to_string());
+                    let _ = bot_process::stop_bot(
+                        window.app_handle(),
+                        &close_rt,
+                        Path::new(&bot_root),
+                    );
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_bot_status,
             start_bot,
             stop_bot,
+            reset_tablet_screen,
             pause_bot,
             resume_bot,
             check_prerequisites,
             get_match_history,
             get_bug_registry,
+            update_bug_status,
+            add_bug_entry,
             get_dev_auth_status,
             verify_dev_password,
             lock_dev_mode,

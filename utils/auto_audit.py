@@ -15,6 +15,7 @@ Usage:
 
 import argparse
 from collections import Counter, defaultdict
+from datetime import datetime
 import json
 import os
 import sys
@@ -25,6 +26,26 @@ from config.logging_config import ROUND_LOG_FILE
 from config.target_comp import _TIER_OF
 from config.unit_roles import troop_role
 from core.flight_recorder import DEFAULT_RECORDER_DIR
+
+DEFAULT_BUGS_REGISTRY_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "data",
+    "bugs_registry.json",
+)
+
+# Maps deterministic auto_audit finding codes to canonical bug IDs in data/bugs_registry.json
+_FINDING_TO_BUG_ID = {
+    "DEPLOY_BOUNCE_LOOP": "BRD-01",
+    "SWAP_FAIL_OR_MAP_DRIFT": "BRD-04",
+    "RANGED_ON_FRONTLINE": "BRD-04",
+    "MISSED_GREEN_ARROW": "SHP-01",
+    "WASTED_ELIXIR_END": "SHP-02",
+    "DEAD_BENCH_ROTTING": "SHP-02",
+    "SLOW_SELL_BOTTLENECK": "SHP-03",
+    "STATE_COPIES_DRIFT": "VIS-04",
+    "BAD_ITEM_BEARER": "EQP-01",
+    "NET_OR_IDLE_STALL": "NET-01",
+}
 
 # Severity order & estimated trophy impact weights for prioritization
 _SEV_RANK = {"P0": 0, "P1": 1, "P2": 2}
@@ -554,6 +575,91 @@ def format_report(report):
     return "\n".join(lines)
 
 
+def sync_bugs_registry(report, registry_path=DEFAULT_BUGS_REGISTRY_PATH, session_label=None):
+    """Idempotently sync new audited matches into `data/bugs_registry.json` (atomic write).
+
+    - Tracks `synced_match_ids` so re-running auto-audit on the same matches never double-counts.
+    - Increments each triggered bug ID at most +1 per newly audited match and updates `last_seen`.
+    - Reopens a previously `fixed` bug to `open` if it recurs on a newly audited match.
+    - Prepends a concise session summary row to `sessions`.
+    Returns `(updated_bool, new_match_count, touched_bug_ids)`.
+    """
+    if not registry_path or not os.path.isfile(registry_path):
+        return False, 0, []
+
+    with open(registry_path, encoding="utf-8") as f:
+        reg = json.load(f)
+
+    synced = list(reg.get("synced_match_ids") or [])
+    synced_set = set(synced)
+    matches = report.get("matches") or []
+    new_matches = [m for m in matches if m.get("match_id") and m["match_id"] not in synced_set]
+    if not new_matches:
+        return False, 0, []
+
+    new_ids = {m["match_id"] for m in new_matches}
+    now = datetime.now()
+    full_ts = now.strftime("%Y-%m-%d %H:%M")
+    short_ts = now.strftime("%d/%m %H:%M")
+
+    # Count distinct newly audited matches hitting each bug_id
+    bug_hits = defaultdict(set)
+    for finding in report.get("findings") or ():
+        mid = finding.get("match_id")
+        if mid not in new_ids:
+            continue
+        bug_id = _FINDING_TO_BUG_ID.get(finding.get("code"))
+        if bug_id:
+            bug_hits[bug_id].add(mid)
+
+    touched = []
+    for bug in reg.get("bugs") or ():
+        bid = bug.get("id")
+        hits = len(bug_hits.get(bid, ()))
+        if hits > 0:
+            bug["occurrences"] = int(bug.get("occurrences", 0)) + hits
+            bug["last_seen"] = short_ts
+            if bug.get("status") == "fixed":
+                bug["status"] = "open"
+            touched.append(bid)
+
+    places = [m["final_place"] for m in new_matches if m.get("final_place") in (1, 2, 3, 4)]
+    top1 = sum(1 for p in places if p == 1)
+    top2 = sum(1 for p in places if p <= 2)
+    res_str = (
+        f"{top1} Top 1 · {top2} Top 2 ({round(100 * top2 / len(places))} %)"
+        if places
+        else f"{len(new_matches)} match(s) audité(s)"
+    )
+    notes = (
+        f"Auto-Audit : bugs détectés ({', '.join(sorted(touched))})"
+        if touched
+        else "Auto-Audit : 0 violation détectée"
+    )
+    sessions = list(reg.get("sessions") or [])
+    sessions.insert(
+        0,
+        {
+            "timestamp": short_ts,
+            "label": session_label or f"Auto-Audit ({len(new_matches)} matchs)",
+            "result": res_str,
+            "notes": notes,
+        },
+    )
+    reg["sessions"] = sessions[:50]
+
+    for m in new_matches:
+        synced.append(m["match_id"])
+    reg["synced_match_ids"] = synced[-200:]
+    reg["updated_at"] = full_ts
+
+    tmp_path = f"{registry_path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(reg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, registry_path)
+    return True, len(new_matches), sorted(touched)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Automated invariant & visual flight-recorder auditor")
     parser.add_argument("--last", type=int, default=5, help="Audit the last N matches (default: 5)")
@@ -561,6 +667,17 @@ def main():
     parser.add_argument("--rounds-log", type=str, default=ROUND_LOG_FILE)
     parser.add_argument("--recorder-dir", type=str, default=DEFAULT_RECORDER_DIR)
     parser.add_argument("--json", action="store_true", help="Print JSON output")
+    parser.add_argument(
+        "--sync-bugs",
+        action="store_true",
+        help="Sync newly audited matches and triggered bugs into data/bugs_registry.json",
+    )
+    parser.add_argument(
+        "--bugs-registry",
+        type=str,
+        default=DEFAULT_BUGS_REGISTRY_PATH,
+        help="Path to bugs_registry.json when --sync-bugs is enabled",
+    )
     parser.add_argument(
         "--out",
         type=str,
@@ -576,6 +693,8 @@ def main():
         last_matches=args.last,
         match_id=args.match,
     )
+    if args.sync_bugs:
+        sync_bugs_registry(report, registry_path=args.bugs_registry)
     if args.out:
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
         with open(args.out, "w", encoding="utf-8") as f:

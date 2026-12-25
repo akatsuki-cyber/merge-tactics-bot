@@ -1,5 +1,5 @@
 @echo off
-cd /d "%~dp0"
+cd /d "%~dp0.."
 echo === Merge Tactics Bot (Tablette - Mode Continu - Roi Royal) ===
 echo Appuie sur Ctrl+C pour arreter proprement et restaurer la resolution.
 echo.
