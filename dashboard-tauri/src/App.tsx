@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { motion, MotionConfig } from "motion/react";
 import {
   isPermissionGranted,
   requestPermission,
@@ -30,6 +31,8 @@ import {
   isTauriRuntime,
   subscribeBotEvents,
 } from "./lib/tauri";
+import { SPRING_SHEET } from "./lib/motion";
+import { playCue } from "./lib/sound";
 import type {
   AuditReport,
   BotConfig,
@@ -37,6 +40,7 @@ import type {
   BotStatusPayload,
   BugRegistryPayload,
   BugStatus,
+  BusyAction,
   DevAuthStatus,
   LogEntry,
   MatchRecord,
@@ -57,6 +61,14 @@ import { SettingsView } from "./views/SettingsView";
 const HistoryView = lazy(() =>
   import("./views/HistoryView").then((m) => ({ default: m.HistoryView }))
 );
+
+const TAB_BY_KEY: Record<string, NavTab> = {
+  "1": "overview",
+  "2": "console",
+  "3": "history",
+  "4": "bugs",
+  "5": "settings",
+};
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
@@ -81,16 +93,23 @@ export function App() {
   });
   const [logs, setLogs] = useState<LogEntry[]>(() => (isTauriRuntime() ? [] : MOCK_LOGS));
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [toast, setToast] = useState<ToastNotice | null>(null);
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
-  const showToast = useCallback((kind: ToastNotice["kind"], text: string) => {
-    const id = Date.now();
-    setToast({ id, kind, text });
-    window.setTimeout(() => {
-      setToast((cur) => (cur?.id === id ? null : cur));
-    }, 4200);
+  const showToast = useCallback(
+    (kind: ToastNotice["kind"], text: string, action?: ToastNotice["action"]) => {
+      const id = Date.now() + Math.floor(Math.random() * 1000);
+      setToasts((prev) => [...prev.slice(-2), { id, kind, text, action }]);
+      window.setTimeout(() => {
+        setToasts((cur) => cur.filter((t) => t.id !== id));
+      }, action ? 5500 : 4200);
+    },
+    []
+  );
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((cur) => cur.filter((t) => t.id !== id));
   }, []);
 
   const notifyWindows = useCallback(async (title: string, body: string) => {
@@ -184,22 +203,28 @@ export function App() {
       apiLockDevMode()
         .then(refreshAuthStatus)
         .catch(() => {});
+      showToast("info", "Mode Développeur verrouillé.");
     } else {
       setAuthModalOpen(true);
     }
-  }, [devMode, refreshAuthStatus]);
+  }, [devMode, refreshAuthStatus, showToast]);
 
-  // Global keyboard command: Ctrl+Shift+D opens Dev Auth modal or locks Dev Mode
+  // Global keyboard shortcuts: Ctrl+Shift+D (Dev Mode) + Ctrl+1..5 (Dev tabs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
         e.preventDefault();
         handleToggleDevMode();
+        return;
+      }
+      if (devMode && e.ctrlKey && !e.shiftKey && !e.altKey && TAB_BY_KEY[e.key]) {
+        e.preventDefault();
+        setTab(TAB_BY_KEY[e.key]);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleToggleDevMode]);
+  }, [devMode, handleToggleDevMode]);
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
@@ -210,6 +235,7 @@ export function App() {
           setProgress(null);
           refreshHistory();
           if (s.message.includes("terminée proprement")) {
+            playCue("complete");
             showToast("ok", "Session terminée proprement — résolution restaurée.");
           }
         }
@@ -228,6 +254,7 @@ export function App() {
       },
       onError: (msg) => {
         setErrorBanner(msg);
+        playCue("error");
         if (config.notify_on_error) {
           notifyWindows("Merge Tactics Control — Erreur", msg);
         }
@@ -244,7 +271,7 @@ export function App() {
   }, [config.notify_on_error, notifyWindows, refreshHistory, showToast]);
 
   const handleStart = async () => {
-    setBusy(true);
+    setBusyAction("start");
     setErrorBanner(null);
     try {
       const st = await apiStartBot(config);
@@ -258,13 +285,14 @@ export function App() {
       });
     } catch (e) {
       setErrorBanner(String(e));
+      playCue("error");
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleStop = async () => {
-    setBusy(true);
+    setBusyAction("stop");
     try {
       const st = await apiStopBot();
       setStatus(st);
@@ -274,54 +302,57 @@ export function App() {
     } catch (e) {
       setErrorBanner(String(e));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handlePause = async () => {
-    setBusy(true);
+    setBusyAction("pause");
     try {
       setStatus(await apiPauseBot());
       showToast("info", "Bot mis en pause.");
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleResume = async () => {
-    setBusy(true);
+    setBusyAction("resume");
     try {
       setStatus(await apiResumeBot());
       showToast("ok", "Bot relancé.");
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleResetScreen = async () => {
-    setBusy(true);
+    setBusyAction("reset");
     try {
       const msg = await apiResetTabletScreen();
+      playCue("commit");
       showToast("ok", msg);
     } catch (e) {
       showToast("error", String(e));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleRunAudit = async () => {
-    setBusy(true);
+    setBusyAction("audit");
     setErrorBanner(null);
     try {
       const rep = await apiRunAutoAudit(5);
       setAuditReport(rep);
       await refreshBugRegistry();
+      playCue("complete");
       showToast("ok", "Auto-Audit terminé et synchronisé avec Historique Bugs.");
     } catch (e) {
       setErrorBanner(String(e));
+      playCue("error");
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -371,110 +402,153 @@ export function App() {
   const errorCount = logs.filter((l) => l.level === "ERROR").length;
   const openBugCount = bugRegistry.bugs.filter((b) => b.status === "open").length;
   const toTestBugCount = bugRegistry.bugs.filter((b) => b.status === "to_test").length;
+  const deviceReady = Boolean(prereqs.find((p) => p.id === "adb")?.ok);
 
   return (
-    <div className={`flex h-screen flex-col bg-canvas text-ink ${config.high_contrast ? "high-contrast" : ""}`}>
-      <Titlebar devMode={devMode} onToggleDevMode={handleToggleDevMode} />
-
-      <DevAuthModal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onVerify={apiVerifyDevPassword}
-        onSuccess={() => {
-          setAuthModalOpen(false);
-          setDevMode(true);
-          refreshAuthStatus();
-          showToast("ok", "Mode Développeur déverrouillé.");
-        }}
-      />
-
-      <ToastBar toast={toast} onDismiss={() => setToast(null)} />
-
-      {!devMode ? (
-        <main className="flex-1 overflow-y-auto p-6">
-          <PlayerView
-            status={status}
-            progress={progress}
-            config={config}
-            prereqs={prereqs}
-            history={history}
-            busy={busy}
-            errorBanner={errorBanner}
-            onMatchesChange={handlePlayerMatchesChange}
-            onUpdateBotRoot={handleUpdateBotRoot}
-            onStart={handleStart}
-            onPause={handlePause}
-            onResume={handleResume}
-            onStop={handleStop}
-            onRefreshPrereqs={refreshPrereqs}
-            onResetScreen={handleResetScreen}
-            onOpenDevMode={handleToggleDevMode}
-          />
-        </main>
-      ) : (
-        <div className="flex flex-1 overflow-hidden">
-          <Sidebar
-            active={tab}
-            onSelect={setTab}
+    <MotionConfig reducedMotion="user">
+      <div
+        className={`app-canvas-bg relative flex h-screen flex-col overflow-hidden text-ink ${
+          config.high_contrast ? "high-contrast" : ""
+        }`}
+      >
+        {/* Background depth layer: subtly pushes back when modal opens (§12 Apple Design) */}
+        <motion.div
+          animate={{
+            scale: authModalOpen ? 0.985 : 1,
+            opacity: authModalOpen ? 0.72 : 1,
+          }}
+          transition={SPRING_SHEET}
+          className="flex h-full flex-col overflow-hidden origin-center"
+        >
+          <Titlebar
+            devMode={devMode}
             botState={status.state}
-            errorCount={errorCount}
-            openBugCount={openBugCount}
-            toTestBugCount={toTestBugCount}
-            onOpenLogs={() => apiOpenLogsFolder().catch(() => {})}
+            startedAtMs={status.started_at_ms}
+            progress={progress}
+            onToggleDevMode={handleToggleDevMode}
           />
-          <main className="flex-1 overflow-y-auto p-5">
-            {tab === "overview" && (
-              <OverviewView
+
+          {!devMode ? (
+            <main className="scroll-edge-top flex-1 overflow-y-auto px-6 py-3.5">
+              <PlayerView
                 status={status}
+                progress={progress}
                 config={config}
                 prereqs={prereqs}
                 history={history}
-                logs={logs}
-                busy={busy}
+                busyAction={busyAction}
                 errorBanner={errorBanner}
-                auditReport={auditReport}
+                onMatchesChange={handlePlayerMatchesChange}
+                onUpdateBotRoot={handleUpdateBotRoot}
                 onStart={handleStart}
                 onPause={handlePause}
                 onResume={handleResume}
                 onStop={handleStop}
                 onRefreshPrereqs={refreshPrereqs}
-                onRunAudit={handleRunAudit}
+                onResetScreen={handleResetScreen}
+                onOpenDevMode={handleToggleDevMode}
               />
-            )}
-            {tab === "console" && (
-              <ConsoleView logs={logs} onClear={() => setLogs([])} onExport={apiExportLogs} />
-            )}
-            {tab === "history" && (
-              <Suspense
-                fallback={
-                  <div className="p-8 text-center text-xs text-inkMuted">
-                    Chargement des graphiques...
-                  </div>
-                }
-              >
-                <HistoryView history={history} onRefresh={refreshHistory} />
-              </Suspense>
-            )}
-            {tab === "bugs" && (
-              <BugsView
-                registry={bugRegistry}
-                onRefresh={refreshBugRegistry}
-                onUpdateStatus={handleUpdateBugStatus}
-                onAddBug={handleAddBug}
+            </main>
+          ) : (
+            <div className="flex flex-1 overflow-hidden">
+              <Sidebar
+                active={tab}
+                onSelect={setTab}
+                botState={status.state}
+                progress={progress}
+                busyAction={busyAction}
+                errorCount={errorCount}
+                openBugCount={openBugCount}
+                toTestBugCount={toTestBugCount}
+                deviceReady={deviceReady}
+                onPause={handlePause}
+                onResume={handleResume}
+                onStop={handleStop}
+                onResetScreen={handleResetScreen}
+                onOpenLogs={() => apiOpenLogsFolder().catch(() => {})}
               />
-            )}
-            {tab === "settings" && (
-              <SettingsView
-                config={config}
-                authStatus={authStatus}
-                onSave={handleSaveConfig}
-                onChangePassword={handleChangeDevPassword}
-              />
-            )}
-          </main>
-        </div>
-      )}
-    </div>
+              <main className="scroll-edge-top flex-1 overflow-y-auto p-5">
+                {tab === "overview" && (
+                  <OverviewView
+                    status={status}
+                    progress={progress}
+                    config={config}
+                    prereqs={prereqs}
+                    history={history}
+                    logs={logs}
+                    busyAction={busyAction}
+                    errorBanner={errorBanner}
+                    auditReport={auditReport}
+                    onMatchesChange={handlePlayerMatchesChange}
+                    onStart={handleStart}
+                    onPause={handlePause}
+                    onResume={handleResume}
+                    onStop={handleStop}
+                    onRefreshPrereqs={refreshPrereqs}
+                    onResetScreen={handleResetScreen}
+                    onRunAudit={handleRunAudit}
+                    onNavigate={setTab}
+                  />
+                )}
+                {tab === "console" && (
+                  <ConsoleView
+                    logs={logs}
+                    onClear={() => setLogs([])}
+                    onRestoreLogs={(snap) => setLogs(snap)}
+                    onExport={apiExportLogs}
+                    onNotify={showToast}
+                  />
+                )}
+                {tab === "history" && (
+                  <Suspense
+                    fallback={
+                      <div className="p-8 text-center text-xs text-inkMuted">
+                        Chargement des graphiques...
+                      </div>
+                    }
+                  >
+                    <HistoryView history={history} onRefresh={refreshHistory} />
+                  </Suspense>
+                )}
+                {tab === "bugs" && (
+                  <BugsView
+                    registry={bugRegistry}
+                    onRefresh={refreshBugRegistry}
+                    onUpdateStatus={handleUpdateBugStatus}
+                    onAddBug={handleAddBug}
+                    onNotify={showToast}
+                  />
+                )}
+                {tab === "settings" && (
+                  <SettingsView
+                    config={config}
+                    authStatus={authStatus}
+                    onSave={handleSaveConfig}
+                    onChangePassword={handleChangeDevPassword}
+                    onNotify={showToast}
+                  />
+                )}
+              </main>
+            </div>
+          )}
+        </motion.div>
+
+        <DevAuthModal
+          open={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          onVerify={apiVerifyDevPassword}
+          onSuccess={() => {
+            setAuthModalOpen(false);
+            setDevMode(true);
+            refreshAuthStatus();
+            playCue("commit");
+            showToast("ok", "Mode Développeur déverrouillé.");
+          }}
+        />
+
+        <ToastBar toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </MotionConfig>
   );
 }
 

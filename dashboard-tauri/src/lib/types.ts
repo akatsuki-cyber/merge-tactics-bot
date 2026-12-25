@@ -1,5 +1,7 @@
 export type BotRunState = "stopped" | "running" | "paused" | "error";
 
+export type BusyAction = "start" | "stop" | "pause" | "resume" | "audit" | "reset" | null;
+
 export type NavTab = "overview" | "console" | "history" | "bugs" | "settings";
 
 export type LogLevel = "INFO" | "WARN" | "ERROR" | "DEBUG";
