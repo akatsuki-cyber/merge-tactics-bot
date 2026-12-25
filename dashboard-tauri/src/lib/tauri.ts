@@ -4,11 +4,14 @@ import type {
   AuditReport,
   AuthVerifyResult,
   BotConfig,
+  BotProgressPayload,
   BotStatusPayload,
   BugRegistryPayload,
+  BugStatus,
   DevAuthStatus,
   LogEntry,
   MatchRecord,
+  NewBugInput,
   PrereqItem,
 } from "./types";
 import { FALLBACK_BUG_REGISTRY } from "./bugsFallback";
@@ -18,7 +21,7 @@ export function isTauriRuntime(): boolean {
 }
 
 export const DEFAULT_CONFIG: BotConfig = {
-  bot_root: "C:\\Users\\kojik\\.gemini\\antigravity\\scratch\\merge-tactics-bot",
+  bot_root: ".",
   planner: "expectimax",
   transport: "auto",
   ruler: "royale_king",
@@ -259,9 +262,84 @@ export async function apiChangeDevPassword(
   return invoke<string>("change_dev_password", { currentPassword, newPassword });
 }
 
+// In-memory mutable mirror for standalone browser preview (outside Tauri desktop)
+let browserBugRegistry: BugRegistryPayload = {
+  ...FALLBACK_BUG_REGISTRY,
+  bugs: FALLBACK_BUG_REGISTRY.bugs.map((b) => ({ ...b })),
+  sessions: FALLBACK_BUG_REGISTRY.sessions.map((s) => ({ ...s })),
+  source: "live",
+};
+
+const CAT_META: Record<NewBugInput["category"], { label: string; prefix: string }> = {
+  board: { label: "Plateau & Swaps", prefix: "BRD" },
+  shop: { label: "Shop & Économie", prefix: "SHP" },
+  vision: { label: "Vision & Étoiles", prefix: "VIS" },
+  equip_net: { label: "Équipements & Réseau", prefix: "EQP" },
+};
+
 export async function apiGetBugRegistry(): Promise<BugRegistryPayload> {
-  if (!isTauriRuntime()) return FALLBACK_BUG_REGISTRY;
+  if (!isTauriRuntime()) {
+    return {
+      ...browserBugRegistry,
+      bugs: browserBugRegistry.bugs.map((b) => ({ ...b })),
+      sessions: browserBugRegistry.sessions.map((s) => ({ ...s })),
+    };
+  }
   return invoke<BugRegistryPayload>("get_bug_registry");
+}
+
+export async function apiUpdateBugStatus(
+  bugId: string,
+  newStatus: BugStatus
+): Promise<BugRegistryPayload> {
+  if (!isTauriRuntime()) {
+    if (!BROWSER_AUTH.unlocked) throw new Error("Déverrouille le Mode Développeur.");
+    browserBugRegistry = {
+      ...browserBugRegistry,
+      updated_at: new Date().toISOString().slice(0, 16).replace("T", " "),
+      bugs: browserBugRegistry.bugs.map((b) =>
+        b.id === bugId ? { ...b, status: newStatus } : b
+      ),
+    };
+    return apiGetBugRegistry();
+  }
+  return invoke<BugRegistryPayload>("update_bug_status", { bugId, newStatus });
+}
+
+export async function apiAddBugEntry(input: NewBugInput): Promise<BugRegistryPayload> {
+  if (!isTauriRuntime()) {
+    if (!BROWSER_AUTH.unlocked) throw new Error("Déverrouille le Mode Développeur.");
+    const meta = CAT_META[input.category];
+    const maxNum = browserBugRegistry.bugs.reduce((acc, b) => {
+      const m = b.id.startsWith(`${meta.prefix}-`) ? parseInt(b.id.slice(meta.prefix.length + 1), 10) : 0;
+      return Number.isFinite(m) && m > acc ? m : acc;
+    }, 0);
+    const nextId = `${meta.prefix}-${String(maxNum + 1).padStart(2, "0")}`;
+    const now = new Date();
+    const shortTs = `${String(now.getDate()).padStart(2, "0")}/${String(now.getMonth() + 1).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    browserBugRegistry = {
+      ...browserBugRegistry,
+      updated_at: now.toISOString().slice(0, 16).replace("T", " "),
+      bugs: [
+        {
+          id: nextId,
+          category: input.category,
+          category_label: meta.label,
+          status: "open",
+          severity: input.severity,
+          title: input.title.trim(),
+          symptom: input.symptom.trim(),
+          occurrences: 1,
+          last_seen: shortTs,
+          fix_summary: "En attente d'investigation.",
+          tech_ref: input.tech_ref.trim() || "À investiguer",
+        },
+        ...browserBugRegistry.bugs,
+      ],
+    };
+    return apiGetBugRegistry();
+  }
+  return invoke<BugRegistryPayload>("add_bug_entry", { input });
 }
 
 export async function apiGetBotStatus(): Promise<BotStatusPayload> {
@@ -351,6 +429,13 @@ export async function apiExportLogs(content: string): Promise<string> {
   return invoke<string>("export_logs", { content });
 }
 
+export async function apiResetTabletScreen(): Promise<string> {
+  if (!isTauriRuntime()) {
+    return "Résolution de la tablette réinitialisée (aperçu).";
+  }
+  return invoke<string>("reset_tablet_screen");
+}
+
 export async function apiOpenLogsFolder(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_logs_folder");
@@ -361,6 +446,8 @@ export async function subscribeBotEvents(handlers: {
   onLog: (l: LogEntry) => void;
   onMatch: (m: MatchRecord) => void;
   onError: (msg: string) => void;
+  onProgress?: (p: BotProgressPayload) => void;
+  onBugsUpdated?: (reg: BugRegistryPayload) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) return () => {};
   const unlisteners: UnlistenFn[] = [];
@@ -368,6 +455,14 @@ export async function subscribeBotEvents(handlers: {
   unlisteners.push(await listen<LogEntry>("bot:log", (e) => handlers.onLog(e.payload)));
   unlisteners.push(await listen<MatchRecord>("bot:match_summary", (e) => handlers.onMatch(e.payload)));
   unlisteners.push(await listen<string>("bot:error", (e) => handlers.onError(e.payload)));
+  if (handlers.onProgress) {
+    const cb = handlers.onProgress;
+    unlisteners.push(await listen<BotProgressPayload>("bot:progress", (e) => cb(e.payload)));
+  }
+  if (handlers.onBugsUpdated) {
+    const cb = handlers.onBugsUpdated;
+    unlisteners.push(await listen<BugRegistryPayload>("bugs:updated", (e) => cb(e.payload)));
+  }
   return () => {
     for (const u of unlisteners) u();
   };

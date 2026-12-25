@@ -330,7 +330,7 @@ def render_report(records, source_label=MATCH_LOG_FILE, recent_limit=10, unknown
             f"MERGE TACTICS BOT - TABLEAU DE BORD STATISTIQUES ({source_label})\n"
             f"{sep}\n"
             f"Aucun match enregistre pour l'instant.\n"
-            f"Lance une partie avec `lancer_1_partie.bat` ou `lancer_bot.bat`, puis relance ce rapport\n"
+            f"Lance une partie avec `scripts\\lancer_1_partie.bat` ou le dashboard, puis relance ce rapport\n"
             f"(ou essaie `python utils/stats_report.py --demo` pour voir un apercu).\n"
             f"{sep}"
         )

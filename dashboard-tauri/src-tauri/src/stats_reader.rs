@@ -129,6 +129,7 @@ pub fn run_auto_audit_json(bot_root: &Path, last_matches: u32) -> Result<serde_j
         .arg(script)
         .arg("--last")
         .arg(last_matches.to_string())
+        .arg("--sync-bugs")
         .arg("--json");
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);

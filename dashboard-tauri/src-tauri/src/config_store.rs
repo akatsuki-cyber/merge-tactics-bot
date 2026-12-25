@@ -39,22 +39,38 @@ impl Default for BotConfig {
 }
 
 pub fn detect_default_bot_root() -> String {
-    if let Ok(cwd) = std::env::current_dir() {
-        for cand in [
-            cwd.clone(),
-            cwd.parent().map(Path::to_path_buf).unwrap_or_else(|| cwd.clone()),
-            cwd.parent()
-                .and_then(|p| p.parent())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| cwd.clone()),
-        ] {
-            if cand.join("run_tablet.py").is_file() {
-                return cand.to_string_lossy().to_string();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    // 1. Check alongside the executable itself and its parent folders (portable .exe or dist_exe/)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.to_path_buf());
+            if let Some(p1) = dir.parent() {
+                candidates.push(p1.to_path_buf());
+                if let Some(p2) = p1.parent() {
+                    candidates.push(p2.to_path_buf());
+                }
             }
         }
-        return cwd.to_string_lossy().to_string();
     }
-    ".".to_string()
+    // 2. Check current working directory and its parent folders
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.clone());
+        if let Some(p1) = cwd.parent() {
+            candidates.push(p1.to_path_buf());
+            if let Some(p2) = p1.parent() {
+                candidates.push(p2.to_path_buf());
+            }
+        }
+    }
+    for cand in &candidates {
+        if cand.join("run_tablet.py").is_file() {
+            return cand.to_string_lossy().to_string();
+        }
+    }
+    candidates
+        .first()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| ".".to_string())
 }
 
 pub fn resolve_python_exe(bot_root: &Path) -> PathBuf {

@@ -13,9 +13,13 @@ import {
   Lock,
   Minus,
   Plus,
+  MonitorCheck,
+  FolderSearch,
+  Heart,
 } from "lucide-react";
 import type {
   BotConfig,
+  BotProgressPayload,
   BotStatusPayload,
   MatchRecord,
   PrereqItem,
@@ -25,17 +29,20 @@ import { StatusBadge } from "../components/StatusBadge";
 
 interface PlayerViewProps {
   status: BotStatusPayload;
+  progress: BotProgressPayload | null;
   config: BotConfig;
   prereqs: PrereqItem[];
   history: MatchRecord[];
   busy: boolean;
   errorBanner: string | null;
   onMatchesChange: (n: number) => void;
+  onUpdateBotRoot: (path: string) => Promise<void>;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
   onRefreshPrereqs: () => void;
+  onResetScreen: () => void;
   onOpenDevMode: () => void;
 }
 
@@ -67,29 +74,53 @@ function placeLabel(place: number): { text: string; cls: string } {
   return { text: "#4", cls: "border-statusErr/40 bg-statusErr/15 text-statusErr" };
 }
 
+function friendlyPhase(phase: string): string {
+  switch (phase) {
+    case "deploy":
+      return "Phase d'achats & placement";
+    case "battle":
+      return "Combat en cours";
+    case "paused":
+      return "En pause";
+    case "starting":
+      return "Préparation de l'écran...";
+    default:
+      return "Recherche de partie...";
+  }
+}
+
 export function PlayerView({
   status,
+  progress,
   config,
   prereqs,
   history,
   busy,
   errorBanner,
   onMatchesChange,
+  onUpdateBotRoot,
   onStart,
   onPause,
   onResume,
   onStop,
   onRefreshPrereqs,
+  onResetScreen,
   onOpenDevMode,
 }: PlayerViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [exactInput, setExactInput] = useState(() =>
     config.default_matches === 0 ? "" : String(config.default_matches)
   );
+  const [rootDraft, setRootDraft] = useState(config.bot_root);
+  const [savingRoot, setSavingRoot] = useState(false);
 
   useEffect(() => {
     setExactInput(config.default_matches === 0 ? "" : String(config.default_matches));
   }, [config.default_matches]);
+
+  useEffect(() => {
+    setRootDraft(config.bot_root);
+  }, [config.bot_root]);
 
   useEffect(() => {
     if (status.state !== "running" && status.state !== "paused") return;
@@ -103,7 +134,8 @@ export function PlayerView({
   const fastItem = prereqs.find((p) => p.id === "scrcpy");
 
   const deviceReady = Boolean(adbItem?.ok);
-  const appReady = Boolean((scriptItem?.ok ?? true) && (pythonItem?.ok ?? true));
+  const scriptReady = scriptItem ? scriptItem.ok : true;
+  const appReady = Boolean(scriptReady && (pythonItem?.ok ?? true));
   const allReady = deviceReady && appReady;
 
   const isRunning = status.state === "running";
@@ -128,6 +160,8 @@ export function PlayerView({
       ? "Session en pause"
       : status.state === "error"
       ? "Un problème est survenu"
+      : !scriptReady
+      ? "Indique le dossier du bot"
       : allReady
       ? "Tout est prêt pour jouer"
       : "Branche ta tablette ou ton téléphone";
@@ -149,6 +183,17 @@ export function PlayerView({
     onMatchesChange(next);
   };
 
+  const handleSaveRoot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rootDraft.trim()) return;
+    setSavingRoot(true);
+    try {
+      await onUpdateBotRoot(rootDraft.trim());
+    } finally {
+      setSavingRoot(false);
+    }
+  };
+
   const matchSummaryLabel =
     config.default_matches === 0
       ? "En continu (jusqu'à arrêt manuel)"
@@ -156,8 +201,42 @@ export function PlayerView({
       ? "1 partie exacte"
       : `${config.default_matches} parties exactes`;
 
+  const liveMatchTotal = progress?.match_total || config.default_matches;
+  const liveMatchCur = progress?.match_current || 0;
+  const progressPct =
+    liveMatchTotal > 0 ? Math.min(100, Math.round((liveMatchCur / liveMatchTotal) * 100)) : 0;
+
   return (
     <div className="mx-auto max-w-4xl space-y-5 py-2">
+      {/* Guided First-Launch Setup Card (only shown if bot folder isn't auto-detected) */}
+      {!scriptReady && (
+        <Card className="p-4 border-statusWarn/45 bg-statusWarn/5">
+          <div className="flex items-start gap-3">
+            <FolderSearch className="mt-0.5 h-5 w-5 shrink-0 text-statusWarn" />
+            <div className="flex-1 space-y-2">
+              <div>
+                <h2 className="text-sm font-semibold text-ink">Dossier du bot introuvable</h2>
+                <p className="text-xs text-inkMuted">
+                  Place l'application dans le dossier du bot, ou indique ci-dessous le chemin du dossier contenant le bot :
+                </p>
+              </div>
+              <form onSubmit={handleSaveRoot} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={rootDraft}
+                  onChange={(e) => setRootDraft(e.target.value)}
+                  placeholder="C:\Chemin\vers\merge-tactics-bot"
+                  className="h-9 flex-1 min-w-[240px] rounded-md border border-borderSubtle bg-canvas px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                />
+                <Button type="submit" variant="primary" size="md" disabled={savingRoot || !rootDraft.trim()}>
+                  Enregistrer & vérifier
+                </Button>
+              </form>
+            </div>
+          </div>
+        </Card>
+      )}
+
       {/* Hero Launch Card */}
       <Card className="p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -173,10 +252,10 @@ export function PlayerView({
             <h1 className="text-xl font-semibold text-ink tracking-tight">{headline}</h1>
             <p className="text-sm text-inkMuted">
               {isPaused
-                ? "Le bot attend la reprise. Clique sur Reprendre pour continuer ou sur Arrêter pour fermer proprement."
+                ? "Le bot suspend ses actions. Clique sur Reprendre pour continuer ou sur Arrêter pour fermer proprement."
                 : isRunning
-                ? "Tu peux laisser la tablette posée : le bot gère les achats, les fusions et le placement automatiquement."
-                : "Choisis exactement le nombre de parties à jouer puis clique sur Lancer. La résolution de ton écran sera restaurée automatiquement à la fin."}
+                ? "Tu peux laisser l'appareil posé : le bot gère les achats, les fusions et le placement automatiquement."
+                : "Choisis exactement le nombre de parties à jouer puis clique sur Lancer. La résolution de ton écran est restaurée automatiquement à la fin."}
             </p>
           </div>
 
@@ -186,7 +265,7 @@ export function PlayerView({
               <Button
                 variant="primary"
                 size="lg"
-                disabled={busy}
+                disabled={busy || !scriptReady}
                 onClick={onStart}
                 className="h-11 px-5 text-sm font-semibold"
               >
@@ -242,6 +321,45 @@ export function PlayerView({
             </Button>
           </div>
         </div>
+
+        {/* Live Match Progress Strip (when running or paused) */}
+        {isActive && (
+          <div className="mt-4 rounded-md border border-borderSubtle bg-canvas px-4 py-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-semibold text-accent">
+                  {friendlyPhase(isPaused ? "paused" : progress?.phase || "starting")}
+                </span>
+                {progress && progress.round > 0 && (
+                  <span className="rounded border border-borderSubtle bg-surface px-2 py-0.5 font-mono text-[11px] text-ink">
+                    Round {progress.round}
+                  </span>
+                )}
+                {progress?.hp !== null && progress?.hp !== undefined && (
+                  <span className="inline-flex items-center gap-1 rounded border border-borderSubtle bg-surface px-2 py-0.5 font-mono text-[11px] text-ink">
+                    <Heart className="h-3 w-3 text-statusErr" />
+                    {progress.hp} PV
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-inkMuted tabular-nums">
+                {liveMatchTotal > 0
+                  ? `Partie ${Math.max(1, liveMatchCur)} / ${liveMatchTotal}`
+                  : liveMatchCur > 0
+                  ? `Partie ${liveMatchCur} · Non-stop`
+                  : "Session Non-stop"}
+              </span>
+            </div>
+            {liveMatchTotal > 0 && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+                <div
+                  className="h-full rounded-full bg-accent transition-all duration-500"
+                  style={{ width: `${Math.max(6, progressPct)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Exact Match Count Selector + Quick Presets */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-borderSubtle pt-4">
@@ -325,12 +443,24 @@ export function PlayerView({
 
       {/* 3-Step Friendly Setup Checklist */}
       <Card className="p-5">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-ink">Avant de commencer (3 vérifications simples)</h2>
-          <Button variant="ghost" size="sm" onClick={onRefreshPrereqs}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            Re-vérifier
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={isActive || !deviceReady}
+              onClick={onResetScreen}
+              title="Restaure la résolution d'origine de ta tablette en 1 clic si l'écran est resté réduit"
+            >
+              <MonitorCheck className="h-3.5 w-3.5" />
+              Restaurer l'écran
+            </Button>
+            <Button variant="ghost" size="sm" onClick={onRefreshPrereqs}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              Re-vérifier
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -348,7 +478,7 @@ export function PlayerView({
             </div>
             <p className="text-xs text-inkMuted">
               {deviceReady
-                ? "Ta tablette / ton téléphone est bien connecté et reconnu."
+                ? "Ta tablette / ton téléphone est connecté et prêt (détection auto)."
                 : "Branche le câble USB et active le « Débogage USB » dans les options Android."}
             </p>
           </div>
@@ -449,9 +579,9 @@ export function PlayerView({
         </Card>
       </div>
 
-      {/* Subtle footer shortcut to locked Developer Mode */}
+      {/* Clean v1.0.0 footer */}
       <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-inkMuted">
-        <span>Version prototype · Aucune donnée envoyée sur Internet</span>
+        <span>Merge Tactics Control v1.0.0 · 100 % local (aucune donnée envoyée)</span>
         <button
           type="button"
           onClick={onOpenDevMode}

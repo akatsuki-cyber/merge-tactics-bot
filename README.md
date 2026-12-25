@@ -1,96 +1,71 @@
-# Merge Tactics Bot (Prototype expérimental)
+# Merge Tactics Bot & Control Dashboard
 
-> **Statut : Prototype en cours de développement — non prêt pour une utilisation grand public.**
-> Ce dépôt est un projet expérimental personnel ciblant *Clash Royale : Merge Tactics* (**Saison 12**, UI espagnole, résolution forcée **`900×1600`** via USB/ADB + `scrcpy`). Les résultats live sont encore en phase de calibration/débogage (les gains hors-ligne ne sont pas encore convertis de manière stable en live).
+> **Bot autonome pour *Clash Royale : Merge Tactics* (Saison 12, Roi Royal)** + **Dashboard Desktop Windows natif (`v1.0.0`, Tauri v2)**.
+> *Note honnête* : le **Dashboard v1.0.0** (Mode Joueur grand public + Mode Développeur sécurisé) est fonctionnel et distribuable en `.exe` ; le **moteur de jeu live** (UI espagnole `900×1600` via USB/ADB + `scrcpy`) reste en optimisation continue pour réduire l'écart simulation → terrain.
 
-![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)
-![OpenCV](https://img.shields.io/badge/OpenCV-4.x-green.svg)
-![ONNX](https://img.shields.io/badge/ONNXRuntime-0--tap-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-259%2F259-brightgreen.svg)
-
----
-
-## État actuel du prototype
-
-- **Ce qui fonctionne** :
-  - Capture vidéo `scrcpy` H.264 + contrôle binaire bas niveau (fallback ADB).
-  - Perception hybride **ONNX 0-tap** (`UnitCropClassifier` 29 classes + `YoloBoardDetector`) + SIFT.
-  - Planificateur **`ExpectimaxPlanner`** avec surrogate neuronal pur NumPy (`models/combat_surrogate.npz`, `91.46%` W/L holdout), `PoolTracker` hypergéométrique, ICM 4 joueurs et solveur de placement 2D.
-  - Boîte noire visuelle asynchrone **`FlightRecorder`** (`logs/flight_recorder/`) et auditeur automatique **`utils/auto_audit.py`** (10 invariants P0–P2).
-  - Suite de **255 tests unitaires** (`compileall` + `unittest` + CI GitHub Actions).
-- **Ce qui reste en cours / instable** :
-  - Écart **Sim-to-Real** : l'IA performe bien en simulation (`~75% Top 2`), mais reste instable en live (désyncs mémoire, bounce-back sur plateau plein, lenteur de certaines ventes banc).
-  - Dépendance stricte à l'UI **espagnole** (*Batalla*, *Vender*, *Jugar de Nuevo*) et à la géométrie **`900×1600`** (`config/board_layout.py`).
-  - Sensibilité aux coupures réseau (`Conexión perdida`) et aux variations visuelles entre saisons.
+![Dashboard](https://img.shields.io/badge/Dashboard-Tauri%20v2%20%7C%20v1.0.0-38BDF8.svg)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
+![ONNX](https://img.shields.io/badge/Vision-ONNX%200--tap-purple.svg)
+![Tests](https://img.shields.io/badge/Tests-280%2F280-brightgreen.svg)
 
 ---
 
-## Arborescence principale
+## Démarrage rapide
 
-```text
-dashboard-tauri/            # Dashboard desktop natif Windows (Tauri v2 + React/TS/Tailwind + Rust IPC)
-dashboard.py                # Launcher GUI Python léger de secours (customtkinter)
-bot.py                      # Boucle principale (matchs, phases, orbes, quêtes, fin de partie)
-run_tablet.py               # Lanceur tablette (force 900×1600 puis wm size reset)
-config/                     # Données Saison 12, géométrie 900×1600, traits, modificateurs, quêtes
-core/
-  expectimax_planner.py     # Planificateur principal (surrogate + ICM + tempo)
-  turn_search.py            # Planificateur de recherche + PoolTracker
-  strategy.py               # RunState & DeployPlanner (achats, ventes, fast-swipe)
-  board_manager.py          # Optimisation plateau/banc, swaps, équipement & resync 0-tap
-  board_state.py            # Vision OpenCV (shop, élixir, orbes, PV 4 joueurs, Ghost Round)
-  placement_solver.py       # Placement tactique (micro-simulation 2D)
-  combat_surrogate.py       # MLP NumPy de combat
-  yolo_vision.py            # Inférence ONNX 0-tap (crop + YOLO)
-  flight_recorder.py        # Boîte noire visuelle asynchrone (JPEG annotés + events.jsonl)
-  scrcpy_controller.py      # Flux H.264 + contrôle binaire (+ fallback ADB)
-sim/                        # Simulateur 4 joueurs (`tournament_lab.py`, `self_play.py`) — voir sim/README.md
-ml/                         # Scripts d'entraînement surrogate & ONNX
-models/                     # Modèle surrogate (`combat_surrogate.npz`)
-templates/                  # Templates OpenCV (unités, récompenses, modificateurs, rulers, boutons)
-utils/                      # `auto_audit.py`, `stats_report.py`, `autopsy_rounds.py`, `calibrate_lab.py`
-tests/                      # 33 suites unittest
-```
+### Option A — Mode Joueur (Dashboard Windows `.exe`, recommandé)
+1. Télécharge `merge-tactics-dashboard.exe` depuis les artifacts/Releases GitHub (compilé automatiquement par [`.github/workflows/build-tauri-exe.yml`](.github/workflows/build-tauri-exe.yml)) et place-le dans le dossier du projet.
+2. Branche ta tablette / ton téléphone Android en **USB** (débogage USB activé) avec *Clash Royale* ouvert en **espagnol** sur l'accueil *Merge Tactics* (bouton **Batalla** visible).
+3. Double-clique sur `merge-tactics-dashboard.exe` :
+   - Choisis exactement le nombre de parties (`1..999` ou `Non-stop`).
+   - Clique sur **Lancer** (tu peux **Mettre en pause**, **Reprendre**, **Arrêter** ou **Restaurer l'écran** en 1 clic).
+   - Appuie sur **`Ctrl+Shift+D`** (ou clique sur **`Mode Dev`**) pour ouvrir le Mode Développeur protégé par mot de passe (Console live, Statistiques, Historique Bugs en synchro live, Paramètres).
 
----
+Guide complet : **[`docs/DASHBOARD_GUIDE.md`](docs/DASHBOARD_GUIDE.md)**.
 
-## Prérequis & lancement (Windows / PowerShell)
-
-1. Python `3.10+` (recommandé `3.12`) avec environnement virtuel `.venv` :
-   ```powershell
-   pip install -r requirements.txt
-   ```
-2. Appareil Android branché en **USB** avec débogage USB actif, jeu **Clash Royale (Merge Tactics)** ouvert en **espagnol** sur l'accueil *Batalla*.
-3. Lancer avec le **dashboard desktop Tauri v2** (`dashboard-tauri/`, recommandé — `.exe` natif Windows compilé via `.github/workflows/build-tauri-exe.yml` sur `workflow_dispatch` ou tag `v*`) :
-   ```powershell
-   cd dashboard-tauri
-   npm.cmd install
-   npm.cmd run dev          # aperçu UI (données mockées hors Tauri)
-   # ou `npm.cmd run tauri dev` si Rust/Cargo + MSVC Build Tools sont installés localement
-   ```
-   *(Un launcher Python léger `dashboard.py` reste disponible en secours via `pip install -r requirements-dashboard.txt`.)*
-4. Ou lancer directement en CLI (session bornée recommandée à ce stade prototype) :
-   ```powershell
-   .\.venv\Scripts\python.exe run_tablet.py --matches 5
-   ```
-   *(Options utiles : `--no-search`, `--no-record`, `--planner expectimax|search|greedy`, `--transport auto|scrcpy|adb`.)*
-
-## Tests & auto-audit
-
+### Option B — Ligne de commande / Développeur (Windows PowerShell)
 ```powershell
-# Vérification syntaxe
-.\.venv\Scripts\python.exe -m compileall -q bot.py run_tablet.py config core sim ml tests utils
+# 1. Installer les dépendances Python dans .venv
+pip install -r requirements.txt
 
-# Suite complète de tests unitaires
+# 2. Lancer une session bornée sur tablette (force 900x1600 puis restaure l'écran)
+.\.venv\Scripts\python.exe run_tablet.py --matches 5
+
+# 3. Suite complète de vérifications & tests
+.\.venv\Scripts\python.exe -m compileall -q bot.py run_tablet.py config core sim ml tests utils
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 
-# Audit automatique des 5 derniers matchs (invariants + screenshots critiques)
-.\.venv\Scripts\python.exe utils\auto_audit.py --last 5
+# 4. Auto-audit des 5 derniers matchs + synchro automatique du registre de bugs
+.\.venv\Scripts\python.exe utils\auto_audit.py --last 5 --sync-bugs
 ```
+
+*(Des raccourcis Windows `.bat` prêts à l'emploi sont rangés dans [`scripts/`](scripts/).)*
 
 ---
 
-## Notes & limites
+## Organisation du projet
 
-- Les dossiers locaux (`logs/`, `debug_images/`, `dataset/`, `.venv/`), les fichiers `.env` et les notes/prompts internes ne sont pas versionnés sur GitHub (voir `.gitignore`).
-- Aucune garantie de stabilité ni de performance : ce dépôt documente une recherche technique en cours.
+```text
+├── dashboard-tauri/   # Application desktop Windows v1.0.0 (Tauri v2 + React/TS/Tailwind + Rust)
+├── bot.py             # Boucle principale (phases, orbes, quêtes, .pause/.stop, [PROGRESS])
+├── run_tablet.py      # Lanceur tablette USB (900×1600 -> restauration garantie wm size reset)
+├── core/              # IA (Expectimax, TurnSearch, Surrogate, ICM), Vision ONNX/OpenCV, FlightRecorder
+├── config/            # Données Saison 12, traits, quêtes, modificateurs, géométrie 900×1600
+├── data/              # Registre structuré des bugs (`bugs_registry.json`) synchronisé en direct
+├── docs/              # Documentation (`DASHBOARD_GUIDE.md`, `ARCHITECTURE.md`)
+├── scripts/           # Raccourcis Windows (.bat) : lancement, tests, stats, auto-audit, reset écran
+├── sim/               # Simulateur 4 joueurs & benchmarks hors-échantillon (`tournament_lab.py`)
+├── ml/ & models/      # Entraînement & modèles (`combat_surrogate.npz`, ONNX)
+├── utils/             # Auto-audit (`auto_audit.py`), statistiques (`stats_report.py`), outils calibration
+└── tests/             # 36 suites de tests unitaires (`unittest`)
+```
+
+Architecture détaillée : **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)**.
+
+---
+
+## Points techniques clés
+
+- **Transport & Vision** : flux H.264 `scrcpy` + contrôle binaire bas niveau (fallback ADB), perception hybride **ONNX 0-tap** (29 classes + YOLO) et détection 1★–4★ / Ghost Round / modificateurs Saison 12.
+- **Décision & Simulation** : `ExpectimaxPlanner` + surrogate neuronal pur NumPy (`91,46 %` holdout W/L) + `PoolTracker` hypergéométrique + ICM 4 joueurs + solveur de placement 2D.
+- **Observabilité & Qualité** : `FlightRecorder` asynchrone (keyframes JPEG annotées + `events.jsonl`), `auto_audit.py` à 10 invariants P0–P2 synchronisé en direct avec l'onglet **Historique Bugs** du dashboard sans jamais recompiler l'`.exe`.
+- **Sécurité & Confidentialité** : fonctionnement 100 % local, aucune base SQL, hash PBKDF2-HMAC-SHA256 (`100 000` itérations) + anti brute-force pour le Mode Développeur, aucun secret ni fichier personnel suivi dans Git (voir `.gitignore`).

@@ -13,6 +13,14 @@ export interface BotStatusPayload {
   message: string;
 }
 
+export interface BotProgressPayload {
+  match_current: number;
+  match_total: number;
+  round: number;
+  phase: string;
+  hp: number | null;
+}
+
 export interface LogEntry {
   id: number;
   ts: string;
@@ -66,6 +74,16 @@ export interface BugRegistryPayload {
   updated_at: string;
   bugs: BugEntry[];
   sessions: AuditSessionEntry[];
+  synced_match_ids?: string[];
+  source?: "live" | "embedded" | "mock" | string;
+}
+
+export interface NewBugInput {
+  category: "board" | "shop" | "vision" | "equip_net";
+  severity: "P0" | "P1" | "P2";
+  title: string;
+  symptom: string;
+  tech_ref: string;
 }
 
 export interface AuthVerifyResult {
