@@ -58,6 +58,7 @@ from config.traits import (
     TROOP_TRAITS,
     shared_traits_with,
     synergies_broken_if_removed,
+    threshold_value_completed,
     thresholds_completed,
     trait_counts,
 )
@@ -97,8 +98,11 @@ class RunState:
     _loss_bonus_counted_this_round: bool = False
     round_buys: int = 0
     round_cycle_buys: int = 0
+    round_sold_refund_elixir: int = 0
     # Troops bought specifically to cycle / merge-and-sell
     pending_sell: set = field(default_factory=set)
+    # 1v1 surgical hate-draft holds protected from bench liquidation (exp_02)
+    denial_holds: set = field(default_factory=set)
     # Excess 1*/2* duplicates of troops that are ALREADY 3* on board: safe to
     # sell from bench for free elixir without deleting the 3* from `copies`!
     excess_sell_bench: set = field(default_factory=set)
@@ -111,8 +115,16 @@ class RunState:
     scout_threat_high: bool = False
     scouted_round: int = 0
     vs_dagger_duchess_r1: bool = False
+    # Lot 2 (Neal 03:55, 09:05): ghost-round detection & alive lobby rulers
+    next_opp_is_ghost: bool = False
+    alive_opp_rulers: tuple = ()
     num_dummies: int = 0
     modifier: str = None
+    # Claimed quest items (Equipment T1/T3 & Trait Emblems T2) waiting to be
+    # dragged from the floating item tray onto a live board troop.
+    pending_items: list = field(default_factory=list)
+    equipped_items: list = field(default_factory=list)
+    item_equip_attempts: dict = field(default_factory=dict)
     # Per-match telemetry counters for post-match summary
     total_sells: int = 0
     total_orbs: int = 0
@@ -133,6 +145,7 @@ class RunState:
         self.round_buys = 0
         self.round_cycle_buys = 0
         self.round_spent_elixir = 0
+        self.round_sold_refund_elixir = 0
         self.round_peak_total_elixir = 0
         self._loss_bonus_counted_this_round = False
         self.round_buys_list = []
@@ -140,11 +153,12 @@ class RunState:
         self.round_decision_trace = []
         self.scout_intel = {}
         self.scout_threat_high = False
+        self.next_opp_is_ghost = False
         # Do not keep survived cycle cards trapped in pending_sell across rounds
-        # (except free-cycle Spear Goblin, Tier D traps, and dead 5th copies above 3*!).
+        # (except free-cycle Spear Goblin < 3*, Tier D traps, and dead 5th copies above 3*!).
         self.pending_sell = {
             n for n in self.pending_sell
-            if is_free_cycle_troop(n) or _TIER_OF.get(n) == "D"
+            if (is_free_cycle_troop(n) and self.copies.get(n, 0) < 4) or _TIER_OF.get(n) == "D"
         }
 
     def observe_hp(self, hp):
@@ -177,7 +191,9 @@ class RunState:
         """
         if current_elixir is None:
             return
-        total = current_elixir + self.round_spent_elixir
+        # Subtract elixir refunded from in-round sells so selling bench units
+        # never mimics a Royal Commission loss bonus (fixes M5 false loss_bonuses=5)!
+        total = current_elixir + self.round_spent_elixir - self.round_sold_refund_elixir
         if total > self.round_peak_total_elixir:
             self.round_peak_total_elixir = total
         if (
@@ -207,7 +223,9 @@ class RunState:
         self.stall = 0
         self.round_buys += 1
         self.round_spent_elixir += max(0, cost)
-        if is_cycle and prev < 2:
+        if self.copies[name] >= 4:
+            self.pending_sell.discard(name)
+        elif is_cycle and prev < 2:
             self.round_cycle_buys += 1
             self.pending_sell.add(name)
         elif is_cycle:
@@ -222,6 +240,8 @@ class RunState:
         wipes a 2* board carry (`copies=3 -> 2`, never `3 -> 0`!).
         """
         cur = self.copies.get(name, 0)
+        eff_s = sold_star if sold_star is not None else (self.star(name) if cur > 0 else 1)
+        self.round_sold_refund_elixir += sell_value(name, star=eff_s)
         if keep_3star and cur >= 4:
             if sold_star is not None:
                 dec = 8 if sold_star >= 4 else (4 if sold_star == 3 else (2 if sold_star == 2 else 1))
@@ -235,6 +255,7 @@ class RunState:
             if rem == 0:
                 self.copies.pop(name, None)
                 self.pending_sell.discard(name)
+                self.denial_holds.discard(name)
                 self.excess_sell_bench.discard(name)
             else:
                 self.copies[name] = rem
@@ -244,6 +265,7 @@ class RunState:
             if name in self.copies:
                 del self.copies[name]
             self.pending_sell.discard(name)
+            self.denial_holds.discard(name)
             self.excess_sell_bench.discard(name)
         self.total_sells += 1
 
@@ -403,6 +425,7 @@ class DeployPlanner:
         self.weights = weights if weights is not None else ACTIVE_WEIGHTS
         self.dataset_collector = dataset_collector
         self.async_runner = None
+        self.flight_recorder = None
         self.board_manager = (
             BoardManager(reader, adb, dataset_collector=dataset_collector)
             if adb is not None
@@ -461,13 +484,34 @@ class DeployPlanner:
             return self.weights.rk_r1_max_buys if self.ruler.id == "royale_king" else self.ruler.loss_phase_max_buys_r1
         return self.ruler.loss_phase_max_buys_r2
 
-    def _score_new_card(self, card, state):
+    def should_deliberate_bench_r4(self, state, enemy_units_count, quests_claimed=1):
+        """True if Royale King should tank R4 at 7 HP -> 1 HP for double-orb R5 spike (exp_05).
+
+        Strict lethal guard: never tank unless `current_hp > 1 + enemy_units_count`
+        (protects against 6-unit Elixir Loong / +1 team_size boards dealing 7 lethal dmg).
+        """
+        if not getattr(self.weights, "rk_enable_r4_double_orb_tank", False):
+            return False
+        if self.ruler.id != "royale_king":
+            return False
+        if state.round_num != 4 or state.current_hp != 7 or quests_claimed != 1:
+            return False
+        if enemy_units_count is None or enemy_units_count != 5:
+            return False
+        return state.current_hp > (1 + enemy_units_count)
+
+    def _score_new_card(self, card, state, tracker=None):
         """Dynamic score of adding a brand-new troop to the current comp."""
         w = self.weights
         mod = self._modifier(state)
         active = state.active_troops()
         carries = state.carry_troops()
-        completed = thresholds_completed(active, card.name)
+        m4 = getattr(w, "w_threshold_4_mult", 1.0)
+        completed = (
+            threshold_value_completed(active, card.name, mult_4=m4, mult_6=max(m4, 1.5))
+            if m4 != 1.0
+            else thresholds_completed(active, card.name)
+        )
         carry_links = shared_traits_with(carries, card.name)
         board_links = shared_traits_with(active, card.name)
         if _TIER_OF.get(card.name) == "D":
@@ -482,6 +526,22 @@ class DeployPlanner:
             and trait_counts(active).get("goblin", 0) == 1
         ):
             goblin_econ = w.w_goblin_econ
+        contest_adj = 0.0
+        pen = getattr(w, "w_contested_trait_pen", 0.0)
+        if pen > 0.0 and tracker is not None and 2 <= state.round_num <= 4 and tracker.opponent_copies:
+            opp_trait_contest = {}
+            for opp_map in tracker.opponent_copies.values():
+                oc = trait_counts([u for u, cnt in opp_map.items() if cnt > 0])
+                for tr, cnt in oc.items():
+                    if cnt >= 2:
+                        opp_trait_contest[tr] = opp_trait_contest.get(tr, 0) + 1
+            card_traits = TROOP_TRAITS.get(card.name, ())
+            for tr in card_traits:
+                if opp_trait_contest.get(tr, 0) >= 2:
+                    contest_adj -= pen
+            # Pivot boost toward uncontested Noble when Tanks are heavily contested
+            if opp_trait_contest.get("tank", 0) >= 2 and "noble" in card_traits and opp_trait_contest.get("noble", 0) < 2:
+                contest_adj += 0.5 * pen
         cost_term = (
             1.2 * card.cost
             if self._is_free_first_buy(state) and mod.prefer_high_cost_free_buy
@@ -490,6 +550,7 @@ class DeployPlanner:
         return (
             w.w_threshold * completed
             + goblin_econ
+            + contest_adj
             + w.w_carry_link * carry_links
             + w.w_board_link * board_links
             + w.w_plan * in_plan
@@ -663,12 +724,27 @@ class DeployPlanner:
             return spear_merges[0], "spear_merge"
 
         # 2. All MERGES (both tracked owned troops AND green merge arrow `is_merge`!)
-        #    Exclude already-3* troops at 4-6 copies (buying a 5th/6th copy leaves
-        #    a 0-synergy duplicate on board/bench; 4* needs 8 copies!).
+        #    Exclude already-3* troops at 4-5 copies WITHOUT a live merge arrow;
+        #    NEVER block `c.is_merge` (proves real 3*/4* merge!) or 6-copy core carries!
         merges = [
             c for c in affordable
             if self._is_merge_candidate(c, state)
-            and not (4 <= state.copies.get(c.name, 0) < 7)
+            and (
+                not (4 <= state.copies.get(c.name, 0) < 7)
+                or (
+                    c.is_merge
+                    and _TIER_OF.get(c.name, "C") in ("S", "A")
+                    and (c.name in board_names or c.name in eff_plan)
+                )
+                or (
+                    state.copies.get(c.name, 0) >= 6
+                    and (
+                        c.name in board_names
+                        or c.name in eff_plan
+                        or _TIER_OF.get(c.name) in ("S", "A")
+                    )
+                )
+            )
         ]
         if merges:
             carries = state.carry_troops()
@@ -677,7 +753,7 @@ class DeployPlanner:
             for c in merges:
                 tier = _TIER_OF.get(c.name, "C")
                 # Tier D traps (e.g. Royal Ghost) are NEVER kept as comp pillars:
-                # always merge (+1) and immediately sell the 2* for free elixir!
+                # merge (+1) and immediately sell the 2* ONLY from 1 copy (never x3/x4!).
                 if tier == "D":
                     continue
                 already_2star = state.star(c.name) >= 2
@@ -724,8 +800,13 @@ class DeployPlanner:
                 return keep_merges[0], "merge"
 
             # Off-comp / Tier C-D / pending_sell duplicate -> MERGE (+1) then SELL 2* (0 net cost!)
-            merges.sort(key=lambda c: (c.cost, state.copies_to_next_star(c.name)))
-            return merges[0], "merge_sell"
+            safe_sell_merges = [
+                c for c in merges
+                if not (_TIER_OF.get(c.name, "C") == "D" and state.copies.get(c.name, 0) >= 2)
+            ]
+            if safe_sell_merges:
+                safe_sell_merges.sort(key=lambda c: (c.cost, state.copies_to_next_star(c.name)))
+                return safe_sell_merges[0], "merge_sell"
 
         # 3. Dynamic New Troop Selection (Synergies + Carry Links + Season Tier)
         new_cards = [c for c in affordable if c.name not in state.copies]
@@ -850,6 +931,137 @@ class DeployPlanner:
 
         return None, self._save_reason(cards, elixir, state)
 
+    def choose_battle_action(self, cards, elixir, state, bench_occupied_count=0):
+        """Pick a strictly positive-EV shop buy during `Fase de batalla`, or `(None, reason)`.
+
+        Live Match 2 (06:01) showed that Clash Royale allows buying from the shop
+        while combat is running — refreshing the 3 shop cards before deploy starts
+        and pulling contested copies out of the shared pool early.
+
+        Strict safety guardrails:
+        - Never buy when bench is full (`bench_occupied_count >= 5`).
+        - During Royale King controlled-loss opening (R1-R2 pre-pivot), ONLY buy
+          zero-cost `invita_la_casa` first buys or pure-profit `spear_merge` (+2).
+        - Once pivoted, buy only:
+            1. `spear_merge` (+2 pure elixir profit)
+            2. Useful `merge` (core/owned/merge-arrow, non-Tier-D, skipping dead 5th/6th copies)
+            3. High-value `synergy` / `plan_new` (only when `bench_occupied_count <= 3`)
+            4. Free `spear_cycle` (`spear_goblin` costs 2, sells for 2 at deploy -> FREE refresh)
+               when `bench_occupied_count <= 3`.
+        """
+        if elixir is None or not cards:
+            return None, "no shop"
+        if bench_occupied_count >= 5:
+            return None, "bench full"
+
+        free_first = self._is_free_first_buy(state)
+        affordable = [c for c in cards if self._effective_cost(c, state) <= elixir]
+        if not affordable:
+            return None, "nothing affordable"
+
+        # 1. Pure-profit Spear Goblin merge is ALWAYS positive EV (even pre-pivot)
+        spear_merges = [
+            c for c in affordable
+            if is_free_cycle_troop(c.name)
+            and self._is_merge_candidate(c, state)
+            and state.copies.get(c.name, 0) < 4
+        ]
+        if spear_merges:
+            return spear_merges[0], "spear_merge"
+
+        # 2. Free first buy under `invita_la_casa` (0 elixir cost)
+        if free_first:
+            merges_free = [c for c in affordable if self._is_merge_candidate(c, state)]
+            if merges_free:
+                merges_free.sort(key=lambda c: (-c.cost, -self._score_new_card(c, state)))
+                return merges_free[0], "merge"
+            best_free = max(affordable, key=lambda c: (c.cost, self._score_new_card(c, state)))
+            if best_free.name in state.effective_plan() or _TIER_OF.get(best_free.name) in ("S", "A"):
+                return best_free, "plan_new"
+            return best_free, "cycle"
+
+        # 3. Never disrupt Royale King controlled-loss economy before pivot
+        if not state.pivoted and self.is_controlled_loss_phase(state, elixir):
+            return None, "pre-pivot battle hold"
+
+        active = state.active_troops()
+        board_names = set(state.board_map.values())
+        eff_plan = state.effective_plan()
+
+        # 4. Core / owned merges (pulls copies out of shared pool + refreshes shop early!)
+        merges = [
+            c for c in affordable
+            if self._is_merge_candidate(c, state)
+            and _TIER_OF.get(c.name, "C") != "D"
+            and (
+                not (4 <= state.copies.get(c.name, 0) < 7)
+                or c.is_merge
+                or (
+                    state.copies.get(c.name, 0) >= 6
+                    and (c.name in board_names or c.name in eff_plan or _TIER_OF.get(c.name) in ("S", "A"))
+                )
+            )
+            and not (c.name in state.pending_sell and state.star(c.name) < 2)
+        ]
+        if merges:
+            # Prefer instant 3*/4* spikes, then board/plan carries, then cheapest
+            merges.sort(
+                key=lambda c: (
+                    0 if state.copies.get(c.name, 0) in (3, 7) else 1,
+                    0 if (c.name in board_names or c.name in eff_plan or state.is_protected(c.name)) else 1,
+                    state.copies_to_next_star(c.name),
+                    -self._score_new_card(c, state),
+                    c.cost,
+                )
+            )
+            return merges[0], "merge"
+
+        # Leave at least 2 bench slots free for merges before adding non-merge cards in battle.
+        # In R4+ with a full 6-troop comp, do NOT buy speculative new 1* units during battle
+        # (prevents buying back a 1* Mega Knight just liquidated by crowded-bench!).
+        if bench_occupied_count <= 3:
+            allow_new_1star = not (state.round_num >= 4 and len(active) >= MAX_DISTINCT_TROOPS)
+            if allow_new_1star:
+                new_cards = [
+                    c for c in affordable
+                    if c.name not in state.copies
+                    and not is_free_cycle_troop(c.name)
+                    and _TIER_OF.get(c.name, "C") != "D"
+                ]
+                # 5. Immediate 2/4/6 trait synergy completion
+                syn_cards = [
+                    (self._score_new_card(c, state), thresholds_completed(active, c.name), c)
+                    for c in new_cards
+                    if thresholds_completed(active, c.name) > 0
+                ]
+                if syn_cards and (
+                    len(active) < MAX_DISTINCT_TROOPS
+                    or any(not state.is_protected(n) for n in active)
+                ):
+                    syn_cards.sort(key=lambda x: (-x[1], -x[0], x[2].cost))
+                    return syn_cards[0][2], "synergy"
+
+                # 6. Open roster slot with strong plan/carry unit
+                if len(active) < MAX_DISTINCT_TROOPS:
+                    strong_new = [
+                        (self._score_new_card(c, state), c)
+                        for c in new_cards
+                        if c.name in eff_plan or self._score_new_card(c, state) >= 8.0
+                    ]
+                    if strong_new:
+                        strong_new.sort(key=lambda x: (-x[0], x[1].cost))
+                        return strong_new[0][1], "plan_new"
+
+            # 7. Free Spear Goblin shop refresh (buy 2, auto-sold for 2 next deploy!)
+            spear_cycles = [
+                c for c in affordable
+                if is_free_cycle_troop(c.name) and c.name not in state.copies
+            ]
+            if spear_cycles and elixir >= 2:
+                return spear_cycles[0], "spear_cycle"
+
+        return None, "battle hold"
+
     def _unblock_owned_cycle(self, cards, elixir, state):
         """Buy-and-immediately-sell the cheapest affordable owned card to refresh a frozen late shop.
 
@@ -936,7 +1148,7 @@ class DeployPlanner:
             if _TIER_OF.get(c.name) == "D":
                 continue
             cur_cnt = state.copies.get(c.name, 0)
-            if cur_cnt >= 4 and cur_cnt != 7:
+            if cur_cnt >= 4 and cur_cnt != 7 and not c.is_merge:
                 continue
             is_m = self._is_merge_candidate(c, state)
             if is_m and c.name in state.pending_sell and state.star(c.name) < 2:
@@ -1043,6 +1255,7 @@ class DeployPlanner:
         sell_stalled = False
         ignored_taps = 0
         mid_pass_optimized = False
+        board_deploy_full = False
         is_1v1 = getattr(state, "_alive_count", None) == 2
         bought_keepers_this_pass = set()
         pass_start = time.time()
@@ -1055,12 +1268,18 @@ class DeployPlanner:
             if not dry_run and self.reader.phase(screen) != "deploy":
                 reason = "battle_started"
                 break
-            # Continuously snag newly spawned modifier/round-start elixir orbs
-            # without stalling high-elixir buy bursts on every single tap.
-            if orb_collector is not None and not dry_run and (
-                len(bought) == 0 or elixir < 6 or (len(bought) % 2 == 0)
-            ):
-                orb_collector(screen)
+            # Grab any newly spawned elixir/gold orb immediately (<1ms OpenCV scan)
+            # and refresh elixir right away so orb elixir fuels the very next buy!
+            if orb_collector is not None and not dry_run:
+                orbs_hit = orb_collector(screen)
+                if orbs_hit:
+                    time.sleep(0.12)
+                    fresh_orb = self.adb.screenshot()
+                    if fresh_orb is not None and self.reader.phase(fresh_orb) == "deploy":
+                        screen = fresh_orb
+                        e_orb = self._read_elixir(screen)
+                        if e_orb is not None:
+                            elixir = e_orb
 
             state.observe_elixir(elixir, self.ruler.loss_bonus_delta_min)
 
@@ -1098,6 +1317,32 @@ class DeployPlanner:
                     "tag": tag,
                     "copies": dict(state.copies),
                 })
+            rec_fr = getattr(self, "flight_recorder", None)
+            if (
+                rec_fr is not None
+                and not dry_run
+                and elixir is not None
+                and tag not in ("merge", "spear_merge")
+            ):
+                missed_arrow = next(
+                    (
+                        c for c in cards
+                        if c.is_merge
+                        and _TIER_OF.get(c.name, "C") != "D"
+                        and not is_free_cycle_troop(c.name)
+                        and self._effective_cost(c, state) <= elixir
+                        and (choice is None or choice.name != c.name)
+                    ),
+                    None,
+                )
+                if missed_arrow is not None:
+                    rec_fr.record_anomaly_frame(
+                        screen,
+                        state,
+                        "skipped_green_arrow",
+                        f"skipped {missed_arrow.name}({missed_arrow.cost}) for {choice.name if choice else None} [{tag}] (elx={elixir})",
+                        reader=self.reader,
+                    )
 
             # Use the exact bottom cyan deploy timer bar (works across 20s R1 and
             # 40s R6!) to stop paid cycling ONLY in the last ~20% (~5-7s) so we
@@ -1194,7 +1439,9 @@ class DeployPlanner:
                         is_instant_3star or (is_instant_merge and state.round_num >= 4)
                     )
                     # Upper-bound bench refund check: never liquidate bench units if
-                    # even the theoretical maximum refund cannot reach `wanted_eff_cost`!
+                    # even the realistic sellable refund (excluding `wanted.name` itself!)
+                    # cannot reach `wanted_eff_cost` (prevents M1 R2 selling dark_prince +2
+                    # at elixir=0 for an unreachable 5-cost skeleton_king!).
                     bench_det_fund = (
                         self.reader.bench_units_detected(screen)
                         if (screen is not None and hasattr(self.reader, "bench_units_detected"))
@@ -1205,22 +1452,60 @@ class DeployPlanner:
                         if (screen is not None and hasattr(self.reader, "occupied_bench_slots"))
                         else []
                     )
+                    board_names_f = set(state.board_map.values())
+                    excl_f = (
+                        {wanted.name}
+                        if is_instant_3star
+                        else ({wanted.name} | bought_keepers_this_pass)
+                    )
+                    wanted_on_bench_slots = (
+                        1 if (state.copies.get(wanted.name, 0) > 0 and wanted.name not in board_names_f) else 0
+                    )
                     if bench_det_fund:
                         has_2s_sellable = (
                             allow_2s_fund
                             or bool(state.pending_sell)
                             or bool(state.excess_sell_bench)
                             or any(cnt >= 4 for cnt in state.copies.values())
+                            or any(is_free_cycle_troop(n) and cnt >= 2 for n, cnt in state.copies.items())
                         )
-                        max_refund = sum(
-                            0 if u.star >= 3 else (9 if allow_2s_fund else (4 if u.star == 1 else (9 if has_2s_sellable else 0)))
-                            for u in bench_det_fund
-                            if u.slot_idx not in empty_bench_slots
+                        slot_caps = sorted(
+                            (
+                                0
+                                if u.star >= 3
+                                else (7 if allow_2s_fund else (3 if u.star == 1 else (5 if has_2s_sellable else 0)))
+                                for u in bench_det_fund
+                                if u.slot_idx not in empty_bench_slots
+                            ),
+                            reverse=True,
                         )
+                        if wanted_on_bench_slots and slot_caps:
+                            slot_caps = slot_caps[1:]
+                        max_refund = sum(slot_caps)
                     else:
-                        max_refund = len([i for i in occ_fund if i not in empty_bench_slots]) * (
-                            9 if allow_2s_fund else 4
+                        n_sell_slots = max(
+                            0,
+                            len([i for i in occ_fund if i not in empty_bench_slots]) - wanted_on_bench_slots,
                         )
+                        max_refund = n_sell_slots * (7 if allow_2s_fund else 3)
+                    # Also cap by actual sellable off-board roster refund when board_map is populated
+                    if state.copies and (board_names_f or not bench_det_fund):
+                        roster_refund = 0
+                        for rn, rcnt in state.copies.items():
+                            if rn in excl_f:
+                                continue
+                            if is_free_cycle_troop(rn) and rcnt < 4:
+                                roster_refund += sell_value(rn, star=min(2, state.star(rn)))
+                            elif rn not in board_names_f:
+                                st_r = state.star(rn)
+                                if st_r == 1:
+                                    roster_refund += sell_value(rn, star=1)
+                                elif st_r == 2 and (allow_2s_fund or rn in state.pending_sell):
+                                    roster_refund += sell_value(rn, star=2)
+                            elif rcnt in (3, 5) or (rcnt >= 4 and rn in state.excess_sell_bench):
+                                roster_refund += sell_value(rn, star=1)
+                        if roster_refund > 0 or (board_names_f and len(bench_det_fund) <= 2):
+                            max_refund = min(max_refund, roster_refund)
                     card_fund_sells = funding_sells_by_card.get(wanted.name, 0)
                     fund_cap = 8 if is_instant_3star else 6
                     if (
@@ -1427,7 +1712,8 @@ class DeployPlanner:
                 )
                 freed_pre_tap = False
                 if (
-                    self.board_manager is not None
+                    not board_deploy_full
+                    and self.board_manager is not None
                     and hasattr(self.reader, "board_units")
                     and len(self.reader.board_units(screen)) < visual_board_cap
                 ):
@@ -1441,7 +1727,20 @@ class DeployPlanner:
                         elixir = e_dep if e_dep is not None else elixir
                         empty_bench_slots.clear()
                         protected_bench_slots.clear()
-                        freed_pre_tap = True
+                        occ_post_dep = (
+                            self.reader.occupied_bench_slots(screen)
+                            if screen is not None
+                            else []
+                        )
+                        if len(occ_post_dep) < len(occ_before):
+                            freed_pre_tap = True
+                        else:
+                            # Bench is STILL 5/5 -> arena bounce-back proved board is full!
+                            board_deploy_full = True
+                            state._board_deploy_full_round = state.round_num
+                    else:
+                        board_deploy_full = True
+                        state._board_deploy_full_round = state.round_num
                 if not freed_pre_tap and self.ruler.enable_active_selling:
                     is_high_pre = tag in ("merge", "spear_merge", "merge_sell", "synergy")
                     allow_1s_pre = (
@@ -1727,7 +2026,8 @@ class DeployPlanner:
                         # deploy a bench unit onto the board immediately: fixes under-fielding
                         # AND frees a bench slot!
                         if (
-                            self.board_manager is not None
+                            not board_deploy_full
+                            and self.board_manager is not None
                             and hasattr(self.reader, "board_units")
                             and len(self.reader.board_units(screen)) < visual_board_cap
                         ):
@@ -1741,8 +2041,19 @@ class DeployPlanner:
                                 elixir = e_dep if e_dep is not None else elixir
                                 empty_bench_slots.clear()
                                 protected_bench_slots.clear()
-                                reason = "bench full"
-                                continue
+                                occ_post_dep2 = (
+                                    self.reader.occupied_bench_slots(screen)
+                                    if screen is not None
+                                    else []
+                                )
+                                if len(occ_post_dep2) < len(occ_after):
+                                    reason = "bench full"
+                                    continue
+                                board_deploy_full = True
+                                state._board_deploy_full_round = state.round_num
+                            else:
+                                board_deploy_full = True
+                                state._board_deploy_full_round = state.round_num
 
                         is_junk_buy = tag in ("cycle", "spear_cycle")
                         is_high_value = tag in ("merge", "spear_merge", "merge_sell", "synergy")
@@ -1872,12 +2183,24 @@ class DeployPlanner:
                             f"{expected_3stars} after buying {choice.name}, "
                             f"clamping copies 4->3 so real 3* is never missed"
                         )
+                        rec_cl = getattr(self, "flight_recorder", None)
+                        if rec_cl is not None:
+                            rec_cl.record_anomaly_frame(
+                                post_merge if post_merge is not None else screen,
+                                state,
+                                "star3_clamp",
+                                f"{choice.name} clamped 4->3 (vis={vis_3_after} < exp={expected_3stars})",
+                                reader=self.reader,
+                            )
             bought.append(choice.name)
             empty_bench_slots.clear()
             funding_aborted_cards.clear()
             sell_stalled = False
             if tag in ("merge", "spear_merge", "merge_sell") or choice.is_merge:
                 protected_bench_slots.clear()
+                # Merging two board units can free a board hex -> re-allow deploy check
+                board_deploy_full = False
+                state._board_deploy_full_round = 0
             elixir = read if read is not None else max(0, elixir_before - eff_cost)
 
             # Immediate cash-out for cycle/merge_sell units so bench stays lean
@@ -1915,8 +2238,48 @@ class DeployPlanner:
             if new_slots_after_buy:
                 protected_bench_slots.difference_update(new_slots_after_buy)
             bench_crowded = len(bench_occ_after) >= (2 if is_1v1 else 3)
+            # Spear Goblin scaling profit (Season 12):
+            #   2* = sell 5 (+2 profit, +1.00/copy)
+            #   3* = sell 11 (+6 profit, +1.50/copy — 50% more profit per copy!)
+            # NEVER cash out the 3rd copy 1* (`new_copies == 3`, 1 copy from 3*!) or a
+            # newly formed 3* (`new_copies == 4`), and hold 2* (`new_copies == 2`) to
+            # fish for 3* when another Spear is in shop or we have elixir & bench room!
+            cashout_spear_merge = False
+            if tag == "spear_merge":
+                another_spear_after = False
+                if new_copies in (2, 3) and screen is not None:
+                    refreshed_sm = self.reader.shop_cards(screen)
+                    cached_cards = refreshed_sm
+                    another_spear_after = any(
+                        is_free_cycle_troop(c.name) for c in refreshed_sm
+                    )
+                if new_copies == 2:
+                    can_fish_3star = (
+                        another_spear_after
+                        or (
+                            state.round_num <= 3
+                            and elixir >= 6
+                            and len(bench_occ_after) <= 2
+                            and not self.is_all_in(state)
+                        )
+                    )
+                    cashout_spear_merge = not can_fish_3star
+                elif new_copies == 3:
+                    # 1 copy away from 3* (sell=11, +6 profit!): keep 2*+1* whenever we
+                    # have rolling elixir (>=3) or another Spear is visible; only cash out
+                    # the 1* copy when starved (<=2 elixir) or bench is full (5/5).
+                    hold_for_3star = another_spear_after or (
+                        elixir >= 3 and len(bench_occ_after) < 5
+                    )
+                    cashout_spear_merge = not hold_for_3star
+                elif new_copies == 4:
+                    cashout_spear_merge = False
+                else:
+                    cashout_spear_merge = True
+
             should_cashout_now = (
-                tag in ("spear_merge", "merge_sell")
+                cashout_spear_merge
+                or tag == "merge_sell"
                 or (
                     tag == "cycle"
                     and (
@@ -2165,6 +2528,18 @@ class DeployPlanner:
                             else (elixir + sell_value(sold_name))
                         )
                         state.last_round_end_elixir = elixir
+
+            # Equip any claimed quest Equipment (T1/T3) or Trait Emblems (T2)
+            # from the floating item tray onto the optimal troop on the board!
+            if (
+                state.pending_items
+                and screen is not None
+                and self.reader.phase(screen) == "deploy"
+            ):
+                eq_count = self.board_manager.equip_pending_items(screen, state)
+                if eq_count > 0:
+                    board_actions["items_equipped"] = eq_count
+                    screen = self.adb.screenshot()
                 if orb_collector is not None and screen is not None:
                     orb_collector(screen)
 
@@ -2257,19 +2632,19 @@ class DeployPlanner:
                     continue
                 candidates.append((r, c, known_name, st_board))
                 seen_hexes.add((r, c))
-        # Also probe up to 2 unmapped 1* board hexes in case a freshly bought
-        # cycle/spear troop auto-deployed onto an open arena hex!
+        # Also probe up to 2 unmapped 1*/2* board hexes in case a freshly bought
+        # cycle/merge_sell/spear troop auto-deployed onto an open arena hex!
         unmapped_added = 0
         for bu in board_units:
             if unmapped_added >= 2:
                 break
-            if bu.row is None or bu.col is None or bu.star != 1:
+            if bu.row is None or bu.col is None or bu.star > 2:
                 continue
             pos = (bu.row, bu.col)
             if pos in seen_hexes or pos in state.board_map:
                 continue
             if 0 <= bu.row < len(PLAYER_HEX_ROWS) and 0 <= bu.col < len(PLAYER_HEX_ROWS[bu.row]):
-                candidates.append((bu.row, bu.col, None, 1))
+                candidates.append((bu.row, bu.col, None, bu.star))
                 seen_hexes.add(pos)
                 unmapped_added += 1
 
@@ -2399,7 +2774,7 @@ class DeployPlanner:
         b_names = board_names if board_names is not None else set(state.board_map.values())
         if cnt == 4 and name in b_names:
             return True
-        if allow_3rd_copy and cnt == 3 and name in b_names:
+        if cnt == 3 and name in b_names and (allow_3rd_copy or unit_costs.get(name, 2) >= 5):
             return True
         return False
 
@@ -2461,6 +2836,37 @@ class DeployPlanner:
             candidate_indices = list(reversed(candidate_indices))
 
         fallback_candidate = None  # (priority, idx, cx, cy, name)
+        t_sell_start = time.monotonic()
+        z_fallback_reason = "no_perception"
+        rec_sell = getattr(self, "flight_recorder", None)
+
+        def _record_sell_telemetry(sold_unit, method_lbl, slot_i, snap_frame=None):
+            if rec_sell is None:
+                return
+            dur_ms = round((time.monotonic() - t_sell_start) * 1000.0, 1)
+            anom_path = None
+            if dur_ms >= 2000.0:
+                anom_path = rec_sell.record_anomaly_frame(
+                    snap_frame if snap_frame is not None else screen,
+                    state,
+                    "slow_sell",
+                    f"{sold_unit} bench[{slot_i}] via {method_lbl} ({dur_ms/1000.0:.2f}s, fb={z_fallback_reason})",
+                    reader=self.reader,
+                )
+            rec_sell.record_event(
+                state.match_id,
+                state.round_num,
+                "sell_timing",
+                {
+                    "unit": sold_unit,
+                    "slot_idx": slot_i,
+                    "method": method_lbl,
+                    "duration_ms": dur_ms,
+                    "fallback_reason": "" if method_lbl == "0-tap" else z_fallback_reason,
+                    "path": anom_path,
+                },
+            )
+
         elixir_before = (
             self._read_elixir(screen)
             if (screen is not None and is_fast_transport(self.adb))
@@ -2496,7 +2902,7 @@ class DeployPlanner:
             for pu in perc_bench:
                 if (
                     getattr(pu, "source", "crop") == "yolo"
-                    or pu.confidence < 0.85
+                    or pu.confidence < 0.72
                     or pu.slot_idx is None
                     or pu.slot_idx not in cand_set_z
                     or pu.slot_idx in empty_slots
@@ -2533,11 +2939,13 @@ class DeployPlanner:
                 )
                 can_2s_ovf = (
                     allow_2star_overflow
-                    and bool(board_names_z)
                     and vis_star <= 2
                     and cur_cnt <= 2
                     and state.star(name) <= 2
-                    and name not in board_names_z
+                    and (
+                        is_free_cycle_troop(name)
+                        or (bool(board_names_z) and name not in board_names_z)
+                    )
                 )
                 if only_preferred and prefer_names:
                     is_pref = name in prefer_names
@@ -2637,7 +3045,23 @@ class DeployPlanner:
                     state.sold(z_name, keep_3star=z_excess, sold_star=z_star)
                     empty_slots.add(z_idx)
                     protected_slots.discard(z_idx)
+                    _record_sell_telemetry(z_name, "0-tap", z_idx)
                     return z_name
+                z_fallback_reason = f"swipe_unconfirmed:{z_name}"
+                logger.info(
+                    f"[SELL] 0-tap fast-swipe unconfirmed on {z_name} bench[{z_idx}] "
+                    f"(elx={elixir_before}); falling back to button"
+                )
+            else:
+                z_seen = [
+                    f"b[{p.slot_idx}]:{p.name}({p.confidence:.2f})"
+                    for p in perc_bench
+                    if getattr(p, "source", "crop") != "yolo"
+                ]
+                z_fallback_reason = f"no_eligible_crop:{','.join(z_seen[:5])}"
+                logger.debug(
+                    f"[SELL] 0-tap skipped (no eligible victim among {z_seen}); using SIFT"
+                )
 
         def _inspect_slot(tx, ty):
             t_tap = time.monotonic()
@@ -2660,9 +3084,9 @@ class DeployPlanner:
                 s_frame, ev = wait_for_frame(
                     self.adb,
                     _panel_ready,
-                    timeout_s=0.65,
-                    poll_s=0.06,
-                    min_wait_s=0.10,
+                    timeout_s=0.45,
+                    poll_s=0.05,
+                    min_wait_s=0.08,
                     after_ts=t_tap,
                 )
                 if ev and ev[0] == "battle":
@@ -2795,6 +3219,7 @@ class DeployPlanner:
                 state.sold(name, keep_3star=is_excess_dup, sold_star=eff_sell_star)
                 empty_slots.add(idx)
                 protected_slots.discard(idx)
+                _record_sell_telemetry(name, method, idx, snap_frame=shot)
                 return name
 
             if not only_preferred:
@@ -2819,6 +3244,7 @@ class DeployPlanner:
                     state.sold(name, sold_star=eff_sell_star)
                     empty_slots.add(idx)
                     protected_slots.discard(idx)
+                    _record_sell_telemetry(name, method, idx, snap_frame=shot)
                     return name
 
                 # Candidate fallbacks (ranked: off-plan avoided -> isolated plan 1*
@@ -2887,6 +3313,7 @@ class DeployPlanner:
             state.sold(name, keep_3star=keep_3s, sold_star=fb_star)
             empty_slots.add(idx)
             protected_slots.discard(idx)
+            _record_sell_telemetry(name, method, idx, snap_frame=shot)
             return name
 
         return None

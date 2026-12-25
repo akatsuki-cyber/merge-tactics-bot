@@ -21,6 +21,7 @@ from core.async_runner import AsyncDecisionRunner
 from core.scrcpy_controller import ScrcpyController
 from core.image_processing import ImageProcessor
 from core.dataset_collector import AutoDatasetCollector
+from core.flight_recorder import FlightRecorder
 from core.game_logic import DEFAULT_PLANNER_MODE, PLANNER_MODES, GameLogic
 from core.ui_wait import is_fast_transport, wait_for_frame
 from core.watchdog import BotWatchdog
@@ -49,6 +50,7 @@ from config.board_layout import (
 from config.constants import ERROR_DELAY
 from config.modifiers import get_modifier
 from config.quest_rewards import choose_ids
+from core.board_manager import is_equippable_reward
 from config.rulers import DEFAULT_RULER, RULERS
 from config.target_comp import PLAN, SEASON, TARGET_COMP
 from config.logging_config import append_match_summary, append_round_record, setup_logging
@@ -116,6 +118,7 @@ class MergeTacticsBot:
         planner_mode=DEFAULT_PLANNER_MODE,
         transport_mode=DEFAULT_TRANSPORT_MODE,
         collect_dataset=False,
+        record_flight=True,
     ):
         if transport_mode in ("auto", "scrcpy"):
             self.adb = ScrcpyController(ADB_PATH)
@@ -129,6 +132,7 @@ class MergeTacticsBot:
             self.adb = ADBController(ADB_PATH)
             self.transport_active = "adb"
         self.dataset_collector = AutoDatasetCollector(enabled=bool(collect_dataset))
+        self.flight_recorder = FlightRecorder(enabled=bool(record_flight))
         self.image_processor = ImageProcessor()
         self.game_logic = GameLogic(
             self.adb,
@@ -139,8 +143,11 @@ class MergeTacticsBot:
         )
         self.async_runner = AsyncDecisionRunner()
         self.game_logic.planner.async_runner = self.async_runner
+        self.game_logic.planner.flight_recorder = self.flight_recorder
         if getattr(self.game_logic.planner, "board_manager", None) is not None:
             self.game_logic.planner.board_manager.async_runner = self.async_runner
+            self.game_logic.planner.board_manager.flight_recorder = self.flight_recorder
+        self._lobby_idle_taps = 0
         self.last_elixir_value = 0
         self._deploy_played = False
         self._deploy_done_elixir = None
@@ -150,6 +157,9 @@ class MergeTacticsBot:
         self._last_quest_ts = 0.0
         self._last_reward_claimed_ts = 0.0
         self._last_reward_sig = None
+        self._rulers_checked_round = 0
+        self._battle_shop_buys = 0
+        self._last_battle_shop_ts = 0.0
         self._idle_non_match_since = None
         self._last_dismiss_tap_ts = 0.0
         self._summary_logged = False
@@ -335,9 +345,13 @@ class MergeTacticsBot:
         self._pending_round_record = None
         self._last_reward_claimed_ts = 0.0
         self._last_reward_sig = None
+        self._rulers_checked_round = 0
+        self._battle_shop_buys = 0
+        self._last_battle_shop_ts = 0.0
         self._orb_taps = []
         self._orb_spot_hits = []
         self._orb_static_blacklist = []
+        self._lobby_idle_taps = 0
         if hasattr(self, "watchdog") and hasattr(self.watchdog, "reset"):
             self.watchdog.reset()
 
@@ -350,6 +364,9 @@ class MergeTacticsBot:
         self.adb.tap(*pos)
         self._reset_match_runtime_state()
         self.game_logic.start_run()
+        rec = getattr(self, "flight_recorder", None)
+        if rec is not None:
+            rec.start_match(self.game_logic.run_state.match_id)
         time.sleep(2.0)
         return True
 
@@ -555,8 +572,16 @@ class MergeTacticsBot:
             troop = best.split(":", 1)[1]
             gain = 1 if tier == 1 else (2 if tier == 2 else 4)
             state.copies[troop] = state.copies.get(troop, 0) + gain
+            if state.copies[troop] >= 4 and hasattr(state, "pending_sell"):
+                state.pending_sell.discard(troop)
             logger.info(
                 f"[QUEST] +{gain} copies of {troop} tracked ({state.star(troop)}*)"
+            )
+        elif is_equippable_reward(best):
+            state.pending_items.append(best)
+            logger.info(
+                f"[QUEST] queued equippable item '{best}' for live drag-equip "
+                f"(pending={len(state.pending_items)})"
             )
         claimed = best or "unknown"
         state.rewards_taken.append(claimed)
@@ -621,6 +646,9 @@ class MergeTacticsBot:
         line = state.match_summary(self.game_logic.planner.ruler.label)
         logger.info(f"[SUMMARY] {line}")
         append_match_summary(line)
+        rec = getattr(self, "flight_recorder", None)
+        if rec is not None:
+            rec.finish_match(state=state, summary_line=line)
         self._summary_logged = True
 
     def handle_disconnect_popup(self, screen):
@@ -665,6 +693,15 @@ class MergeTacticsBot:
         logger.warning(
             f"[NET] Conexión perdida popup detected (TM={score:.2f}) -> tapping Reintentar at ({cx}, {cy})"
         )
+        rec = getattr(self, "flight_recorder", None)
+        if rec is not None and getattr(self, "game_logic", None) is not None:
+            rec.record_anomaly_frame(
+                screen,
+                self.game_logic.run_state,
+                "net_disconnect",
+                f"TM={score:.2f}",
+                reader=self.game_logic.reader,
+            )
         t_retry = time.monotonic()
         was_battle = (self._last_phase == "battle")
         self.adb.tap(cx, cy)
@@ -739,11 +776,117 @@ class MergeTacticsBot:
                 self._log_match_summary()
                 self._reset_match_runtime_state()
                 self.game_logic.start_run()
+                rec = getattr(self, "flight_recorder", None)
+                if rec is not None:
+                    rec.start_match(self.game_logic.run_state.match_id)
                 time.sleep(0.8)
                 return "rematch"
             time.sleep(0.8)
             return True
         return False
+
+    def battle_shop_cycle(self, screen):
+        """Buy positive-EV merges / free Spear Goblin refreshes during `Fase de batalla`.
+
+        Verified on live Match 2 (`06:01`): shop purchases remain active during
+        combat, letting the bot pull contested merges out of the shared pool and
+        refresh the shop before deploy starts. Verifies elixir/shop change on
+        the next frame before updating `RunState` so battle-end transitions
+        never desync tracked copies.
+        """
+        if screen is None or self._battle_shop_buys >= 6:
+            return False
+        now = time.time()
+        if now - self._last_battle_shop_ts < 0.85:
+            return False
+        planner = getattr(self.game_logic, "planner", None)
+        if planner is None or not hasattr(planner, "choose_battle_action"):
+            return False
+        reader = self.game_logic.reader
+        state = self.game_logic.run_state
+        if reader.reward_panel_open(screen):
+            return False
+
+        elixir = self.image_processor.read_elixir(screen, list(ELIXIR_RECT), force=True)
+        free_first = planner._is_free_first_buy(state)
+        if elixir is None or (elixir < 2 and not free_first):
+            return False
+
+        bench_occ = len(reader.occupied_bench_slots(screen))
+        if bench_occ >= 5:
+            return False
+
+        cards = reader.shop_cards(screen)
+        if not cards:
+            self._last_battle_shop_ts = now
+            return False
+
+        card, tag = planner.choose_battle_action(
+            cards, elixir, state, bench_occupied_count=bench_occ
+        )
+        self._last_battle_shop_ts = now
+        if card is None:
+            return False
+
+        eff_cost = planner._effective_cost(card, state)
+        before_names = tuple(c.name for c in cards)
+        t_tap = time.monotonic()
+        self.adb.tap(*card.center)
+
+        def _buy_settled(f):
+            if f is None:
+                return False
+            if self.game_logic.phase(f) != "battle":
+                return "phase_changed"
+            el_now = self.image_processor.read_elixir(f, list(ELIXIR_RECT), force=True)
+            if el_now is not None and el_now != elixir:
+                return ("elixir", el_now)
+            if eff_cost == 0 or card.is_merge:
+                now_names = tuple(c.name for c in reader.shop_cards(f))
+                if now_names and now_names != before_names:
+                    return ("shop", el_now)
+            return False
+
+        after_frame, ev = wait_for_frame(
+            self.adb,
+            _buy_settled,
+            timeout_s=0.55,
+            poll_s=0.06,
+            min_wait_s=0.14,
+            after_ts=t_tap,
+            fallback_sleep_s=0.22,
+        )
+        if not ev or ev == "phase_changed":
+            return False
+
+        after_elixir = ev[1] if isinstance(ev, tuple) else None
+        if after_elixir is None and after_frame is not None:
+            after_elixir = self.image_processor.read_elixir(
+                after_frame, list(ELIXIR_RECT), force=True
+            )
+
+        is_cycle = tag in ("spear_cycle", "merge_sell", "cycle")
+        state.buy(
+            card.name,
+            cost=eff_cost,
+            is_cycle=is_cycle,
+            from_merge_arrow=card.is_merge,
+        )
+        state.round_buys_list.append(
+            {"name": card.name, "cost": eff_cost, "tag": f"battle_{tag}"}
+        )
+        if after_elixir is not None:
+            self.last_elixir_value = after_elixir
+            state.last_round_end_elixir = after_elixir
+        pt = getattr(planner, "pool_tracker", None)
+        if pt is not None and hasattr(pt, "record_own_buy"):
+            pt.record_own_buy(card.name)
+        self._battle_shop_buys += 1
+        logger.info(
+            f"[BATTLE-SHOP] R{state.round_num} bought {card.name} "
+            f"(cost={eff_cost}, tag={tag}, elixir {elixir}->{after_elixir}, bench={bench_occ}/5)"
+        )
+        return True
 
     def handle_deploy_phase(self, screen):
         """Buy, merge, and sell with the round's elixir; returns the planner summary"""
@@ -756,9 +899,37 @@ class MergeTacticsBot:
             self._last_phase = None
         self._last_deploy_ts = now
 
+        rec = getattr(self, "flight_recorder", None)
+        if rec is not None and not self._deploy_played:
+            rec.record_round_snapshot(
+                screen,
+                self.game_logic.run_state,
+                tag="start",
+                reader=self.game_logic.reader,
+                extra={"elixir": self.last_elixir_value},
+            )
+
         summary = self.game_logic.deploy_phase(screen, orb_collector=self.collect_orbs)
         if summary["elixir"] is not None:
             self.last_elixir_value = summary["elixir"]
+        if rec is not None and summary.get("reason") not in ("no_cards", "no_elixir"):
+            end_frame = (
+                self.adb.screenshot()
+                if hasattr(self.adb, "screenshot")
+                else screen
+            )
+            if end_frame is None:
+                end_frame = screen
+            rec.record_round_snapshot(
+                end_frame,
+                self.game_logic.run_state,
+                tag="end",
+                reader=self.game_logic.reader,
+                extra={
+                    "elixir": summary.get("elixir"),
+                    "note": summary.get("reason") or "",
+                },
+            )
         if summary.get("reason") not in ("no_cards", "no_elixir"):
             state = self.game_logic.run_state
             if getattr(state, "_all_hps", None) is None and hasattr(self.game_logic.reader, "all_players_hp"):
@@ -860,6 +1031,7 @@ class MergeTacticsBot:
                         self.game_logic.on_new_round()
                     self._orb_spot_hits = []
                     self._orb_static_blacklist = []
+                    self._battle_shop_buys = 0
                     if hp is not None:
                         self.game_logic.run_state.observe_hp(hp)
                         self.game_logic.run_state.round_start_hp = self.game_logic.run_state.current_hp
@@ -879,6 +1051,35 @@ class MergeTacticsBot:
                         st_hp._all_hps = all_hps
                         st_hp._self_slot = self_slot
                         st_hp._alive_count = sum(1 for h in all_hps if h > 0)
+
+                # Lot 2 (0-tap < 2 ms): detect Ghost Round & alive opponent rulers for macro tempo
+                if screen is not None:
+                    st_bar = self.game_logic.run_state
+                    if hasattr(self.game_logic.reader, "top_bar_matchup"):
+                        mu = self.game_logic.reader.top_bar_matchup(screen)
+                        opp_slot = mu.get("opp_slot") if mu else None
+                        all_hps_bar = getattr(st_bar, "_all_hps", None)
+                        opp_zero_hp = (
+                            all_hps_bar is not None
+                            and opp_slot is not None
+                            and 0 <= opp_slot < len(all_hps_bar)
+                            and all_hps_bar[opp_slot] == 0
+                        )
+                        if mu and (mu.get("opp_is_ghost") or opp_zero_hp) and not st_bar.next_opp_is_ghost:
+                            st_bar.next_opp_is_ghost = True
+                            logger.info(
+                                f"[SCOUT] R{st_bar.round_num} ghost opponent detected (slot {opp_slot}) "
+                                f"-> greedy econ hold enabled"
+                            )
+                    if (
+                        hasattr(self.game_logic.reader, "alive_opponent_rulers")
+                        and getattr(self, "_rulers_checked_round", 0) != st_bar.round_num
+                    ):
+                        self._rulers_checked_round = st_bar.round_num
+                        rulers = self.game_logic.reader.alive_opponent_rulers(screen)
+                        if rulers:
+                            st_bar.alive_opp_rulers = rulers
+                            logger.info(f"[SCOUT] R{st_bar.round_num} alive opponent rulers: {rulers}")
 
                 # Live Round 1 match modifier detection (0 taps, < 2ms): identifies
                 # active league modifier from its language-independent hexagonal badge
@@ -938,19 +1139,31 @@ class MergeTacticsBot:
 
                 # Claim any ready Ruler Quest reward immediately! If our HP drop
                 # proves a milestone just unlocked (3/6/9 HP lost) and the gold
-                # animation briefly hid the icon on frame 1, retry once after 0.8s
-                # so Quest #1 (+3 elixir / equipment) lands right on our R2 pivot!
+                # sunburst animation is still playing after Royal Commission (M2 R4
+                # 6->2 HP), poll reactively up to 1.8s instead of a single 0.8s sleep!
                 if time.time() - self._last_quest_ts > 3.5:
                     q_icon = self.game_logic.reader.quest_icon(screen)
-                    if not q_icon and self.game_logic.planner.ruler.id == "royale_king":
-                        st = self.game_logic.run_state
-                        expected_q = min(3, (10 - st.current_hp) // 3)
-                        if len(st.rewards_taken) < expected_q:
-                            time.sleep(0.8)
-                            fresh_q = self.adb.screenshot()
-                            if fresh_q is not None and self.game_logic.phase(fresh_q) == "deploy":
-                                screen = fresh_q
-                                q_icon = self.game_logic.reader.quest_icon(screen)
+                    expected_q = (
+                        min(3, (10 - self.game_logic.run_state.current_hp) // 3)
+                        if self.game_logic.planner.ruler.id == "royale_king"
+                        else 0
+                    )
+                    if not q_icon and len(self.game_logic.run_state.rewards_taken) < expected_q:
+                        fresh_q, found_q = wait_for_frame(
+                            self.adb,
+                            lambda f: (
+                                self.game_logic.reader.quest_icon(f)
+                                if (f is not None and self.game_logic.phase(f) == "deploy")
+                                else False
+                            ),
+                            timeout_s=1.80,
+                            poll_s=0.10,
+                            min_wait_s=0.35,
+                            fallback_sleep_s=0.80,
+                        )
+                        if fresh_q is not None and self.game_logic.phase(fresh_q) == "deploy":
+                            screen = fresh_q
+                            q_icon = found_q or self.game_logic.reader.quest_icon(screen)
                     if q_icon:
                         self._last_quest_ts = time.time()
                         if self.claim_quest_reward(screen):
@@ -965,6 +1178,9 @@ class MergeTacticsBot:
                             ):
                                 self._last_quest_ts = 0.0
                             continue
+                    elif len(self.game_logic.run_state.rewards_taken) < expected_q:
+                        # Keep throttle cleared so the very next deploy tick retries immediately
+                        self._last_quest_ts = 0.0
 
                 # Re-enter deploy if orbs/quest just granted extra elixir after
                 # our first pass finished.
@@ -1048,8 +1264,15 @@ class MergeTacticsBot:
                 self._deploy_played = False
                 self._deploy_done_elixir = None
                 # Stay responsive for elixir orbs all battle long (no 8s
-                # blocking board scan that steals deploy time).
-                self.collect_orbs(screen, is_battle=True)
+                # blocking board scan that steals deploy time), and opportunistically
+                # buy safe merges / free Spear Goblin cycles from the live shop.
+                orbs_got = self.collect_orbs(screen, is_battle=True)
+                if orbs_got > 0:
+                    time.sleep(0.12)
+                    fresh_b = self.adb.screenshot()
+                    if fresh_b is not None and self.game_logic.phase(fresh_b) == "battle":
+                        screen = fresh_b
+                self.battle_shop_cycle(screen)
                 time.sleep(BATTLE_POLL_WAIT)
 
             else:
@@ -1098,9 +1321,19 @@ class MergeTacticsBot:
                         and now_idle - self._last_dismiss_tap_ts >= 1.6
                     ):
                         self._last_dismiss_tap_ts = now_idle
+                        self._lobby_idle_taps = getattr(self, "_lobby_idle_taps", 0) + 1
                         logger.info(
                             "[LOBBY] idle outside match/Batalla (>=16s) -> tapping (450, 820) to open chest / dismiss overlay"
                         )
+                        rec = getattr(self, "flight_recorder", None)
+                        if rec is not None and match_started and (self._lobby_idle_taps % 5 == 1):
+                            rec.record_anomaly_frame(
+                                screen,
+                                self.game_logic.run_state,
+                                "lobby_idle",
+                                f"tap #{self._lobby_idle_taps} while match_started=True",
+                                reader=self.game_logic.reader,
+                            )
                         self.adb.tap(450, 820)
                 time.sleep(1.0)
 
@@ -1136,6 +1369,11 @@ def main():
         action="store_true",
         help="Auto-save SIFT-verified 96x96 sprite crops and YOLO labels into dataset/",
     )
+    parser.add_argument(
+        "--no-record",
+        action="store_true",
+        help="Disable visual FlightRecorder snapshots under logs/flight_recorder/",
+    )
     args = parser.parse_args()
 
     bot = MergeTacticsBot(
@@ -1143,6 +1381,7 @@ def main():
         planner_mode=args.planner,
         transport_mode=args.transport,
         collect_dataset=args.collect_dataset,
+        record_flight=not args.no_record,
     )
     try:
         bot.run(
@@ -1154,6 +1393,8 @@ def main():
         logger.info("[BOT] interrupted by user")
     finally:
         bot._log_match_summary()
+        if hasattr(bot, "flight_recorder") and bot.flight_recorder is not None:
+            bot.flight_recorder.close()
         if hasattr(bot, "async_runner") and bot.async_runner is not None:
             bot.async_runner.close()
         if hasattr(bot.adb, "close"):

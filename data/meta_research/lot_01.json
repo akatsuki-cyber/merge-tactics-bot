@@ -1,0 +1,681 @@
+{
+  "lot": 1,
+  "videos": [
+    {
+      "video_meta": {
+        "url": "https://www.youtube.com/watch?v=XHG7MzJA5yE",
+        "title": "The 3 BEST Strategies to Hit Diamond in Merge Tactics",
+        "channel": "Ricky Royale - Merge Tactics",
+        "language": "en",
+        "season_tag": "S12_post_dec8",
+        "leader_played": "Spirit Empress (Games 1-2), Dagger Duchess (Game 3)",
+        "flux": "A"
+      },
+      "tier_deltas": [
+        {
+          "unit_id": "firecracker",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Post-Dec 8 carry in #1 comp (Four Tanks + Blaster/Forest); ~9,000 dmg in 1 round, outperforms contested Magic Archer, 2-cost 8-copy pool enables 4-star (05:09).",
+          "evidence_timestamp": "04:28",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "giant",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Mandatory frontline of #1 post-Dec 8 Four Tanks; clears boards at 3-star and is hate-drafted in 1v1 finals (10:05).",
+          "evidence_timestamp": "01:09",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "knight",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "2-cost Noble+Tank bridge required in both #1 (Four Tanks) and #2 (Four Nobles) comps; 8-copy pool enables 4-star (05:27).",
+          "evidence_timestamp": "03:15",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "boss_bandit",
+          "current_tier": "A",
+          "proposed_tier": "S",
+          "reason": "Premier 4-Tank+Forest carry post-Dec 8; tanks full Musketeer snipe while keeping Tank shield, dominates finals at 3*/4*.",
+          "evidence_timestamp": "05:51",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "mini_pekka",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Even post-Dec 8 timer nerf, creates opponent's 4-star Boss Bandit in Full Tank to beat Four Nobles in finals.",
+          "evidence_timestamp": "10:44",
+          "confidence": "medium"
+        }
+      ],
+      "comp_patterns": [
+        {
+          "name": "Four Tanks + Blaster/Forest (alt: Ranger/Forest or Ranger/Clan)",
+          "core_units": ["knight", "giant", "mega_knight", "boss_bandit", "princess", "firecracker"],
+          "traits_targeted": ["tank:4", "noble:2", "forest:2", "blaster:2"],
+          "applicable_to_royale_king": true,
+          "pivot_trigger": "Default #1 post-Dec 8 target when Tank pool is open; swap backline to Musketeer+Magic Archer or Musketeer+Archer by contestation.",
+          "evidence_timestamp": "02:57",
+          "confidence": "high"
+        },
+        {
+          "name": "Four Nobles + Flex Ranged/Tank (Dummy-assisted G2)",
+          "core_units": ["knight", "musketeer", "princess", "golden_knight", "firecracker", "dart_goblin"],
+          "traits_targeted": ["noble:4", "blaster:2", "tank:2", "forest:2"],
+          "applicable_to_royale_king": true,
+          "pivot_trigger": "Lobby contests Tanks early-mid; pivot uncontested Four Nobles (Tank+Forest via Dummy in G2; tech Dart Goblin vs 4 Tanks).",
+          "evidence_timestamp": "07:49",
+          "confidence": "high"
+        },
+        {
+          "name": "Valkyrie Four Aces + Two Clan (Duchess Bug)",
+          "core_units": ["valkyrie", "dark_prince", "mega_knight", "pekka", "mini_pekka", "archer_queen"],
+          "traits_targeted": ["ace:4", "clan:2", "superstar:2"],
+          "applicable_to_royale_king": false,
+          "pivot_trigger": "Strictly requires Dagger Duchess ruler (Duchess Dagger + Valkyrie bug still live post-Dec 8).",
+          "evidence_timestamp": "12:45",
+          "confidence": "high"
+        }
+      ],
+      "quest_deltas": [
+        {
+          "tier": 1,
+          "reward_a": "equipment_shield",
+          "reward_b": "unknown_t1_alt",
+          "choice_made": "equipment_shield",
+          "context": {"round": null, "hp": null},
+          "reason": "Maiden's Shield auto-pick ('always take the Maiden Shield'), contradicting flat T1 equipment score (30).",
+          "evidence_timestamp": "07:30"
+        },
+        {
+          "tier": 1,
+          "reward_a": "equipment_lance",
+          "reward_b": "unknown_t1_alt",
+          "choice_made": "equipment_lance",
+          "context": {"round": null, "hp": null},
+          "reason": "Prince's Lance picked for long-term scaling, especially with Princess backline (04:40).",
+          "evidence_timestamp": "01:55"
+        },
+        {
+          "tier": 2,
+          "reward_a": "merge_elixir",
+          "reward_b": "trait_emblem_tank",
+          "choice_made": "merge_elixir",
+          "context": {"round": null, "hp": null},
+          "reason": "Skips Tank Emblem because 4 Tanks are complete and Giant Skeleton is locked (6 Tank unreachable; Empress boosts merge_elixir).",
+          "evidence_timestamp": "03:35"
+        },
+        {
+          "tier": 2,
+          "reward_a": "trait_dummy",
+          "reward_b": "unknown_t2_alt",
+          "choice_made": "trait_dummy",
+          "context": {"round": null, "hp": null},
+          "reason": "Unlocks Tank+Forest synergies and adds frontline soak body in Four Nobles.",
+          "evidence_timestamp": "09:16"
+        },
+        {
+          "tier": 3,
+          "reward_a": "unlock_3",
+          "reward_b": "unknown_t3_alt",
+          "choice_made": "unlock_3",
+          "context": {"round": null, "hp": null},
+          "reason": "Takes Hidden Recruit hoping for Executioner (receives Royal Giant).",
+          "evidence_timestamp": "04:13"
+        }
+      ],
+      "invariant_rules": [
+        {
+          "category": "pivot",
+          "rule": "SI le scouting R2-R3 détecte >= 2 adversaires sur 4 Tanks ALORS abandonner 4 Tanks et pivoter vers 4 Nobles (Knight, Musketeer, Princess, Golden Knight).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "07:49",
+          "confidence": "high"
+        },
+        {
+          "category": "pivot",
+          "rule": "SI on joue 4 Tanks ET Magic Archer est contesté ALORS pivoter le duo backline vers Princess+Firecracker ou Musketeer+Archer.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "02:47",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI l'adversaire aligne Musketeer en snipe sur une colonne ALORS placer Boss Bandit (sous bouclier 4 Tanks) en tête de cette colonne.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/placement_solver.py",
+          "evidence_timestamp": "05:51",
+          "confidence": "high"
+        },
+        {
+          "category": "1v1_endgame",
+          "rule": "SI en 1v1 final contre 4 Tanks hauts PV ALORS conserver Dart Goblin en backline pour ses dégâts en % PV max.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "11:12",
+          "confidence": "medium"
+        },
+        {
+          "category": "pool_denial",
+          "rule": "SI en 1v1 final ET l'adversaire cherche Giant (4-cost) ou Valkyrie (vs Duchess) ALORS bloquer 1 copie hors pool, la protéger de choose_bench_liquidation(), et ne la vendre qu'en manque d'élixir pour nos merges.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "10:05",
+          "confidence": "high"
+        },
+        {
+          "category": "economy",
+          "rule": "SI en R5+ un 2-cost core (Firecracker, Knight, Archer) est 3* ET PoolTracker.next_star_odds()['feasible']==True ALORS autoriser les copies 5-7 vers 4*.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/turn_search.py",
+          "evidence_timestamp": "05:09",
+          "confidence": "high"
+        },
+        {
+          "category": "economy",
+          "rule": "SI Echo Bench est actif ET Spear Goblin est disponible ALORS le placer en slot Echo pour cycles gratuits (+2 élixir/merge 2*).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/turn_search.py",
+          "evidence_timestamp": "00:08",
+          "confidence": "medium"
+        },
+        {
+          "category": "economy",
+          "rule": "SI leader == Spirit Empress ALORS vendre agressivement pour entretenir une chaîne de fusions (+1 élixir/merge).",
+          "applicable_to_royale_king": false,
+          "bot_target_module": "core/turn_search.py",
+          "evidence_timestamp": "01:23",
+          "confidence": "high"
+        }
+      ],
+      "sim_to_real_discrepancies": [
+        {
+          "file_to_check": "config/quest_rewards.py",
+          "description": "Maiden's Shield (`equipment_shield`) grouped at flat score 30; `sim/tournament_lab.py:1094-1158` hides exact item/trait until after `choose_ids()`.",
+          "evidence_timestamp": "07:30"
+        },
+        {
+          "file_to_check": "config/traits.py",
+          "description": "`thresholds_completed()` (L88-105) weights 2-trait and 4-trait equally; `PLAN` is 6x2-trait and `w_surr_new_eff=0.0`.",
+          "evidence_timestamp": "01:14"
+        },
+        {
+          "file_to_check": "sim/tournament_lab.py",
+          "description": "`mp_pancake` (L173, 878-881) self-heals instead of upgrading an ally +1* up to 4* (4* Boss Bandit post-Dec 8).",
+          "evidence_timestamp": "10:44"
+        },
+        {
+          "file_to_check": "core/expectimax_planner.py",
+          "description": "`choose_action()` (L885-995) never calls `_best_denial_card()`, `choose_bench_liquidation()` (L673-688) sells 1* denial holds, and L791 blocks 2-cost 4* chases.",
+          "evidence_timestamp": "10:05"
+        },
+        {
+          "file_to_check": "sim/tournament_lab.py",
+          "description": "Goblin contradiction (trait=0 L566-568 vs single-unit `gob_elixir` L157, 932-939); Dagger Duchess & Elixir Loong missing from `opponent_archetypes()` (L77-133).",
+          "evidence_timestamp": "10:22"
+        },
+        {
+          "file_to_check": "config/modifiers.py",
+          "description": "Echo Bench (G1) and Mystery Shop (G3) missing from `MODIFIERS`.",
+          "evidence_timestamp": "00:08"
+        }
+      ]
+    },
+    {
+      "video_meta": {
+        "url": "https://www.youtube.com/watch?v=AHhs2eYBWWI",
+        "title": "This is the FASTEST Way to Get 3 Quest Orbs!",
+        "channel": "Neal - Merge Tactics",
+        "language": "en",
+        "season_tag": "S12_pre_dec8",
+        "leader_played": "Royale King",
+        "flux": "A"
+      },
+      "tier_deltas": [
+        {
+          "unit_id": "executioner",
+          "current_tier": "A",
+          "proposed_tier": "S",
+          "reason": "Locked troop surviving sustained backline snipe and dominating late fights (unaffected by Dec 8 patch).",
+          "evidence_timestamp": "19:10",
+          "confidence": "medium"
+        },
+        {
+          "unit_id": "mini_pekka",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Upgrades entire enemy board to 4*; PRE-DEC 8 WARNING: hit-based 5/4/3/2 hits before Dec 8 timer nerf (12/10/8/6s).",
+          "evidence_timestamp": "21:46",
+          "confidence": "medium"
+        },
+        {
+          "unit_id": "royal_giant",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Unlocked via T3 Hidden Recruit (3*) sits in exclusive personal pool enabling uncontested 4* in Four Nobles.",
+          "evidence_timestamp": "11:54",
+          "confidence": "low"
+        }
+      ],
+      "comp_patterns": [
+        {
+          "name": "Four Nobles + Ranger/Superstar/Tank/Clan Flex",
+          "core_units": ["knight", "musketeer", "princess", "royal_giant", "giant", "archer_queen"],
+          "traits_targeted": ["noble:4", "ranger:2", "superstar:2", "tank:2", "clan:2"],
+          "applicable_to_royale_king": true,
+          "pivot_trigger": "Royale King R5 pivot after double-orb spike (especially if T3 Hidden Recruit unlocks Royal Giant).",
+          "evidence_timestamp": "05:45",
+          "confidence": "medium"
+        },
+        {
+          "name": "Four Rangers + Budget Frontline",
+          "core_units": ["archer", "musketeer", "magic_archer", "dart_goblin", "knight", "giant"],
+          "traits_targeted": ["ranger:4", "tank:2", "clan:2", "noble:2"],
+          "applicable_to_royale_king": true,
+          "pivot_trigger": "Low-cost fallback when 4* 2-cost Archer is available; weak vs Assassins (20:23).",
+          "evidence_timestamp": "17:50",
+          "confidence": "medium"
+        }
+      ],
+      "quest_deltas": [
+        {
+          "tier": 1,
+          "reward_a": "extra_elixir",
+          "reward_b": "unknown_t1_alt",
+          "choice_made": "extra_elixir",
+          "context": {"round": 2, "hp": 7},
+          "reason": "Immediate +3 elixir stabilizes R2-R3 wins after R1 loss (matches bot #1 T1 rank).",
+          "evidence_timestamp": "00:35"
+        },
+        {
+          "tier": 2,
+          "reward_a": "trait_dummy",
+          "reward_b": "unknown_t2_alt",
+          "choice_made": "trait_dummy",
+          "context": {"round": 5, "hp": 1},
+          "reason": "Instant frontline soak + dual traits at 1 HP after R4 6-HP drop.",
+          "evidence_timestamp": "02:54"
+        },
+        {
+          "tier": 2,
+          "reward_a": "merge_elixir",
+          "reward_b": "unknown_t2_alt",
+          "choice_made": "merge_elixir",
+          "context": {"round": 5, "hp": 1},
+          "reason": "Fuels 1-HP rolldown on simultaneous T2+T3 claim with Royal Commission bank (repeated G3 at 19:36).",
+          "evidence_timestamp": "10:07"
+        },
+        {
+          "tier": 3,
+          "reward_a": "unlock_3",
+          "reward_b": "unknown_t3_alt",
+          "choice_made": "unlock_3",
+          "context": {"round": 5, "hp": 1},
+          "reason": "Immediate 3* Royal Giant completes 4 Noble and opens exclusive personal pool.",
+          "evidence_timestamp": "02:59"
+        },
+        {
+          "tier": 3,
+          "reward_a": "troop_copy_3",
+          "reward_b": "unknown_t3_alt",
+          "choice_made": "troop_copy_3",
+          "context": {"round": 6, "hp": 1},
+          "reason": "3* Archer copy completes instant 4* Archer spike.",
+          "evidence_timestamp": "19:36"
+        }
+      ],
+      "invariant_rules": [
+        {
+          "category": "lose_streak",
+          "rule": "SI leader==royale_king ET R1 (2 ennemis) ALORS perdre (-3 PV->7 PV), gagner R2-R3, puis en R4 SI hp==7 ET exactement 5 ennemis (hors Loong/+1 team_size) ALORS bencher (1 unité faible) pour -6 PV->1 PV et double orbe T2+T3 en R5 (requiert hook bench dans core/strategy.py + core/board_manager.py).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "config/strategy_weights.py",
+          "evidence_timestamp": "00:24",
+          "confidence": "high"
+        },
+        {
+          "category": "lose_streak",
+          "rule": "SI leader==royale_king ET current_hp <= 1 + enemy_units_on_board ALORS INTERDICTION de tanker (létal 4e place) ; ajuster si R1 vs Elixir Loong (-4 PV->6 PV).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "config/strategy_weights.py",
+          "evidence_timestamp": "16:17",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI Giant Skeleton déployé ALORS le placer en pointe frontale exposée pour mourir EN PREMIER (bombe) ; contre Giant Skeleton ennemi, aligner Giant en face pour knockback (20:37).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/placement_solver.py",
+          "evidence_timestamp": "13:32",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI carry fragile ennemi (Archer) dans un coin arrière ALORS aligner Princess pour snipe arrière.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/placement_solver.py",
+          "evidence_timestamp": "04:27",
+          "confidence": "medium"
+        },
+        {
+          "category": "economy",
+          "rule": "SI troupe coûte 3 élixir (pool=6) sans copie bonus ALORS ne pas roll pour 4* naturel (déjà couvert par PoolTracker + garde copies 4..6).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/turn_search.py",
+          "evidence_timestamp": "22:27",
+          "confidence": "high"
+        },
+        {
+          "category": "pool_denial",
+          "rule": "SI adversaire endgame utilise Mini P.E.K.K.A. pour 4* son plateau ALORS acheter Mini P.E.K.K.A. pour bloquer ses upgrades.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "22:00",
+          "confidence": "medium"
+        }
+      ],
+      "sim_to_real_discrepancies": [
+        {
+          "file_to_check": "sim/tournament_lab.py",
+          "description": "Loss damage capped at `min(6, 1+surv)` (L1544, 1561) instead of uncapped `1+surv` (Loong R1=4 dmg at 07:45; 6 units=7 dmg lethal at 7 HP).",
+          "evidence_timestamp": "07:45"
+        },
+        {
+          "file_to_check": "sim/tournament_lab.py",
+          "description": "Hidden Recruit (`unlock_`, L1173-1180) is uniform random; Neal hits Royal Giant twice holding Nobles (10:14) — verify trait-affinity bias.",
+          "evidence_timestamp": "10:14"
+        },
+        {
+          "file_to_check": "core/placement_solver.py",
+          "description": "`simulate_layout_2d` (L536-618) omits Giant Skeleton death bomb and Giant knockback (20:37).",
+          "evidence_timestamp": "13:32"
+        },
+        {
+          "file_to_check": "config/modifiers.py",
+          "description": "Trait Training modifier (G2) missing from `MODIFIERS`.",
+          "evidence_timestamp": "07:28"
+        }
+      ]
+    },
+    {
+      "video_meta": {
+        "url": "https://www.youtube.com/watch?v=p-CDos5SBk8",
+        "title": "The 3 BEST Strategies in Merge Tactics!",
+        "channel": "ReTaik",
+        "language": "en",
+        "season_tag": "S12_pre_dec8",
+        "leader_played": "Spirit Empress",
+        "flux": "A"
+      },
+      "tier_deltas": [
+        {
+          "unit_id": "firecracker",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "S12 rework (self-knockback + piercing spray) makes this 2-cost a Top-1 staple carry (unaffected by Dec 8 patch).",
+          "evidence_timestamp": "00:30",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "knight",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Heavily contested 2-cost core of both #1 (Full Tanks) and #3 (Four Nobles) Top-1 comps.",
+          "evidence_timestamp": "02:07",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "giant",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Heavily contested core of #1 Full Tanks (+100% Max HP shield at 4 Tank).",
+          "evidence_timestamp": "13:39",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "boss_bandit",
+          "current_tier": "A",
+          "proposed_tier": "S",
+          "reason": "Tank+Forest bridge in Full Tanks & Four Nobles; insta-dashes ~2 tiles onto enemy Magic Archer when placed back.",
+          "evidence_timestamp": "14:57",
+          "confidence": "high"
+        },
+        {
+          "unit_id": "mini_pekka",
+          "current_tier": "B",
+          "proposed_tier": "A",
+          "reason": "Upgrades Mega Knight and P.E.K.K.A. to 4*; PRE-DEC 8 WARNING: hit-based before Dec 8 timer nerf (12/10/8/6s).",
+          "evidence_timestamp": "10:16",
+          "confidence": "medium"
+        }
+      ],
+      "comp_patterns": [
+        {
+          "name": "Full Tanks + Musketeer & Magic Archer",
+          "core_units": ["knight", "giant", "mega_knight", "boss_bandit", "musketeer", "magic_archer"],
+          "traits_targeted": ["tank:4", "noble:2", "forest:2", "ranger:2"],
+          "applicable_to_royale_king": true,
+          "pivot_trigger": "#1 Top-1 comp; build Musketeer+Magic Archer early for DPS, then complete 4 Tanks mid-late (sniping rival Tanks on KO).",
+          "evidence_timestamp": "11:30",
+          "confidence": "high"
+        },
+        {
+          "name": "Four Aces + Golden Knight (alt: Valkyrie + Archer Queen)",
+          "core_units": ["dark_prince", "mega_knight", "pekka", "mini_pekka", "golden_knight", "princess"],
+          "traits_targeted": ["ace:4", "warrior:2"],
+          "applicable_to_royale_king": true,
+          "pivot_trigger": "PRE-DEC 8 WARNING (Ace nerfed 10/20/50% & 15/25/50% -> 8/15/30% + Mini P.E.K.K.A. timer). Pivot Valkyrie->Golden Knight if rival holds >=3 Valkyries.",
+          "evidence_timestamp": "05:05",
+          "confidence": "medium"
+        },
+        {
+          "name": "Four Nobles + Boss Bandit & Firecracker",
+          "core_units": ["knight", "musketeer", "princess", "golden_knight", "boss_bandit", "firecracker"],
+          "traits_targeted": ["noble:4", "tank:2", "forest:2", "blaster:2"],
+          "applicable_to_royale_king": true,
+          "pivot_trigger": "Uncontested fallback when lobby contests Aces & Tanks; finished 2nd vs Four Tanks (04:55).",
+          "evidence_timestamp": "00:17",
+          "confidence": "high"
+        }
+      ],
+      "quest_deltas": [
+        {
+          "tier": 1,
+          "reward_a": "troop_copy_1",
+          "reward_b": "equipment_lance",
+          "choice_made": "troop_copy_1",
+          "context": {"round": null, "hp": null},
+          "reason": "Skips Prince's Lance for Goblin to activate 2-Goblin econ (Spirit Empress context).",
+          "evidence_timestamp": "00:56"
+        },
+        {
+          "tier": 1,
+          "reward_a": "extra_elixir",
+          "reward_b": "unknown_t1_alt",
+          "choice_made": "extra_elixir",
+          "context": {"round": null, "hp": null},
+          "reason": "+3 elixir instant pick in Full Tanks opener (matches bot #1 T1 rank).",
+          "evidence_timestamp": "12:17"
+        },
+        {
+          "tier": 2,
+          "reward_a": "merge_elixir",
+          "reward_b": "troop_copy:musketeer",
+          "choice_made": "merge_elixir",
+          "context": {"round": null, "hp": null},
+          "reason": "Already 3* Musketeer (3-cost 6-copy pool), low elixir needing Golden Knight (Empress boosts merge_elixir).",
+          "evidence_timestamp": "02:44"
+        },
+        {
+          "tier": 2,
+          "reward_a": "trait_dummy",
+          "reward_b": "unknown_t2_alt",
+          "choice_made": "trait_dummy",
+          "context": {"round": null, "hp": null},
+          "reason": "Takes Trait Dummy on finalized comp ('have my comp set'), rolling Goblin+Blaster -> flex Princess.",
+          "evidence_timestamp": "06:53"
+        },
+        {
+          "tier": 2,
+          "reward_a": "trait_emblem_tank",
+          "reward_b": "unlock_2",
+          "choice_made": "trait_emblem_tank",
+          "context": {"round": null, "hp": null},
+          "reason": "Slaps Tank Emblem (+100% Max HP shield) onto 3* Musketeer/Magic Archer in Full Tanks, contradicting flat score 20.",
+          "evidence_timestamp": "13:12"
+        },
+        {
+          "tier": 3,
+          "reward_a": "legendary_equipment_shield",
+          "reward_b": "team_size",
+          "choice_made": "legendary_equipment_shield",
+          "context": {"round": null, "hp": null},
+          "reason": "Prefers Legendary Shield over +1 Team Size on finalized 6-unit comp (contradicts static 60 > 40).",
+          "evidence_timestamp": "08:53"
+        }
+      ],
+      "invariant_rules": [
+        {
+          "category": "economy",
+          "rule": "SI on vise Full Tanks ALORS prioriser le duo backline DPS (Musketeer+Magic Archer) tôt (R2-R3) avant les 4 Tanks 1*, puis compléter 4 Tanks mid-game.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "12:35",
+          "confidence": "high"
+        },
+        {
+          "category": "pivot",
+          "rule": "SI un adversaire tient >= 3 copies d'un carry 3-cost clé (ex. Valkyrie sur 6) ALORS pivoter vers la branche ouverte (Golden Knight).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/turn_search.py",
+          "evidence_timestamp": "07:02",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI l'adversaire possède Legendary Lance ALORS placer une unité 1* sacrificielle dans sa colonne et écarter nos carries 3*.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/placement_solver.py",
+          "evidence_timestamp": "04:33",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI Musketeer est déployée face à un carry fragile en colonne ALORS l'avancer d'1 rangée (row 2) pour le snipe directement.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/placement_solver.py",
+          "evidence_timestamp": "13:05",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI Boss Bandit est déployée ALORS la reculer de ~2 cases (row 1-2) pour déclencher son insta-dash sur la backline adverse (Magic Archer).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/placement_solver.py",
+          "evidence_timestamp": "14:57",
+          "confidence": "high"
+        },
+        {
+          "category": "1v1_endgame",
+          "rule": "SI face à un fantôme ('dead guy') avec Mini P.E.K.K.A. ALORS réduire temporairement le DPS pour laisser le pancake 4-star un carry 3*.",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "09:06",
+          "confidence": "medium"
+        },
+        {
+          "category": "pool_denial",
+          "rule": "SI rival contesté (Giant/Boss Bandit) proche KO ALORS pousser pour l'éliminer puis roll aussitôt ; en 1v1, bloquer ses carries 3-5 coût (P.E.K.K.A. 3-cost, Boss Bandit, Mega Knight) et chases 4* 2-cost (Knight).",
+          "applicable_to_royale_king": true,
+          "bot_target_module": "core/expectimax_planner.py",
+          "evidence_timestamp": "14:09",
+          "confidence": "high"
+        },
+        {
+          "category": "economy",
+          "rule": "SI leader == Spirit Empress ALORS effectuer du buy-merge-sell continu (Spear Goblin) pour générer de l'élixir et avancer les quêtes par merges.",
+          "applicable_to_royale_king": false,
+          "bot_target_module": "core/turn_search.py",
+          "evidence_timestamp": "01:21",
+          "confidence": "high"
+        }
+      ],
+      "sim_to_real_discrepancies": [
+        {
+          "file_to_check": "sim/tournament_lab.py",
+          "description": "`mp_pancake` (L173, 878-881) self-heals instead of +1* ally upgrade (4* Mega Knight 09:22, 4* P.E.K.K.A. 10:16).",
+          "evidence_timestamp": "09:18"
+        },
+        {
+          "file_to_check": "sim/tournament_lab.py",
+          "description": "Spirit Empress quests fire at fixed rounds (2,4,6) in L1192-1200 instead of merge count (06:40, 07:18, 14:49).",
+          "evidence_timestamp": "06:40"
+        },
+        {
+          "file_to_check": "config/unit_roles.py",
+          "description": "`boss_bandit` is `front` (row 0, L44), blocking her 2-tile back-offset insta-dash onto enemy backline.",
+          "evidence_timestamp": "14:57"
+        },
+        {
+          "file_to_check": "config/quest_rewards.py",
+          "description": "`trait_emblem` hardcoded at 20 (`templates/rewards/` lacks `trait_emblem_tank.png` and `legendary_equipment_shield.png`); `legendary_equipment` hardcoded 40 < `team_size` 60.",
+          "evidence_timestamp": "13:12"
+        },
+        {
+          "file_to_check": "sim/tournament_lab.py",
+          "description": "`legendary_lance` (L509-520, 905-910) models +40% dmg/stun over 6 hits instead of opening lane-KO threat baited by 1* unit (04:41, 11:13).",
+          "evidence_timestamp": "04:33"
+        },
+        {
+          "file_to_check": "config/modifiers.py",
+          "description": "You're Mine (G2) and Trait Gift (G3) missing from `MODIFIERS`.",
+          "evidence_timestamp": "05:08"
+        }
+      ]
+    }
+  ],
+  "top_ab_experiments": [
+    {
+      "id": "exp_01",
+      "hypothesis": "Superlinear 4-trait threshold bonus (tank:4/noble:4) in `config/traits.py`+`core/strategy.py`, S12 tier updates (`firecracker`/`giant`/`knight` B->A, `boss_bandit` A->S), and PoolTracker Tank->Noble pivot beat the 6x2-trait soup.",
+      "target_file": "config/traits.py, config/season_tier.json, core/expectimax_planner.py",
+      "metric": "trophies_per_match_mixed_oos_n1000",
+      "promotion_gate": "z >= 2.5"
+    },
+    {
+      "id": "exp_02",
+      "hypothesis": "Wiring `_best_denial_card()` into active `ExpectimaxPlanner.choose_action()` in 1v1 (`denial_only_1v1=True`), shielding denial holds from `choose_bench_liquidation()`, and extending `evaluate_denial()` to 4* chases & key 3-costs (`pekka`,`valkyrie`) lifts Top-1 rate.",
+      "target_file": "core/expectimax_planner.py, core/pool_tracker.py",
+      "metric": "trophies_per_match_mixed_oos_n1000",
+      "promotion_gate": "z >= 2.5"
+    },
+    {
+      "id": "exp_03",
+      "hypothesis": "After revealing exact equipment/emblem IDs before `choose_ids()` in `sim/tournament_lab.py` (+ adding missing live templates), granular scoring of `equipment_shield`, board-matched `trait_emblem_*`, and `legendary_equipment_shield` beats flat tier scores.",
+      "target_file": "config/quest_rewards.py, sim/tournament_lab.py",
+      "metric": "trophies_per_match_mixed_oos_n1000",
+      "promotion_gate": "z >= 2.5"
+    },
+    {
+      "id": "exp_04",
+      "hypothesis": "Lifting `not (4 <= copies < 7)` strictly in R5+ for uncontested 2-cost 3* core carries (`knight`,`firecracker`,`archer`) when `next_star_odds()['feasible']` is True unlocks winning 4* spikes without mid-game bench clog.",
+      "target_file": "core/expectimax_planner.py, core/turn_search.py",
+      "metric": "trophies_per_match_mixed_oos_n1000",
+      "promotion_gate": "z >= 2.5"
+    },
+    {
+      "id": "exp_05",
+      "hypothesis": "After removing `min(6,1+surv)` cap and adding a deliberate-bench hook to `SimPlayer.select_field()`, Neal's R4 7->1 HP double-orb curve (guarded by `hp > 1 + enemy_units`) + S12 micro-placement (`boss_bandit`/`musketeer`/`giant_skeleton`) improves trophies/match.",
+      "target_file": "core/strategy.py, core/placement_solver.py, sim/tournament_lab.py",
+      "metric": "trophies_per_match_mixed_oos_n1000",
+      "promotion_gate": "z >= 2.5"
+    }
+  ]
+}

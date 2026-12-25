@@ -16,3 +16,19 @@ ml/runs/
 ml/p3_colab_bundle.zip
 runs/
 *.pt
+
+# Secrets / environment
+.env
+.env.*
+!.env.example
+
+# Personal notes, prompts & local agent configs
+CHECKLIST_BENCHMARK_BOT.md
+HANDOFF_LLM.md
+RAPPEL_DEMAIN_TABLETTE.md
+REPRISE_PROJET.md
+ROADMAP_STOCKFISH.md
+AGENTS.md
+PROMPT_GEMINI_*.md
+.agents/
+.github/agents/

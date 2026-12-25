@@ -74,9 +74,9 @@ class OpponentArchetype:
     weights: StrategyWeights
 
 
-def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS):
+def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS, include_loong=False):
     """Return policy variants for synthetic opponents; none are real-player data."""
-    return (
+    base = (
         OpponentArchetype("mirror_royale_king", "royale_king", baseline_weights),
         OpponentArchetype(
             "tempo_royale_king",
@@ -133,6 +133,20 @@ def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS):
             ),
         ),
     )
+    if include_loong:
+        return base + (
+            OpponentArchetype(
+                "elixir_loong_tempo",
+                "elixir_loong",
+                replace(
+                    baseline_weights,
+                    rk_loss_rounds=0,
+                    mid_game_reserve=1,
+                    max_cycle_buys=6,
+                ),
+            ),
+        )
+    return base
 
 
 def _select_opponents(seed, baseline_weights=BASELINE_WEIGHTS, pool=None):
@@ -322,9 +336,12 @@ class CombatUnit:
         "is_forest", "forest_cloak_cd", "blaster_row_bonus",
         "ranger_per_hit", "ranger_stacks",
         "superstar_recast", "warrior_as",
-        "hits_landed", "gob_elixir_paid", "demolisher_done",
-        "shield_hits", "shield_reflect", "lance_hits", "lance_dmg_mult",
-        "lance_stun", "dagger_hits", "jar_on_ko", "jar_haste_timer",
+        "hits_landed", "gob_elixir_paid", "demolisher_done", "mp_pancake_done",
+        "shield_hits", "shield_reflect", "shield_knockback_stun",
+        "lance_hits", "lance_dmg_mult", "lance_stun", "leg_lance_ko",
+        "axe_hits", "leg_axe_hits", "harpoon_ready", "slow_timer",
+        "dagger_hits", "jar_on_ko", "jar_haste_timer",
+        "wings_on_ko", "cloak_cape_ready", "cape_haste_timer",
     )
 
     def __init__(
@@ -377,15 +394,25 @@ class CombatUnit:
         self.hits_landed = 0
         self.gob_elixir_paid = False
         self.demolisher_done = False
-        # Equipment state
+        self.mp_pancake_done = False
+        # Equipment state (official Season 12: 8 T1 + 4 T3 Legendary)
         self.shield_hits = 0
         self.shield_reflect = 0.0
+        self.shield_knockback_stun = 0.0
         self.lance_hits = 0
         self.lance_dmg_mult = 0.0
         self.lance_stun = 0.0
+        self.leg_lance_ko = False
+        self.axe_hits = 0
+        self.leg_axe_hits = 0
+        self.harpoon_ready = False
+        self.slow_timer = 0.0
         self.dagger_hits = 0
         self.jar_on_ko = False
         self.jar_haste_timer = 0.0
+        self.wings_on_ko = False
+        self.cloak_cape_ready = False
+        self.cape_haste_timer = 0.0
 
 
 def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost, match_modifier="none"):
@@ -403,6 +430,7 @@ def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost, match_
     bla_s = _trait_step(counts.get("blaster", 0))
     cln_s = _trait_step(counts.get("clan", 0))
     for_s = _trait_step(counts.get("forest", 0))
+    gob_s = _trait_step(counts.get("goblin", 0))
     nob_s = _trait_step(counts.get("noble", 0))
     ran_s = _trait_step(counts.get("ranger", 0))
     sup_s = _trait_step(counts.get("superstar", 0))
@@ -431,7 +459,7 @@ def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost, match_
         # Dark Prince innate starting shield (25% max HP)
         if name == "dark_prince":
             shield += 0.25 * hp
-        # Mini P.E.K.K.A Dec 8 timed pancake cooldown scales by star: 12/10/8/6s
+        # Mini P.E.K.K.A Dec 8 timed pancake cooldown scales by star: 12/10/8/6s (1x/round)
         if abil == "mp_pancake":
             abil_cd = (12.0, 12.0, 10.0, 8.0, 6.0)[st]
 
@@ -487,38 +515,64 @@ def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost, match_
         captain.dmg *= 1.0 + 3.0 * _ACE_DMG[ace_s]
         captain.lifesteal = 3.0 * _ACE_LS[ace_s]
 
-    # Apply Season 12 Equipment items to optimal bearers (carry for DPS items, tank for Shield/Jar)
+    # Apply official Season 12 Equipment items (8 T1 + 4 T3 Legendary) to optimal bearers
     if team and player_mods["equipments"]:
         by_dps = sorted(team, key=lambda u: -(u.dmg / u.hit_speed))
         by_hp = sorted(team, key=lambda u: -(u.max_hp + u.tank_shield))
         dps_idx = 0
         hp_idx = 0
         for eq in player_mods["equipments"]:
-            if eq == "maidens_shield":
+            if eq == "pekka_sword":
+                bearer = by_dps[dps_idx % len(by_dps)]
+                dps_idx += 1
+                bearer.dmg *= 1.50
+                bearer.lifesteal = max(bearer.lifesteal, 0.30)
+            elif eq == "maidens_shield":
                 bearer = by_hp[hp_idx % len(by_hp)]
                 hp_idx += 1
+                bearer.shield += 0.10 * bearer.max_hp
                 bearer.shield_hits += 5
             elif eq == "legendary_shield":
                 bearer = by_hp[hp_idx % len(by_hp)]
                 hp_idx += 1
-                bearer.shield_hits += 10
-                bearer.shield_reflect = max(bearer.shield_reflect, 0.25)
+                bearer.shield_hits += 5
+                bearer.shield_knockback_stun = max(bearer.shield_knockback_stun, 0.8)
             elif eq == "princes_lance":
                 bearer = by_dps[dps_idx % len(by_dps)]
                 dps_idx += 1
                 bearer.lance_hits += 3
-                bearer.lance_dmg_mult = max(bearer.lance_dmg_mult, 0.25)
+                bearer.lance_dmg_mult = max(bearer.lance_dmg_mult, 0.10)
                 bearer.lance_stun = max(bearer.lance_stun, 0.5)
             elif eq == "legendary_lance":
                 bearer = by_dps[dps_idx % len(by_dps)]
                 dps_idx += 1
-                bearer.lance_hits += 6
-                bearer.lance_dmg_mult = max(bearer.lance_dmg_mult, 0.40)
-                bearer.lance_stun = max(bearer.lance_stun, 1.0)
+                bearer.leg_lance_ko = True
+            elif eq == "valkyries_axe":
+                bearer = by_dps[dps_idx % len(by_dps)]
+                dps_idx += 1
+                bearer.axe_hits += 3
+            elif eq == "legendary_axe":
+                bearer = by_dps[dps_idx % len(by_dps)]
+                dps_idx += 1
+                bearer.leg_axe_hits += 5
+            elif eq == "fishermans_hook":
+                bearer = by_hp[hp_idx % len(by_hp)]
+                hp_idx += 1
+                bearer.harpoon_ready = True
             elif eq == "lumberjacks_jar":
                 bearer = by_hp[hp_idx % len(by_hp)]
                 hp_idx += 1
+                bearer.as_mult *= 1.10
                 bearer.jar_on_ko = True
+            elif eq == "battle_healers_blessing":
+                bearer = by_hp[hp_idx % len(by_hp)]
+                hp_idx += 1
+                bearer.shield += 0.10 * bearer.max_hp
+                bearer.wings_on_ko = True
+            elif eq == "archer_queens_cape":
+                bearer = by_dps[dps_idx % len(by_dps)]
+                dps_idx += 1
+                bearer.cloak_cape_ready = True
             elif eq == "duchess_dagger":
                 bearer = by_dps[dps_idx % len(by_dps)]
                 dps_idx += 1
@@ -634,11 +688,18 @@ def _apply_damage(attacker, target, raw_dmg, stun_s, allies_of_target, enemies_o
     if target.hp <= 0.0:
         return False
 
-    # Maiden's Shield / Legendary Shield blocks full discrete hits!
+    # Maiden's Shield / Legendary Shield blocks full discrete hits (+ knockback stun on Legendary)!
     if target.shield_hits > 0:
         target.shield_hits -= 1
         if target.shield_reflect > 0.0 and attacker.hp > 0.0:
             attacker.hp -= raw_dmg * target.shield_reflect
+        if (
+            target.shield_knockback_stun > 0.0
+            and attacker.hp > 0.0
+            and attacker.tank_shield <= 0.0
+            and attacker.shield_hits <= 0
+        ):
+            attacker.stun_timer = max(attacker.stun_timer, target.shield_knockback_stun)
         return False
 
     dmg = raw_dmg * (1.0 - target.dmg_reduction)
@@ -680,6 +741,10 @@ def _apply_damage(attacker, target, raw_dmg, stun_s, allies_of_target, enemies_o
                 target.cloak_timer = 2.0
                 target.dmg *= 1.0 + target.ability_val
                 target.ability_val = 0.0  # once per round
+            if target.cloak_cape_ready:
+                target.cloak_cape_ready = False
+                target.cloak_timer = max(target.cloak_timer, 5.0)
+                target.cape_haste_timer = 5.0
             if target.ability == "demolisher" and not target.demolisher_done:
                 target.demolisher_done = True
                 blast = target.dmg * target.ability_val
@@ -690,11 +755,16 @@ def _apply_damage(attacker, target, raw_dmg, stun_s, allies_of_target, enemies_o
             kos_counter[0] += 1
             if attacker.ass_kill_as > 0.0:
                 attacker.ass_kill_haste_timer = 3.0
-            # Lumberjack's Jar: on KO grants nearby allies +30% hit speed for 4s
+            # Lumberjack's Jar: on KO grants nearby allies +30% hit speed for 5s
             if target.jar_on_ko:
                 for ally in allies_of_target:
                     if ally.hp > 0.0:
-                        ally.jar_haste_timer = 4.0
+                        ally.jar_haste_timer = 5.0
+            # Battle Healer's Blessing (Wings): on KO heals nearby allies +500 HP
+            if target.wings_on_ko:
+                for ally in allies_of_target:
+                    if ally.hp > 0.0:
+                        ally.hp = min(ally.max_hp, ally.hp + 500.0)
             # Giant Skeleton Death Bomb: massive AoE explosion on KO!
             if target.ability == "death_bomb":
                 bomb_dmg = target.dmg * target.ability_val
@@ -811,6 +881,10 @@ def simulate_battle(
                     u.ass_kill_haste_timer = max(0.0, u.ass_kill_haste_timer - dt)
                 if u.jar_haste_timer > 0.0:
                     u.jar_haste_timer = max(0.0, u.jar_haste_timer - dt)
+                if u.cape_haste_timer > 0.0:
+                    u.cape_haste_timer = max(0.0, u.cape_haste_timer - dt)
+                if u.slow_timer > 0.0:
+                    u.slow_timer = max(0.0, u.slow_timer - dt)
                 if u.is_dummy:
                     continue
                 if u.stun_timer > 0.0:
@@ -827,10 +901,14 @@ def simulate_battle(
                     as_eff *= 1.0 + u.ass_kill_as
                 if u.jar_haste_timer > 0.0:
                     as_eff *= 1.30
+                if u.cape_haste_timer > 0.0:
+                    as_eff *= 1.50
+                if u.slow_timer > 0.0:
+                    as_eff *= 0.50
                 if u.ranger_stacks > 0:
                     as_eff *= 1.0 + u.ranger_stacks * u.ranger_per_hit
                 if u.dagger_hits > 0:
-                    as_eff *= 1.80
+                    as_eff *= 2.80  # Duchess' Dagger: +180% Hit Speed for first 8 attacks!
 
                 # --- Periodic Signature Abilities ---
                 if u.ability_cd > 0.0:
@@ -871,10 +949,29 @@ def simulate_battle(
                                     u.cloak_timer = max(u.cloak_timer, 0.5)
                                 if tgts:
                                     _apply_damage(u, tgts[0], ab_dmg, 0.0, defenders, attackers, kos_cnt)
-                            elif ab == "mp_pancake":
-                                healed = u.hp + u.max_hp * u.ability_val
-                                u.hp = u.max_hp if healed > u.max_hp else healed
-                                u.dmg *= 1.18
+                            elif ab == "mp_pancake" and not u.mp_pancake_done:
+                                # Official Season 12 Pancake: 1x per round after 12/10/8/6s,
+                                # levels up a random living ally +1* (up to 4*).
+                                u.mp_pancake_done = True
+                                cands = [
+                                    a for a in attackers
+                                    if a.hp > 0.0 and not a.is_summon and not a.is_dummy and a.star < 4
+                                ]
+                                other_cands = [a for a in cands if a is not u]
+                                pool_cands = other_cands if other_cands else cands
+                                if pool_cands:
+                                    ally = rng.choice(pool_cands)
+                                    old_st = ally.star
+                                    new_st = min(4, old_st + 1)
+                                    hp_ratio = _STAR_HP_MULT[new_st] / _STAR_HP_MULT[old_st]
+                                    dmg_ratio = _STAR_DMG_MULT[new_st] / _STAR_DMG_MULT[old_st]
+                                    old_max = ally.max_hp
+                                    ally.star = new_st
+                                    ally.max_hp *= hp_ratio
+                                    ally.hp = min(ally.max_hp, ally.hp + (ally.max_hp - old_max))
+                                    ally.dmg *= dmg_ratio
+                                    if ally.tank_shield > 0.0:
+                                        ally.tank_shield *= hp_ratio
                             elif ab in ("summon_skels", "sk_cleave_sum"):
                                 _spawn_skeletons(u, attackers, count=2)
 
@@ -884,7 +981,7 @@ def simulate_battle(
                 while u.attack_timer >= u.hit_speed and attacks_left > 0:
                     u.attack_timer -= u.hit_speed
                     attacks_left -= 1
-                    farthest = (u.ability == "princess_aoe")
+                    farthest = (u.ability == "princess_aoe") or u.harpoon_ready
                     tgts = _select_targets(u, defenders, max_targets=3, farthest=farthest)
                     if not tgts:
                         break
@@ -896,12 +993,48 @@ def simulate_battle(
                         dist_rows = max(1, (u.row + primary.row + 1) if u.row == 3 else 1)
                         dmg *= 1.0 + u.blaster_row_bonus * dist_rows
 
-                    # Duchess's Dagger (+20% dmg for first 8 attacks)
+                    # Fisherman's Hook (Harpoon): replaces 1st attack -> pulls farthest & slows -50% AS for 3s
+                    # Maiden's Shield / Legendary Shield grants CC immunity for 5 hits (consumes 1 hit).
+                    if u.harpoon_ready:
+                        u.harpoon_ready = False
+                        if primary.shield_hits > 0:
+                            primary.shield_hits -= 1
+                            continue
+                        if primary.tank_shield <= 0.0:
+                            primary.slow_timer = max(primary.slow_timer, 3.0)
+                        primary.row = 0  # pulled into frontline!
+                        continue
+
+                    # Legendary Lance: 1st hit knocks single target OUT OF THE ARENA (1x/round!)
+                    if u.leg_lance_ko:
+                        u.leg_lance_ko = False
+                        if primary.shield_hits > 0:
+                            primary.shield_hits -= 1
+                        elif primary.tank_shield <= 0.0:
+                            primary.hp = 0.0
+                            kos_cnt[0] += 1
+                            if u.ass_kill_as > 0.0:
+                                u.ass_kill_haste_timer = 3.0
+                        else:
+                            _apply_damage(u, primary, dmg * 2.0, 0.0, defenders, attackers, kos_cnt)
+                        continue
+
+                    # Duchess's Dagger (+20% dmg & +180% AS for first 8 attacks)
                     if u.dagger_hits > 0:
                         u.dagger_hits -= 1
                         dmg *= 1.20
 
-                    # Prince's / Legendary Lance knockback stun
+                    # Valkyrie's Axe (+10% dmg & 100% AoE for 3 hits) / Legendary Axe (100% AoE 5 hits)
+                    axe_aoe = False
+                    if u.leg_axe_hits > 0:
+                        u.leg_axe_hits -= 1
+                        axe_aoe = True
+                    elif u.axe_hits > 0:
+                        u.axe_hits -= 1
+                        dmg *= 1.10
+                        axe_aoe = True
+
+                    # Prince's Lance (+10% dmg + knockback stun for 3 hits)
                     stun_s = 0.0
                     if u.lance_hits > 0:
                         u.lance_hits -= 1
@@ -913,6 +1046,10 @@ def simulate_battle(
                         dmg += primary.max_hp * u.ability_val
 
                     _apply_damage(u, primary, dmg, stun_s, defenders, attackers, kos_cnt)
+
+                    if axe_aoe and len(tgts) >= 2:
+                        for sec in tgts[1:3]:
+                            _apply_damage(u, sec, dmg, 0.0, defenders, attackers, kos_cnt)
 
                     # Splash / cleave / multi-arrow secondary hits
                     ab = u.ability
@@ -929,14 +1066,17 @@ def simulate_battle(
                     if u.ranger_per_hit > 0.0 and u.ranger_stacks < 10:
                         u.ranger_stacks += 1
 
-                    # Goblin Season 12 passive (+1 elixir after 4 hits, once/round)
+                    # Official Goblin unit passive (1x/round): 6/5/4/3 hits -> 1/2/4/8 elixir!
                     u.hits_landed += 1
-                    if ab == "gob_elixir" and not u.gob_elixir_paid and u.hits_landed >= 4:
-                        u.gob_elixir_paid = True
-                        if side_idx == 0:
-                            extra_gob_a += 1
-                        else:
-                            extra_gob_b += 1
+                    if ab == "gob_elixir" and not u.gob_elixir_paid:
+                        hit_req = (6, 6, 5, 4, 3)[u.star]
+                        if u.hits_landed >= hit_req:
+                            u.gob_elixir_paid = True
+                            gain_elix = (1, 1, 2, 4, 8)[u.star]
+                            if side_idx == 0:
+                                extra_gob_a += gain_elix
+                            else:
+                                extra_gob_b += gain_elix
 
         if forest_cd_a > 0.0:
             forest_timers[0] = _advance_forest_cloak(team_a, forest_timers[0], dt)
@@ -976,6 +1116,7 @@ class SimPlayer:
     planner: DeployPlanner
     quest_scores: dict = None
     forced_quests: dict = None  # optional {tier: reward_id} for matched model comparisons
+    granular_quests: object = None  # optional bool override for exp_03 causal A/B
     power_weights: object = None
     state: RunState = field(default_factory=RunState)
     units: dict = field(default_factory=dict)
@@ -985,7 +1126,9 @@ class SimPlayer:
     eliminated_round: int = 0
     eliminated_hp_overflow: int = 0
     rounds_lost: int = 0
+    rounds_won: int = 0
     quests_claimed: int = 0
+    merges_done: int = 0
     steady_income_left: int = 0
     merge_elixir_left: int = 0
     empress_bonus_this_round: int = 0
@@ -1001,7 +1144,11 @@ class SimPlayer:
     )
 
     def team_cap(self):
-        return min(6, self.state.round_num + 1) + (1 if self.state.has_extra_team_size else 0)
+        return (
+            min(6, self.state.round_num + 1)
+            + (1 if self.state.has_extra_team_size else 0)
+            + (1 if self.ruler_type == "elixir_loong" else 0)
+        )
 
     def total_slots_used(self):
         slots = 0
@@ -1013,7 +1160,22 @@ class SimPlayer:
     def max_total_slots(self):
         return self.team_cap() + BENCH_CAPACITY
 
-    def select_field(self):
+    def select_field(self, enemy_board_size=None, enforce_bench_cap=True):
+        if (
+            hasattr(self.planner, "should_deliberate_bench_r4")
+            and self.planner.should_deliberate_bench_r4(
+                self.state, enemy_board_size, quests_claimed=self.quests_claimed
+            )
+            and self.units
+            and (not enforce_bench_cap or self.total_slots_used() <= 1 + BENCH_CAPACITY)
+        ):
+            # Deliberate R4 bench: field only the single weakest unit so we lose -6 HP -> 1 HP
+            # (only physically legal when remaining units fit inside BENCH_CAPACITY = 5 slots!)
+            weakest = min(
+                self.units.items(),
+                key=lambda kv: (self.state.star(kv[0]), unit_costs.get(kv[0], 2), kv[0]),
+            )
+            return [(weakest[0], 1)]
         ecfg = getattr(self.planner, "expectimax_config", None)
         surr = getattr(self.planner, "surrogate", None)
         if ecfg is not None and ecfg.enable_surrogate_lineup and surr is not None and surr.ready:
@@ -1096,11 +1258,47 @@ class SimPlayer:
         else:
             tier_opts = list(REWARD_TIERS[tier].keys())
             offer = q_rng.sample(tier_opts, 2)
+            _T1_OFFER_POOL = (
+                "equipment_sword",
+                "equipment_shield",
+                "equipment_lance",
+                "equipment_harpoon",
+                "equipment_axe",
+                "equipment_potion",
+                "equipment_wings",
+                "equipment_cloak",
+            )
+            _T3_OFFER_POOL = (
+                "legendary_equipment_dagger",
+                "legendary_equipment_shield",
+                "legendary_equipment_lance",
+                "legendary_equipment_axe",
+            )
             display_offer = []
             for rid in offer:
                 if rid.startswith("troop_copy_"):
                     troop = self._pick_quest_reward_troop(tier, q_rng)
                     display_offer.append(f"troop_copy:{troop}")
+                elif rid == "equipment":
+                    display_offer.append(q_rng.choice(_T1_OFFER_POOL))
+                elif rid == "legendary_equipment":
+                    display_offer.append(q_rng.choice(_T3_OFFER_POOL))
+                elif rid == "trait_emblem":
+                    # Official Season 12 Trusty Trait: offers the emblem for your MOST COMMON
+                    # board trait (ruler bonus & existing emblems included; ties broken randomly).
+                    board_names = list(dict.fromkeys(n for n, _ in self.select_field()))
+                    b_counts = trait_counts(board_names)
+                    if self.ruler_type == "barbarian_king":
+                        b_counts["clan"] = b_counts.get("clan", 0) + 1
+                    for tr_k, tr_v in self.mods["extra_traits"].items():
+                        b_counts[tr_k] = b_counts.get(tr_k, 0) + tr_v
+                    if b_counts:
+                        max_c = max(b_counts.values())
+                        top_traits = [t for t, c in b_counts.items() if c == max_c and t in ALL_TRAITS]
+                        tr_pick = q_rng.choice(top_traits) if top_traits else q_rng.choice(ALL_TRAITS)
+                    else:
+                        tr_pick = q_rng.choice(ALL_TRAITS)
+                    display_offer.append(f"trait_emblem_{tr_pick}")
                 else:
                     display_offer.append(rid)
 
@@ -1129,12 +1327,29 @@ class SimPlayer:
                     copies=self.state.copies,
                     round_num=self.state.round_num,
                     hp=self.state.current_hp,
+                    granular=self.granular_quests,
                 )
             chosen = best if best is not None else display_offer[0]
 
         self.quests_claimed += 1
         self.state.rewards_taken.append(chosen)
 
+        _T1_EQ_MAP = {
+            "equipment_sword": "pekka_sword",
+            "equipment_shield": "maidens_shield",
+            "equipment_lance": "princes_lance",
+            "equipment_harpoon": "fishermans_hook",
+            "equipment_axe": "valkyries_axe",
+            "equipment_potion": "lumberjacks_jar",
+            "equipment_wings": "battle_healers_blessing",
+            "equipment_cloak": "archer_queens_cape",
+        }
+        _T3_EQ_MAP = {
+            "legendary_equipment_dagger": "duchess_dagger",
+            "legendary_equipment_shield": "legendary_shield",
+            "legendary_equipment_lance": "legendary_lance",
+            "legendary_equipment_axe": "legendary_axe",
+        }
         if chosen == "steady_income":
             self.steady_income_left += 5
         elif chosen == "extra_elixir":
@@ -1144,13 +1359,22 @@ class SimPlayer:
         elif chosen == "team_size":
             self.state.has_extra_team_size = True
         elif chosen == "equipment":
-            eq = q_rng.choice(("maidens_shield", "princes_lance", "lumberjacks_jar"))
+            eq = q_rng.choice(tuple(_T1_EQ_MAP.values()))
             self.mods["equipments"].append(eq)
+        elif chosen in _T1_EQ_MAP:
+            self.mods["equipments"].append(_T1_EQ_MAP[chosen])
         elif chosen == "legendary_equipment":
-            eq = q_rng.choice(("duchess_dagger", "legendary_shield", "legendary_lance"))
+            eq = q_rng.choice(tuple(_T3_EQ_MAP.values()))
             self.mods["equipments"].append(eq)
+        elif chosen in _T3_EQ_MAP:
+            self.mods["equipments"].append(_T3_EQ_MAP[chosen])
         elif chosen == "trait_emblem":
             t = q_rng.choice(ALL_TRAITS)
+            self.mods["extra_traits"][t] = self.mods["extra_traits"].get(t, 0) + 1
+        elif chosen.startswith("trait_emblem_"):
+            t = chosen.split("trait_emblem_", 1)[1]
+            if t not in ALL_TRAITS:
+                t = q_rng.choice(ALL_TRAITS)
             self.mods["extra_traits"][t] = self.mods["extra_traits"].get(t, 0) + 1
         elif chosen == "trait_dummy":
             t1, t2 = q_rng.sample(ALL_TRAITS, 2)
@@ -1167,6 +1391,7 @@ class SimPlayer:
             # Number of binary star merges implied by the modeled copy thresholds
             merges = bin(prev).count("1") + bin(gain).count("1") - bin(new_cnt).count("1")
             for _ in range(max(0, merges)):
+                self.merges_done += 1
                 self.elixir += 1
                 if self.merge_elixir_left > 0:
                     self.elixir += 1
@@ -1191,15 +1416,24 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
             p.next_round_sell_orbs += mod_rules.sell_next_round_elixir
 
     # Check Ruler Quest 2.0 milestones
-    if p.ruler_type in ("royale_king", "barbarian_king"):
-        hp_lost = 10 - p.state.current_hp
-        for tier, threshold in ((1, 3), (2, 6), (3, 9)):
-            if hp_lost >= threshold and p.quests_claimed < tier:
-                p.claim_ruler_quest(tier, pool, q_rng)
-    else:
-        for tier, rnd_req in ((1, 2), (2, 4), (3, 6)):
-            if p.state.round_num >= rnd_req and p.quests_claimed < tier:
-                p.claim_ruler_quest(tier, pool, q_rng)
+    def _check_ruler_quests():
+        if p.ruler_type in ("royale_king", "barbarian_king"):
+            hp_lost = 10 - p.state.current_hp
+            for tier, threshold in ((1, 3), (2, 6), (3, 9)):
+                if hp_lost >= threshold and p.quests_claimed < tier:
+                    p.claim_ruler_quest(tier, pool, q_rng)
+        elif p.ruler_type == "elixir_loong":
+            # Official Elixir Loong quests: Win 2 / 3 / 5 rounds
+            for tier, win_req in ((1, 2), (2, 3), (3, 5)):
+                if p.rounds_won >= win_req and p.quests_claimed < tier:
+                    p.claim_ruler_quest(tier, pool, q_rng)
+        else:
+            # Official Spirit Empress quests: 3 / 20 / 45 merges (with round safety fallback)
+            for tier, merge_req, rnd_fallback in ((1, 3, 3), (2, 20, 6), (3, 45, 9)):
+                if (p.merges_done >= merge_req or p.state.round_num >= rnd_fallback) and p.quests_claimed < tier:
+                    p.claim_ruler_quest(tier, pool, q_rng)
+
+    _check_ruler_quests()
 
     p.empress_bonus_this_round = 0
     p.state.observe_elixir(p.elixir, p.planner.ruler.loss_bonus_delta_min)
@@ -1344,6 +1578,7 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
         p.units[choice.name] = prev_copies + 1
 
         if prev_copies in (1, 3, 7):
+            p.merges_done += 1
             p.elixir += 1
             # Spirit Empress Season 12 Fusion Foresight: +1/merge, capped at 5/round!
             if p.ruler_type == "empress" and p.empress_bonus_this_round < 5:
@@ -1352,6 +1587,8 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
             if p.merge_elixir_left > 0:
                 p.elixir += 1
                 p.merge_elixir_left -= 1
+            if p.ruler_type == "empress":
+                _check_ruler_quests()
 
         is_cyc = tag in ("cycle", "spear_cycle", "merge_sell", "spear_merge")
         p.state.buy(
@@ -1385,6 +1622,8 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
 
 def _grant_round_income(player):
     player.elixir += ROUND_ELIXIR_INCOME
+    if player.ruler_type == "elixir_loong":
+        player.elixir += 1
     if player.steady_income_left > 0:
         player.elixir += 1
         player.steady_income_left -= 1
@@ -1406,6 +1645,8 @@ def play_4player_lobby(
     candidate_power_weights=None,
     match_modifier="none",
     candidate_knows_modifier=True,
+    candidate_granular_quests=None,
+    r4_scout_miscount_prob=0.0,
 ):
     """Simulate a full Season 12 4-player lobby until 1 winner remains."""
     if opponent_mode not in ("mixed", "legacy"):
@@ -1429,6 +1670,7 @@ def play_4player_lobby(
         cand_planner,
         quest_scores=quest_scores,
         forced_quests=forced_quests,
+        granular_quests=candidate_granular_quests,
         power_weights=candidate_power_weights,
         elixir=5,
     )
@@ -1468,7 +1710,7 @@ def play_4player_lobby(
             DeployPlanner(
                 None,
                 None,
-                ruler_id="standard" if profile.ruler_type in ("barbarian_king", "empress") else "royale_king",
+                ruler_id="standard" if profile.ruler_type in ("barbarian_king", "empress", "elixir_loong") else "royale_king",
                 weights=profile.weights,
             ),
             elixir=5,
@@ -1488,6 +1730,19 @@ def play_4player_lobby(
     round_num = 1
     while sum(1 for p in players if p.alive) > 1 and round_num <= 14:
         alive_players = [p for p in players if p.alive]
+        # Pre-compute this round's pairings (identical RNG draws to post-deploy) so
+        # players know whether they face a ghost round during deploy, just like live UI!
+        paired_order = list(alive_players)
+        pairing_rng.shuffle(paired_order)
+        pairings = []
+        for i in range(0, len(paired_order) - 1, 2):
+            pairings.append((paired_order[i], paired_order[i + 1], False))
+        ghost_seats = set()
+        if len(paired_order) % 2 == 1:
+            ghost = pairing_rng.choice(paired_order[:-1])
+            pairings.append((paired_order[-1], ghost, True))
+            ghost_seats.add(paired_order[-1].seat)
+
         for p in alive_players:
             if round_num > 1:
                 p.state.next_round()
@@ -1495,6 +1750,10 @@ def play_4player_lobby(
             p.state._alive_count = len(alive_players)
             p.state._all_hps = [pl.state.current_hp if pl.alive else 0 for pl in players]
             p.state._self_slot = p.seat
+            p.state.next_opp_is_ghost = p.seat in ghost_seats
+            p.state.alive_opp_rulers = tuple(
+                pl.ruler_type for pl in alive_players if pl.seat != p.seat
+            )
             if (
                 p.seat == 0
                 and scout_pool_from_round is not None
@@ -1512,17 +1771,17 @@ def play_4player_lobby(
                         pt.eliminate_opponent(dead_p.seat)
             _run_deploy_turn(p, pool, q_rngs[p.seat], match_modifier=match_modifier)
 
-        pairing_rng.shuffle(alive_players)
-        pairings = []
-        for i in range(0, len(alive_players) - 1, 2):
-            pairings.append((alive_players[i], alive_players[i + 1], False))
-        if len(alive_players) % 2 == 1:
-            ghost = pairing_rng.choice(alive_players[:-1])
-            pairings.append((alive_players[-1], ghost, True))
-
         for pairing_index, (pa, pb, pb_is_ghost) in enumerate(pairings):
-            fa = pa.select_field()
-            fb = pb.select_field()
+            eff_pb_size = pb.team_cap()
+            eff_pa_size = pa.team_cap()
+            if r4_scout_miscount_prob > 0.0 and round_num == 4:
+                mc_rng = random.Random(_seed_for(seed, 0x5C07, round_num, pairing_index))
+                if pa.seat == 0 and eff_pb_size >= 6 and mc_rng.random() < r4_scout_miscount_prob:
+                    eff_pb_size = 5
+                elif pb.seat == 0 and eff_pa_size >= 6 and mc_rng.random() < r4_scout_miscount_prob:
+                    eff_pa_size = 5
+            fa = pa.select_field(enemy_board_size=eff_pb_size)
+            fb = pb.select_field(enemy_board_size=eff_pa_size)
             winner, surv, gob_a, gob_b, kos_a, kos_b = simulate_battle(
                 fa, pa.mods, pa.ruler_type, pa.rounds_lost,
                 fb, pb.mods, pb.ruler_type, pb.rounds_lost,
@@ -1536,9 +1795,10 @@ def play_4player_lobby(
                 pb.mods["undead_kos"] += kos_b
 
             if winner == "A":
+                pa.rounds_won += 1
                 if not pb_is_ghost:
                     pb.rounds_lost += 1
-                    dmg = min(6, 1 + surv)
+                    dmg = 1 + surv
                     new_hp = pb.state.current_hp - dmg
                     if new_hp <= 0:
                         pb.alive = False
@@ -1553,8 +1813,10 @@ def play_4player_lobby(
                             loss_rng = random.Random(_seed_for(seed, 0x1055, round_num, pb.seat))
                             pb.elixir += loss_rng.randint(4, 8)
             elif winner == "B":
+                if not pb_is_ghost:
+                    pb.rounds_won += 1
                 pa.rounds_lost += 1
-                dmg = min(6, 1 + surv)
+                dmg = 1 + surv
                 new_hp = pa.state.current_hp - dmg
                 if new_hp <= 0:
                     pa.alive = False

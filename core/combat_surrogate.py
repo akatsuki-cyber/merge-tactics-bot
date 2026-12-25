@@ -44,45 +44,45 @@ SURROGATE_TRAITS = (
 )
 _RULER_IDX = {"royale_king": 0, "barbarian_king": 1, "empress": 2}
 _ROLE_IDX = {"front": 0, "mid": 1, "back": 2}
-_STAR_HP_MULT = (1.0, 1.0, 1.95, 3.65, 6.80)
-_STAR_DMG_MULT = (1.0, 1.0, 1.85, 3.35, 6.10)
+_STAR_HP_MULT = (1.0, 1.0, 1.78, 3.20, 5.75)
+_STAR_DMG_MULT = (1.0, 1.0, 1.75, 3.10, 5.50)
 
-# Compact per-troop stat table (synced with sim/tournament_lab.py TROOP_SPECS)
+# Compact per-troop stat table (strictly synced with sim/tournament_lab.py TROOP_SPECS: 29 S12 troops)
 # (base_hp, base_dmg, hit_speed, has_aoe, has_cc, has_summon)
 _TROOP_BASE = {
-    "knight":           (1420.0,  92.0, 1.05, 0.0, 0.0, 0.0),
-    "archer":           ( 560.0,  86.0, 0.85, 0.0, 0.0, 0.0),
-    "goblin":           ( 720.0, 118.0, 0.78, 0.0, 0.0, 0.0),
-    "spear_goblin":     ( 520.0,  84.0, 0.90, 0.0, 0.0, 0.0),
-    "barbarian":        (1100.0, 115.0, 0.95, 0.0, 0.0, 0.0),
-    "bomber":           ( 580.0, 118.0, 1.25, 1.0, 0.0, 0.0),
-    "firecracker":      ( 570.0, 132.0, 1.30, 1.0, 0.0, 0.0),
-    "valkyrie":         (1560.0, 132.0, 1.15, 1.0, 0.0, 0.0),
-    "pekka":            (1920.0, 255.0, 1.45, 0.0, 0.0, 0.0),
-    "prince":           (1580.0, 168.0, 1.15, 0.0, 1.0, 0.0),
-    "dark_prince":      (1520.0, 148.0, 1.08, 1.0, 0.0, 0.0),
-    "musketeer":        ( 840.0, 152.0, 0.95, 0.0, 0.5, 0.0),
-    "wizard":           ( 760.0, 155.0, 1.25, 1.0, 0.0, 0.0),
-    "dart_goblin":      ( 640.0, 108.0, 0.68, 0.0, 0.0, 0.0),
-    "magic_archer":     ( 740.0, 136.0, 0.98, 1.0, 0.0, 0.0),
-    "royal_ghost":      ( 860.0, 108.0, 1.02, 0.0, 0.0, 0.0),
-    "electro_giant":    (2050.0, 128.0, 1.35, 1.0, 0.6, 0.0),
-    "giant":            (2350.0, 138.0, 1.38, 0.0, 0.5, 0.0),
-    "giant_skeleton":   (2100.0, 142.0, 1.32, 1.0, 0.0, 0.0),
-    "mini_pekka":       (1480.0, 265.0, 1.20, 0.0, 0.0, 0.0),
-    "bandit":           (1260.0, 178.0, 0.95, 0.0, 0.5, 0.0),
-    "princess":         ( 760.0, 158.0, 1.35, 1.0, 0.0, 0.0),
-    "witch":            ( 940.0, 132.0, 1.15, 0.0, 0.0, 1.0),
-    "goblin_demolisher":(1380.0, 165.0, 1.18, 1.0, 0.0, 0.0),
-    "executioner":      (1280.0, 168.0, 1.28, 1.0, 0.0, 0.0),
-    "mega_knight":      (2550.0, 178.0, 1.35, 1.0, 1.0, 0.0),
-    "goblin_machine":   (2200.0, 162.0, 1.28, 1.0, 0.8, 0.0),
-    "royal_giant":      (2180.0, 178.0, 1.22, 0.0, 0.0, 0.0),
-    "archer_queen":     (1280.0, 215.0, 0.88, 0.0, 0.0, 0.0),
-    "golden_knight":    (2020.0, 198.0, 0.96, 1.0, 0.0, 0.0),
-    "skeleton_king":    (2420.0, 188.0, 1.22, 1.0, 0.0, 1.0),
-    "monk":             (2280.0, 175.0, 1.05, 0.0, 0.5, 0.0),
-    "boss_bandit":      (1920.0, 228.0, 0.90, 0.0, 0.4, 0.0),
+    # 2 Elixir
+    "archer":            ( 610.0,  78.0, 1.15, 0.0, 0.0, 0.0),
+    "barbarian":         ( 960.0, 102.0, 1.25, 0.0, 0.0, 0.0),
+    "bomber":            ( 680.0, 126.0, 1.75, 1.0, 0.0, 0.0),
+    "firecracker":       ( 640.0, 108.0, 1.75, 1.0, 0.0, 0.0),
+    "goblin":            ( 720.0, 104.0, 1.15, 0.0, 0.0, 0.0),
+    "knight":            (1220.0,  92.0, 1.35, 0.0, 0.0, 0.0),
+    "spear_goblin":      ( 560.0,  84.0, 1.35, 0.0, 0.0, 0.0),
+    # 3 Elixir
+    "dart_goblin":       ( 650.0,  76.0, 0.83, 0.0, 0.0, 0.0),
+    "dark_prince":       (1180.0, 132.0, 1.30, 1.0, 0.0, 0.0),
+    "executioner":       (1050.0, 128.0, 1.60, 1.0, 0.0, 0.0),
+    "giant_skeleton":    (1520.0, 115.0, 1.50, 1.0, 0.0, 0.0),
+    "goblin_demolisher": (1040.0, 118.0, 1.35, 1.0, 0.0, 0.0),
+    "magic_archer":      ( 720.0,  92.0, 1.10, 1.0, 0.0, 0.0),
+    "musketeer":         ( 984.0,  98.0, 1.10, 0.0, 0.5, 0.0),
+    "pekka":             (1396.0, 340.0, 2.30, 0.0, 0.0, 0.0),
+    "royal_ghost":       ( 860.0, 108.0, 1.60, 0.0, 0.0, 0.0),
+    "valkyrie":          (1354.0, 135.0, 1.40, 1.0, 0.0, 0.0),
+    # 4 Elixir
+    "bandit":            (1080.0, 162.0, 1.10, 0.0, 0.5, 0.0),
+    "giant":             (1820.0, 122.0, 1.65, 0.0, 0.5, 0.0),
+    "goblin_machine":    (1242.0, 112.0, 1.35, 1.0, 0.8, 0.0),
+    "mega_knight":       (1655.0, 110.0, 1.66, 1.0, 1.0, 0.0),
+    "mini_pekka":        (1120.0, 245.0, 1.55, 0.0, 0.0, 0.0),
+    "princess":          ( 661.0, 176.0, 2.10, 1.0, 0.0, 0.0),
+    "royal_giant":       (1540.0, 148.0, 1.55, 0.0, 0.4, 0.0),
+    "witch":             ( 840.0,  98.0, 1.30, 0.0, 0.0, 1.0),
+    # 5 Elixir
+    "archer_queen":      ( 906.0, 108.0, 1.15, 0.0, 0.0, 0.0),
+    "boss_bandit":       (1580.0, 165.0, 1.25, 0.0, 0.4, 0.0),
+    "golden_knight":     (1280.0, 149.0, 1.15, 1.0, 0.0, 0.0),
+    "skeleton_king":     (1620.0, 150.0, 1.45, 1.0, 0.0, 1.0),
 }
 _DEFAULT_STAT = (1100.0, 130.0, 1.10, 0.0, 0.0, 0.0)
 
@@ -90,8 +90,8 @@ _DEFAULT_STAT = (1100.0, 130.0, 1.10, 0.0, 0.0, 0.0)
 SURROGATE_TROOPS = tuple(sorted(_TROOP_BASE.keys()))
 _TROOP_IDX = {name: i for i, name in enumerate(SURROGATE_TROOPS)}
 TEAM_BASE_DIM = 40
-TEAM_FEAT_DIM = TEAM_BASE_DIM + len(SURROGATE_TROOPS)  # 40 aggregates + 33 troop identities = 73
-MATCHUP_FEAT_DIM = TEAM_FEAT_DIM * 3  # [phi(A)-phi(B), phi(A)+phi(B), phi(A)*phi(B)] = 219
+TEAM_FEAT_DIM = TEAM_BASE_DIM + len(SURROGATE_TROOPS)  # 40 aggregates + 29 S12 troop identities = 69
+MATCHUP_FEAT_DIM = TEAM_FEAT_DIM * 3  # [phi(A)-phi(B), phi(A)+phi(B), phi(A)*phi(B)] = 207
 
 
 def _trait_step(cnt):

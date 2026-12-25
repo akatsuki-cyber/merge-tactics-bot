@@ -39,6 +39,11 @@ class StrategyWeights:
     chase_3star_bonus: float = 0.0 # Extra priority for buying 3rd/4th copy toward 3*
     sell_weak_c_merges: bool = True
 
+    # Lot 1 A/B hooks (all default to exact baseline behavior until z >= 2.5 promotion)
+    w_threshold_4_mult: float = 1.0        # Superlinear multiplier for 4-trait thresholds (exp_01)
+    w_contested_trait_pen: float = 0.0     # PoolTracker contestation penalty for R2-R4 pivots (exp_01)
+    rk_enable_r4_double_orb_tank: bool = False  # R4 7->1 HP double-orb curve with lethal guard (exp_05)
+
 
 # Baseline weights prior to tournament optimization
 BASELINE_WEIGHTS = StrategyWeights()

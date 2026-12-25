@@ -105,24 +105,25 @@ COST_WEIGHT = 0.1
 TIER_WEIGHT = 2
 
 
-def _trait_points(count):
+def _trait_points(count, superlinear=False):
     if count >= 6:
-        return 6
+        return 9.0 if superlinear else 6
     if count >= 4:
-        return 4
+        return 5.5 if superlinear else 4
     if count >= 2:
-        return 2
+        return 2.0 if superlinear else 2
     return 0
 
 
-def _combo_score(comp):
-    traits = sum(_trait_points(count) for count in trait_counts(comp).values())
-    tier = sum(TIER_SCORE.get(_TIER_OF.get(name, "C"), 0) for name in comp)
+def _combo_score(comp, superlinear=False, tier_override=None):
+    tier_lookup = tier_override if tier_override is not None else _TIER_OF
+    traits = sum(_trait_points(count, superlinear=superlinear) for count in trait_counts(comp).values())
+    tier = sum(TIER_SCORE.get(tier_lookup.get(name, "C"), 0) for name in comp)
     cost = sum(unit_costs.get(name, 3) for name in comp)
     return traits + TIER_WEIGHT * tier - COST_WEIGHT * cost
 
 
-def build_plan(size=PLAN_TROOPS):
+def build_plan(size=PLAN_TROOPS, superlinear_traits=False, tier_override=None):
     """The comp to build this match, strongest first.
 
     The plan is the set of `size` S/A/B troops whose traits score highest,
@@ -132,7 +133,10 @@ def build_plan(size=PLAN_TROOPS):
     """
     if len(TARGET_COMP) <= size:
         return list(TARGET_COMP)
-    best = max(itertools.combinations(TARGET_COMP, size), key=_combo_score)
+    best = max(
+        itertools.combinations(TARGET_COMP, size),
+        key=lambda c: _combo_score(c, superlinear=superlinear_traits, tier_override=tier_override),
+    )
     return sorted(best, key=target_rank)
 
 

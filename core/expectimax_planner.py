@@ -93,6 +93,10 @@ class ExpectimaxConfig:
     # Surrogate-guided sell-to-fund for high-impact unaffordable carries (off by default)
     enable_surrogate_sell_fund: bool = False
     min_sell_fund_dp: float = 0.14
+    # Lot 2 (Neal 03:55, 09:05): Ghost-round greedy econ & alive-ruler macro tempo
+    enable_ghost_econ_hold: bool = True
+    ghost_hold_min_p: float = 0.50
+    enable_ruler_macro_tempo: bool = True
 
 
 DEFAULT_EXPECTIMAX_CONFIG = ExpectimaxConfig()
@@ -670,11 +674,17 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         urgent = all_in or (icm is not None and (icm.bubble_survival or icm.ko_risk >= 0.40))
 
         eff_plan = state.effective_plan()
+        denial_holds = getattr(state, "denial_holds", set())
         # Candidates strictly NOT on the optimal board and NOT currently in the shop
         benched_1star = [
             n for n, cnt in units_dict.items()
             if cnt == 1 and n not in field_names and n not in shop_names
         ]
+        # Protect active 1v1 denial holds unless completely starved of elixir (< 3)
+        if is_1v1 and denial_holds:
+            non_denial = [n for n in benched_1star if n not in denial_holds]
+            if non_denial or elixir >= 3:
+                benched_1star = non_denial
         if benched_1star and (urgent or is_1v1 or len(benched_1star) >= ecfg.liq_min_bench_deadwood):
             # Sell low-cost / non-synergistic benched 1* deadwood FIRST;
             # keep high-cost (4/5) 1* units that share a trait with the real board
@@ -748,6 +758,12 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             and (
                 state.copies.get(c.name, 0) == 3
                 or (
+                    c.is_merge
+                    and state.copies.get(c.name, 0) in (2, 4, 5, 6)
+                    and not is_free_cycle_troop(c.name)
+                    and c.name in board_names
+                )
+                or (
                     state.copies.get(c.name, 0) == 7
                     and (
                         c.name in board_names
@@ -788,10 +804,31 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             return spear_merges[0], "spear_merge"
 
         # 2. Merges ranked by instant-star group + Surrogate EV tie-break
+        # Live green merge arrow (`c.is_merge`) on a non-Tier-D troop ALWAYS proves
+        # a real merge is available (either `copies` over-counted a 3-copy 2*+1* -> 3*,
+        # OR we already hold 3*+1*/2* scaling to 4*!). Also allow 6-copy core/S/A carries
+        # (3* + 2* = 6 copies) to complete 4* directly!
         merges = [
             c for c in affordable
             if self._is_merge_candidate(c, state)
-            and not (4 <= state.copies.get(c.name, 0) < 7)
+            and (
+                not (4 <= state.copies.get(c.name, 0) < 7)
+                or (
+                    c.is_merge
+                    and _TIER_OF.get(c.name, "C") != "D"
+                    and not is_free_cycle_troop(c.name)
+                    and c.name in board_names
+                )
+                or (
+                    state.copies.get(c.name, 0) >= 6
+                    and (
+                        c.name in board_names
+                        or c.name in eff_plan
+                        or _TIER_OF.get(c.name) in ("S", "A")
+                    )
+                )
+                or self._allow_4star_chase(c.name, state, tracker)
+            )
         ]
         if merges:
             keep_merges = []
@@ -799,7 +836,10 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             for c in merges:
                 tier = _TIER_OF.get(c.name, "C")
                 if tier == "D":
-                    sell_merges.append(c)
+                    # Never keep buying Tier-D troops (e.g. Royal Ghost) past 1 copy
+                    # if previous cycle/merge_sell failed to cash out!
+                    if state.copies.get(c.name, 0) <= 1:
+                        sell_merges.append(c)
                     continue
                 already_2star = state.star(c.name) >= 2
                 if c.name in state.pending_sell and not already_2star:
@@ -816,7 +856,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                 if is_weak_isolated:
                     sell_merges.append(c)
                     continue
-                if self._is_dead_chase(c.name, state, tracker):
+                if self._is_dead_chase(c.name, state, tracker, is_merge=c.is_merge):
                     continue
                 if (
                     already_2star
@@ -852,7 +892,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         for c in new_cards:
             if is_free_cycle_troop(c.name):
                 continue
-            base_sc = self._score_new_card(c, state)
+            base_sc = self._score_new_card(c, state, tracker=tracker)
             eff_bonus = 0.0
             if use_surr_shop and ecfg.w_surr_new_eff != 0.0:
                 dp, dm = deltas.get(c.name, (0.0, 0.0))
@@ -890,6 +930,15 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             if viable:
                 viable.sort(key=lambda x: (-x[0], -x[1].cost if free_first else x[1].cost))
                 return viable[0][1], "plan_new"
+
+        # 3c. Late-game surgical denial (wired into ExpectimaxPlanner for exp_02)
+        den_card = self._best_denial_card(affordable, state, tracker)
+        if den_card is not None and elixir >= den_card.cost + (
+            0 if all_in else self.search_config.denial_min_elixir_buffer
+        ):
+            if hasattr(state, "denial_holds"):
+                state.denial_holds.add(den_card.name)
+            return den_card, "denial"
 
         # 4. Free Spear Goblin shop cycle (unless free_first has 3/4/5-cost!)
         if self.ruler.enable_shop_cycling and not (
@@ -938,6 +987,44 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             else:
                 base_p = 0.5
 
+        # Lot 2 (Neal 03:55, 18:46): Ghost-round greedy econ hold
+        # Against an eliminated player's frozen board in mid-game (R<=6), stop
+        # bleeding -1 paid cycles when healthy & favored so we bank elixir for
+        # the next live opponent (in R7+ keep rolling to outscale live rivals!).
+        ghost_hp_ok = state.current_hp >= 5 or (state.current_hp >= 4 and base_p >= 0.65)
+        if (
+            ecfg.enable_ghost_econ_hold
+            and getattr(state, "next_opp_is_ghost", False)
+            and state.round_num <= 6
+            and not getattr(state, "scout_threat_high", False)
+            and ghost_hp_ok
+            and mod.sell_next_round_elixir == 0
+            and elixir < 18
+            and base_p >= ecfg.ghost_hold_min_p
+            and any(cnt >= 2 for cnt in state.copies.values())
+        ):
+            return None, f"ghost_econ_hold(p={base_p:.2f})"
+
+        # Lot 2 (Neal 09:05): Ruler-adaptive mid-game macro tempo
+        # - Spirit Empress alive in R3-R5 -> raise hold threshold & roll more aggressively
+        #   so we punish her before she outscales ultra-late.
+        # - Elixir Loong alive without Empress -> stay slightly greedier on early/mid holds.
+        eff_strong_hold_p = ecfg.strong_board_hold_p
+        eff_weak_roll_p = ecfg.weak_board_roll_p
+        if ecfg.enable_ruler_macro_tempo:
+            alive_rulers = getattr(state, "alive_opp_rulers", ()) or ()
+            if "empress" in alive_rulers and 3 <= state.round_num <= 5:
+                eff_strong_hold_p = min(0.84, eff_strong_hold_p + 0.08)
+                eff_weak_roll_p = min(0.56, eff_weak_roll_p + 0.04)
+            elif (
+                "elixir_loong" in alive_rulers
+                and "empress" not in alive_rulers
+                and 3 <= state.round_num <= 4
+            ):
+                eff_strong_hold_p = max(0.62, eff_strong_hold_p - 0.04)
+
+        stars_2plus_count = sum(1 for cnt in state.copies.values() if cnt >= 2)
+        min_2stars_to_hold = min(3, max(2, state.round_num - 1))
         if (
             ecfg.enable_icm_tempo
             and not all_in
@@ -946,10 +1033,10 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             and 3 <= state.round_num <= ecfg.strong_board_max_round
             and state.current_hp >= ecfg.strong_board_min_hp
             and elixir < 12
-            and any(cnt >= 2 for cnt in state.copies.values())
+            and stars_2plus_count >= min_2stars_to_hold
         ):
             # Case A: Board ALREADY crushes the round meta -> stop bleeding -1 cycles!
-            if base_p >= ecfg.strong_board_hold_p:
+            if base_p >= eff_strong_hold_p:
                 return None, f"surrogate_strong_hold(p={base_p:.2f})"
             # Case B: Expectimax Cycle-vs-Hold: decent board + near-zero pool hit odds -> save!
             if (
@@ -967,7 +1054,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                 ecfg.enable_icm_tempo
                 and ecfg.extra_weak_cycles > 0
                 and state.round_num >= 3
-                and (base_p <= ecfg.weak_board_roll_p or (icm is not None and icm.bubble_survival))
+                and (base_p <= eff_weak_roll_p or (icm is not None and icm.bubble_survival))
             )
             else 0
         )

@@ -60,13 +60,40 @@ def reconcile_state_with_perception(
         }
 
     # 1. Populate persistent board map in 0 taps (accept high-conf crop or >=0.80 yolo),
-    #    strictly preserving already-confirmed `trait_dummy` hexes!
+    #    strictly preserving already-confirmed `trait_dummy` hexes and guarding against
+    #    overwriting an already-owned mapped troop with an unowned hallucination (e.g.
+    #    YOLO mistaking `bomber` for `executioner` when `executioner` is not in `copies`).
+    is_pandora_pre = getattr(state, "modifier", None) == "el_banco_de_pandora"
+    known_roster = set(state.copies.keys())
     for u in board_units:
         if u.row is not None and u.col is not None:
-            if state.board_map.get((u.row, u.col)) == "trait_dummy":
+            pos = (u.row, u.col)
+            existing_name = state.board_map.get(pos)
+            if existing_name == "trait_dummy":
                 continue
-            if getattr(u, "source", "crop") != "yolo" or u.confidence >= 0.80:
-                state.board_map[(u.row, u.col)] = u.name
+            is_yolo = getattr(u, "source", "crop") == "yolo"
+            if is_yolo:
+                if u.confidence < 0.80:
+                    continue
+                if (
+                    existing_name in known_roster
+                    and not is_pandora_pre
+                    and u.name not in known_roster
+                ):
+                    continue
+            else:
+                if (
+                    known_roster
+                    and not is_pandora_pre
+                    and state.round_num >= 2
+                    and u.name not in known_roster
+                    and (
+                        (existing_name in known_roster and u.confidence < 0.94)
+                        or (existing_name is None and u.confidence < 0.85)
+                    )
+                ):
+                    continue
+            state.board_map[pos] = u.name
 
     # 2. Aggregate ground-truth copies strictly from bar-anchored `UnitCropClassifier`
     #    (98.1% precision) excluding `trait_dummy` hexes so raw YOLO false positives or
