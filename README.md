@@ -28,7 +28,8 @@
 ## Arborescence principale
 
 ```text
-dashboard.py                # Launcher / Dashboard GUI découplé (customtkinter, subprocess)
+dashboard-tauri/            # Dashboard desktop natif Windows (Tauri v2 + React/TS/Tailwind + Rust IPC)
+dashboard.py                # Launcher GUI Python léger de secours (customtkinter)
 bot.py                      # Boucle principale (matchs, phases, orbes, quêtes, fin de partie)
 run_tablet.py               # Lanceur tablette (force 900×1600 puis wm size reset)
 config/                     # Données Saison 12, géométrie 900×1600, traits, modificateurs, quêtes
@@ -60,12 +61,14 @@ tests/                      # 33 suites unittest
    pip install -r requirements.txt
    ```
 2. Appareil Android branché en **USB** avec débogage USB actif, jeu **Clash Royale (Merge Tactics)** ouvert en **espagnol** sur l'accueil *Batalla*.
-3. Lancer avec le **dashboard graphique** (optionnel) :
+3. Lancer avec le **dashboard desktop Tauri v2** (`dashboard-tauri/`, recommandé — `.exe` natif Windows compilé via `.github/workflows/build-tauri-exe.yml` sur `workflow_dispatch` ou tag `v*`) :
    ```powershell
-   pip install -r requirements-dashboard.txt
-   .\.venv\Scripts\python.exe dashboard.py
+   cd dashboard-tauri
+   npm.cmd install
+   npm.cmd run dev          # aperçu UI (données mockées hors Tauri)
+   # ou `npm.cmd run tauri dev` si Rust/Cargo + MSVC Build Tools sont installés localement
    ```
-   *(Un `.exe` Windows `MergeTacticsDashboard.exe` peut être généré via le workflow GitHub Actions `.github/workflows/build-exe.yml` — manuel ou sur tag `v*`.)*
+   *(Un launcher Python léger `dashboard.py` reste disponible en secours via `pip install -r requirements-dashboard.txt`.)*
 4. Ou lancer directement en CLI (session bornée recommandée à ce stade prototype) :
    ```powershell
    .\.venv\Scripts\python.exe run_tablet.py --matches 5
