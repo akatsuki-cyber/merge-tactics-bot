@@ -6,7 +6,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.x-green.svg)
 ![ONNX](https://img.shields.io/badge/ONNXRuntime-0--tap-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-255%2F255-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-259%2F259-brightgreen.svg)
 
 ---
 
@@ -28,6 +28,7 @@
 ## Arborescence principale
 
 ```text
+dashboard.py                # Launcher / Dashboard GUI découplé (customtkinter, subprocess)
 bot.py                      # Boucle principale (matchs, phases, orbes, quêtes, fin de partie)
 run_tablet.py               # Lanceur tablette (force 900×1600 puis wm size reset)
 config/                     # Données Saison 12, géométrie 900×1600, traits, modificateurs, quêtes
@@ -59,7 +60,13 @@ tests/                      # 33 suites unittest
    pip install -r requirements.txt
    ```
 2. Appareil Android branché en **USB** avec débogage USB actif, jeu **Clash Royale (Merge Tactics)** ouvert en **espagnol** sur l'accueil *Batalla*.
-3. Lancer une session bornée (recommandé pour ce stade prototype) :
+3. Lancer avec le **dashboard graphique** (optionnel) :
+   ```powershell
+   pip install -r requirements-dashboard.txt
+   .\.venv\Scripts\python.exe dashboard.py
+   ```
+   *(Un `.exe` Windows `MergeTacticsDashboard.exe` peut être généré via le workflow GitHub Actions `.github/workflows/build-exe.yml` — manuel ou sur tag `v*`.)*
+4. Ou lancer directement en CLI (session bornée recommandée à ce stade prototype) :
    ```powershell
    .\.venv\Scripts\python.exe run_tablet.py --matches 5
    ```
