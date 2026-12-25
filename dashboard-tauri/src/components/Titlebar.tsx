@@ -1,48 +1,177 @@
-import { Minus, Square, X, Shield, Code2, User } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { Minus, Square, Copy, X, Shield, Lock, User } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../lib/tauri";
+import { SPRING_PILL } from "../lib/motion";
+import type { BotProgressPayload, BotRunState } from "../lib/types";
 
 interface TitlebarProps {
   devMode: boolean;
+  botState: BotRunState;
+  startedAtMs: number | null;
+  progress: BotProgressPayload | null;
   onToggleDevMode: () => void;
 }
 
-export function Titlebar({ devMode, onToggleDevMode }: TitlebarProps) {
+function formatCompactElapsed(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function Titlebar({
+  devMode,
+  botState,
+  startedAtMs,
+  progress,
+  onToggleDevMode,
+}: TitlebarProps) {
+  const [maximized, setMaximized] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (botState !== "running") return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [botState]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const win = getCurrentWindow();
+    win
+      .isMaximized()
+      .then(setMaximized)
+      .catch(() => {});
+    let unlisten: (() => void) | undefined;
+    win
+      .onResized(() => {
+        win
+          .isMaximized()
+          .then(setMaximized)
+          .catch(() => {});
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   const onMinimize = () => {
     if (isTauriRuntime()) getCurrentWindow().minimize().catch(() => {});
   };
   const onToggleMax = () => {
-    if (isTauriRuntime()) getCurrentWindow().toggleMaximize().catch(() => {});
+    if (!isTauriRuntime()) return;
+    const win = getCurrentWindow();
+    win
+      .toggleMaximize()
+      .then(() => win.isMaximized().then(setMaximized))
+      .catch(() => {});
   };
   const onClose = () => {
     if (isTauriRuntime()) getCurrentWindow().close().catch(() => {});
   };
 
+  const isActive = botState === "running" || botState === "paused";
+  const matchLabel =
+    progress && progress.match_total > 0
+      ? `P${Math.max(1, progress.match_current)}/${progress.match_total}`
+      : progress && progress.match_current > 0
+      ? `P${progress.match_current}`
+      : null;
+
+  const elapsed = startedAtMs && isActive ? formatCompactElapsed(nowMs - startedAtMs) : null;
+
   return (
     <header
       data-tauri-drag-region
-      className="flex h-9 shrink-0 items-center justify-between border-b border-borderSubtle bg-canvas px-3 select-none"
+      className="material-chrome relative z-30 flex h-11 shrink-0 items-center justify-between px-3.5 select-none"
     >
-      <div data-tauri-drag-region className="flex items-center gap-2 text-xs text-inkMuted">
-        <Shield className="h-3.5 w-3.5 text-accent" />
-        <span className="font-semibold text-ink tracking-tight">Merge Tactics Control</span>
-        <span className="rounded border border-borderSubtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-inkMuted">
-          v1.0
+      {/* Left: Brand Identity */}
+      <div data-tauri-drag-region className="flex items-center gap-2.5 text-xs">
+        <div
+          data-tauri-drag-region
+          className="flex h-6 w-6 items-center justify-center rounded-[7px] border border-accent/35 bg-accent/15 text-accent"
+        >
+          <Shield className="h-3.5 w-3.5" />
+        </div>
+        <span data-tauri-drag-region className="font-semibold text-ink tracking-[-0.015em]">
+          Merge Tactics Control
         </span>
-        <span className="rounded border border-borderSubtle bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-inkMuted">
-          {devMode ? "Mode Développeur" : "Saison 12"}
+        <span className="rounded-[6px] border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-inkMuted">
+          v1.0.0
+        </span>
+        <span
+          className={`hidden md:inline-flex rounded-[6px] border px-1.5 py-0.5 text-[10px] font-medium tracking-[0.04em] uppercase ${
+            devMode
+              ? "border-accent/35 bg-accent/15 text-accent"
+              : "border-white/10 bg-white/5 text-inkMuted"
+          }`}
+        >
+          {devMode ? "Développeur" : "Saison 12"}
         </span>
       </div>
 
-      <div className="flex items-center gap-1">
+      {/* Center: Dynamic Live Activity Pill (materializes smoothly when bot is active) */}
+      <div
+        data-tauri-drag-region
+        className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hidden sm:flex items-center"
+      >
+        <AnimatePresence>
+          {isActive && (
+            <motion.div
+              key="live-pill"
+              initial={{ opacity: 0, scale: 0.88, y: -4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: -4 }}
+              transition={SPRING_PILL}
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium shadow-card ${
+                botState === "running"
+                  ? "border-statusOk/35 bg-statusOk/15 text-statusOk"
+                  : "border-statusWarn/35 bg-statusWarn/15 text-statusWarn"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  botState === "running" ? "bg-statusOk animate-pulse" : "bg-statusWarn"
+                }`}
+              />
+              <span>{botState === "running" ? "Session active" : "En pause"}</span>
+              {matchLabel && (
+                <span className="font-mono text-[10px] opacity-90 tabular-nums">{matchLabel}</span>
+              )}
+              {progress && progress.round > 0 && (
+                <span className="font-mono text-[10px] opacity-90 tabular-nums">
+                  R{progress.round}
+                </span>
+              )}
+              {elapsed && (
+                <span className="font-mono text-[10px] opacity-80 tabular-nums">· {elapsed}</span>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Right: Mode Toggle + Native Window Controls */}
+      <div className="flex items-center">
         <button
           type="button"
           onClick={onToggleDevMode}
-          title="Basculer Mode Joueur / Mode Développeur (Ctrl+Shift+D)"
-          className={`mr-1.5 inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+          title={
             devMode
-              ? "border-accent/45 bg-accent/15 text-accent hover:bg-accent/25"
-              : "border-borderSubtle bg-surface text-inkMuted hover:text-ink hover:bg-surfaceHover"
+              ? "Revenir au Mode Joueur et verrouiller (Ctrl+Shift+D)"
+              : "Ouvrir le Mode Développeur protégé (Ctrl+Shift+D)"
+          }
+          className={`press-tactile mr-2 inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[11px] font-medium ${
+            devMode
+              ? "border-accent/40 bg-accent/15 text-accent hover:bg-accent/20"
+              : "border-white/10 bg-white/5 text-inkMuted hover:text-ink hover:bg-white/10"
           }`}
         >
           {devMode ? (
@@ -52,36 +181,38 @@ export function Titlebar({ devMode, onToggleDevMode }: TitlebarProps) {
             </>
           ) : (
             <>
-              <Code2 className="h-3 w-3" />
+              <Lock className="h-3 w-3" />
               Mode Dev
             </>
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={onMinimize}
-          aria-label="Réduire"
-          className="flex h-9 w-10 items-center justify-center text-inkMuted hover:bg-surfaceHover hover:text-ink transition-colors"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onToggleMax}
-          aria-label="Agrandir"
-          className="flex h-9 w-10 items-center justify-center text-inkMuted hover:bg-surfaceHover hover:text-ink transition-colors"
-        >
-          <Square className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fermer"
-          className="flex h-9 w-10 items-center justify-center text-inkMuted hover:bg-statusErr hover:text-white transition-colors"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center -mr-3.5">
+          <button
+            type="button"
+            onClick={onMinimize}
+            aria-label="Réduire"
+            className="flex h-11 w-11 items-center justify-center text-inkMuted hover:bg-white/10 hover:text-ink transition-colors"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleMax}
+            aria-label={maximized ? "Restaurer" : "Agrandir"}
+            className="flex h-11 w-11 items-center justify-center text-inkMuted hover:bg-white/10 hover:text-ink transition-colors"
+          >
+            {maximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer"
+            className="flex h-11 w-11 items-center justify-center text-inkMuted hover:bg-statusErr hover:text-white transition-colors"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </header>
   );

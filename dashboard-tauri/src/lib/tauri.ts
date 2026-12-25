@@ -342,6 +342,8 @@ export async function apiAddBugEntry(input: NewBugInput): Promise<BugRegistryPay
   return invoke<BugRegistryPayload>("add_bug_entry", { input });
 }
 
+let mockStartedAtMs: number | null = null;
+
 export async function apiGetBotStatus(): Promise<BotStatusPayload> {
   if (!isTauriRuntime()) {
     return { state: "stopped", pid: null, started_at_ms: null, message: "Prêt (aperçu navigateur)" };
@@ -351,10 +353,11 @@ export async function apiGetBotStatus(): Promise<BotStatusPayload> {
 
 export async function apiStartBot(config: BotConfig): Promise<BotStatusPayload> {
   if (!isTauriRuntime()) {
+    mockStartedAtMs = Date.now();
     return {
       state: "running",
       pid: 4242,
-      started_at_ms: Date.now(),
+      started_at_ms: mockStartedAtMs,
       message: `Actif (mock) · ${config.planner} / ${config.transport}`,
     };
   }
@@ -363,21 +366,32 @@ export async function apiStartBot(config: BotConfig): Promise<BotStatusPayload> 
 
 export async function apiStopBot(): Promise<BotStatusPayload> {
   if (!isTauriRuntime()) {
-    return { state: "stopped", pid: null, started_at_ms: null, message: "Bot arrêté (mock)" };
+    mockStartedAtMs = null;
+    return { state: "stopped", pid: null, started_at_ms: null, message: "Bot arrêté proprement · résolution restaurée" };
   }
   return invoke<BotStatusPayload>("stop_bot");
 }
 
 export async function apiPauseBot(): Promise<BotStatusPayload> {
   if (!isTauriRuntime()) {
-    return { state: "paused", pid: 4242, started_at_ms: Date.now(), message: "En pause (mock)" };
+    return {
+      state: "paused",
+      pid: 4242,
+      started_at_ms: mockStartedAtMs ?? Date.now(),
+      message: "En pause (actions suspendues jusqu'à la reprise)",
+    };
   }
   return invoke<BotStatusPayload>("pause_bot");
 }
 
 export async function apiResumeBot(): Promise<BotStatusPayload> {
   if (!isTauriRuntime()) {
-    return { state: "running", pid: 4242, started_at_ms: Date.now(), message: "Actif · reprise (mock)" };
+    return {
+      state: "running",
+      pid: 4242,
+      started_at_ms: mockStartedAtMs ?? Date.now(),
+      message: "Actif (PID 4242) · reprise",
+    };
   }
   return invoke<BotStatusPayload>("resume_bot");
 }

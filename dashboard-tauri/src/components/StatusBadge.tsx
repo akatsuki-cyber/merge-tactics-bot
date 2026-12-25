@@ -4,35 +4,48 @@ const CONFIG: Record<BotRunState, { label: string; dot: string; pill: string }> 
   running: {
     label: "En cours",
     dot: "bg-statusOk",
-    pill: "border-statusOk/35 bg-statusOk/10 text-statusOk",
+    pill: "border-statusOk/35 bg-statusOk/15 text-statusOk",
   },
   paused: {
     label: "En pause",
     dot: "bg-statusWarn",
-    pill: "border-statusWarn/35 bg-statusWarn/10 text-statusWarn",
+    pill: "border-statusWarn/35 bg-statusWarn/15 text-statusWarn",
   },
   stopped: {
-    label: "Arrêté",
-    dot: "bg-inkMuted",
-    pill: "border-borderSubtle bg-surfaceHover text-inkMuted",
+    label: "Prêt",
+    dot: "bg-inkMuted/80",
+    pill: "border-white/10 bg-white/5 text-inkMuted",
   },
   error: {
     label: "Erreur",
     dot: "bg-statusErr",
-    pill: "border-statusErr/35 bg-statusErr/10 text-statusErr",
+    pill: "border-statusErr/35 bg-statusErr/15 text-statusErr",
   },
 };
 
-export function StatusBadge({ state, compact = false }: { state: BotRunState; compact?: boolean }) {
+export function StatusBadge({
+  state,
+  compact = false,
+  stoppedLabel,
+}: {
+  state: BotRunState;
+  compact?: boolean;
+  stoppedLabel?: string;
+}) {
   const c = CONFIG[state];
+  const label = state === "stopped" && stoppedLabel ? stoppedLabel : c.label;
   return (
     <span
-      className={`inline-flex items-center gap-2 rounded-full border font-medium ${c.pill} ${
-        compact ? "px-2 py-0.5 text-xs" : "px-3 py-1 text-xs"
+      className={`inline-flex items-center gap-1.5 rounded-full border font-medium whitespace-nowrap ${c.pill} ${
+        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-0.5 text-xs"
       }`}
     >
-      <span className={`h-2 w-2 rounded-full ${c.dot} ${state === "running" ? "animate-pulse" : ""}`} />
-      {c.label}
+      <span
+        className={`h-1.5 w-1.5 rounded-full shrink-0 ${c.dot} ${
+          state === "running" ? "animate-pulse" : ""
+        }`}
+      />
+      {label}
     </span>
   );
 }
