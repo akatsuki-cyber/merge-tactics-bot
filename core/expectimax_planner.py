@@ -64,7 +64,7 @@ class ExpectimaxConfig:
     enable_icm_tempo: bool = True
     # Stop paid cycling when healthy AND surrogate win prob already exceeds this threshold
     strong_board_hold_p: float = 0.70
-    strong_board_min_hp: int = 5
+    strong_board_min_hp: int = 6
     # Maximum round to apply strong-board hold (preserve late-game frenzy if needed)
     strong_board_max_round: int = 5
     # Additional hold when pool merge odds are low AND board is already above medium strength

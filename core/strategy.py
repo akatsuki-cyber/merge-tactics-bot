@@ -1827,6 +1827,9 @@ class DeployPlanner:
             )
             # Live visual 3* sanity check (at most once per troop per match):
             # wait reactively for the gold 3* merge animation to settle before clamping!
+            # Compare against `expected_3stars` (count of `copies >= 4`), not just
+            # `any(star >= 3)`, so phantom 3* copies are ALSO caught when >=1 real 3*
+            # is already on board (M5 R4-R6 fix)!
             if (
                 not dry_run
                 and new_copies == 4
@@ -1834,21 +1837,23 @@ class DeployPlanner:
                 and screen is not None
                 and hasattr(self.reader, "board_units")
             ):
+                expected_3stars = sum(1 for cnt in state.copies.values() if cnt >= 4)
                 vis_units = list(self.reader.board_units(screen)) + list(
                     self.reader.bench_units_detected(screen)
                 )
-                if vis_units and not any(u.star >= 3 for u in vis_units):
-                    def _saw_3star(f):
+                vis_3_after = sum(1 for u in vis_units if u.star >= 3)
+                if vis_units and vis_3_after < expected_3stars:
+                    def _saw_expected_3stars(f):
                         if f is None:
                             return False
                         units_now = list(self.reader.board_units(f)) + list(
                             self.reader.bench_units_detected(f)
                         )
-                        return any(u.star >= 3 for u in units_now)
+                        return sum(1 for u in units_now if u.star >= 3) >= expected_3stars
 
                     post_merge, saw_3 = wait_for_frame(
                         self.adb,
-                        _saw_3star,
+                        _saw_expected_3stars,
                         timeout_s=0.95,
                         poll_s=0.06,
                         min_wait_s=0.12,
@@ -1858,11 +1863,13 @@ class DeployPlanner:
                         vis_units = list(self.reader.board_units(post_merge)) + list(
                             self.reader.bench_units_detected(post_merge)
                         )
-                    if not saw_3 and vis_units and not any(u.star >= 3 for u in vis_units):
+                        vis_3_after = sum(1 for u in vis_units if u.star >= 3)
+                    if not saw_3 and vis_units and vis_3_after < expected_3stars:
                         state.copies[choice.name] = 3
                         state.clamped_3star_once.add(choice.name)
                         logger.info(
-                            f"[SHOP] 3* verify: no gold 3* visible after buying {choice.name}, "
+                            f"[SHOP] 3* verify: visual 3* count {vis_3_after} < expected "
+                            f"{expected_3stars} after buying {choice.name}, "
                             f"clamping copies 4->3 so real 3* is never missed"
                         )
             bought.append(choice.name)

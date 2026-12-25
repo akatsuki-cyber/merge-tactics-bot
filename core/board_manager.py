@@ -517,6 +517,33 @@ class BoardManager:
         # Trait Dummies stand on the arena with a friendly health bar WITHOUT
         # consuming a real troop slot -> add `state.num_dummies` to visual cap!
         visual_board_cap = team_cap + getattr(state, "num_dummies", 0)
+        # Track consecutive `optimize()` scans where a `board_map` hex has NO
+        # visible health bar. A single missed scan protects a transiently
+        # occluded real troop (e.g. 3* Dark Prince under a +1 popup), while
+        # >=2 consecutive misses across separate scans prove a stale ghost hex
+        # (M5 R5-R6 5v6 fix) -> prune it so it never blocks `open_slots`!
+        miss_counts = getattr(state, "_board_map_miss", None)
+        if miss_counts is None:
+            miss_counts = {}
+            state._board_map_miss = miss_counts
+        for pos in list(miss_counts):
+            if pos not in state.board_map or pos in detected_hexes:
+                miss_counts.pop(pos, None)
+        stale_ghosts = []
+        for pos in list(state.board_map):
+            if pos not in detected_hexes and state.board_map.get(pos) != "trait_dummy":
+                miss_counts[pos] = miss_counts.get(pos, 0) + 1
+                if miss_counts[pos] >= 2:
+                    stale_ghosts.append(pos)
+        if stale_ghosts:
+            for pos in stale_ghosts:
+                state.board_map.pop(pos, None)
+                miss_counts.pop(pos, None)
+            logger.info(
+                f"[BOARD] pruned {len(stale_ghosts)} stale board_map ghost "
+                f"hex(es) {stale_ghosts} (>=2 consecutive scans without health bar)"
+            )
+
         confirmed_board_hexes = detected_hexes | (occupied_hexes & set(state.board_map.keys()))
         true_board_count = max(len(board_units), len(confirmed_board_hexes))
         if (
