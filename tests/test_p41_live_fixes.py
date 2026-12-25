@@ -235,7 +235,7 @@ class TestP41LiveFixes(unittest.TestCase):
         # Panel stays OPEN, but options immediately change from T1 to T2!
         reader.reward_panel_open.return_value = True
         reader.reward_options.side_effect = [
-            ["steady_income", "equipment_cloak"],
+            ["steady_income", "equipment_potion"],
             ["merge_elixir", "trait_dummy"],
         ]
         bot.game_logic.reader = reader

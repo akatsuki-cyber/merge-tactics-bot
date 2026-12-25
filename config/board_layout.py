@@ -87,7 +87,7 @@ ORB_RANGES = [
 # A live orb is a pale disk ~60-90px across, but pulsing or partially occluded
 # orbs can appear smaller or slightly elongated.
 ORB_MIN_DIAMETER = 40
-ORB_MAX_DIAMETER = 140
+ORB_MAX_DIAMETER = 165
 ORB_MIN_FILL = 0.45
 ORB_MIN_ASPECT = 0.72
 ORB_MAX_ASPECT = 1.38
@@ -157,7 +157,7 @@ PLAYER_BENCH_BAR_RECT = (145, 1165, 665, 1285)
 # y=830..842 (dy=116..128), row 2 (y=1112) at y=986 (dy=126), row 3 (y=1188) at
 # y=1036..1052 (dy=136..152). Using 128px eliminates the row-3 -> hex(2,0)/(2,4) snap bug!
 HEALTH_BAR_TO_BODY_DY = 128
-# Star badge HSV thresholds (measured on 1* bronze, 2* silver, 3* gold badges)
+# Star badge HSV thresholds (measured on 1* bronze, 2* silver, 3* gold, 4* pearl-platinum badges)
 STAR_GOLD_LOW = (18, 130, 190)
 STAR_GOLD_HIGH = (34, 255, 255)
 STAR_BRONZE_LOW_1 = (0, 100, 130)
@@ -166,6 +166,13 @@ STAR_BRONZE_LOW_2 = (172, 100, 130)
 STAR_BRONZE_HIGH_2 = (180, 255, 255)
 STAR_SILVER_LOW = (0, 0, 165)
 STAR_SILVER_HIGH = (180, 65, 255)
+# 4* prismatic/pearl-ivory badge (calibrated on live Season 12 Goblin 4*: 46-50px vs 0px on 2*)
+STAR_PEARL_LOW_1 = (0, 22, 190)
+STAR_PEARL_HIGH_1 = (32, 95, 255)
+STAR_PEARL_LOW_2 = (145, 18, 190)
+STAR_PEARL_HIGH_2 = (180, 95, 255)
+STAR_COOL_SILVER_LOW = (70, 8, 165)
+STAR_COOL_SILVER_HIGH = (135, 70, 255)
 
 # Drag target on the shop bar used to sell a troop by dragging it downwards
 SELL_DROP_POINT = (450, 1460)
@@ -218,3 +225,12 @@ MODIFIER_TEMPLATE_DIR = "templates/modifiers"
 MODIFIER_SEARCH_RECT = (320, 410, 580, 680)
 MODIFIER_BANNER_RECT = (220, 580, 680, 820)
 MODIFIER_TM_THRESHOLD = 0.82
+
+# Floating item tray slot (T1/T3 Equipment & T2 Trait Emblems) anchored above
+# shop card 1 / bottom-left bench border. Calibrated from live Season 12 tablet
+# capture: dragging from ITEM_TRAY_CENTER onto a board troop equips the item
+# (tray core mean absolute diff ~57 when equipped vs ~1-3 when unchanged).
+ITEM_TRAY_RECT = (212, 1300, 294, 1380)
+ITEM_TRAY_CENTER = (252, 1340)
+ITEM_TRAY_RETRY_CENTER = (258, 1348)
+ITEM_EQUIP_DIFF_MIN = 16.0

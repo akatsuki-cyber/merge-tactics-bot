@@ -73,6 +73,33 @@ MODIFIERS = {
         label="Último esfuerzo",
         description="The last surviving troop on each side deals +100% damage.",
     ),
+    # Season 12 modifiers observed in Lot 1 gameplay (Ricky, Neal, ReTaik)
+    "echo_bench": ModifierProfile(
+        id="echo_bench",
+        label="Echo Bench",
+        description="Duplicates the bench troop in the Echo slot each round (favors Spear Goblin cycles).",
+        extra_cycle_buys=1,
+    ),
+    "mystery_shop": ModifierProfile(
+        id="mystery_shop",
+        label="Mystery Shop",
+        description="Shop offers surprise/discounted troop slots each round.",
+    ),
+    "trait_training": ModifierProfile(
+        id="trait_training",
+        label="Trait Training",
+        description="Grants bonus trait progression during the match.",
+    ),
+    "youre_mine": ModifierProfile(
+        id="youre_mine",
+        label="You're Mine",
+        description="Winning a round grants a copy of an opposing troop.",
+    ),
+    "trait_gift": ModifierProfile(
+        id="trait_gift",
+        label="Trait Gift",
+        description="Grants a bonus trait emblem or dummy during the match.",
+    ),
 }
 
 

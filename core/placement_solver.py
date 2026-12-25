@@ -37,12 +37,51 @@ AOE_AND_PIERCE_THREATS = frozenset({
     "princess",
     "witch",
     "valkyrie",
-    "electro_wizard",
+})
+
+FRAGILE_SNIPE_TARGETS = frozenset({
+    "magic_archer",
+    "princess",
+    "archer",
+    "firecracker",
+    "dart_goblin",
+    "musketeer",
 })
 
 LINE_PIERCE_THREATS = frozenset({
     "magic_archer",
     "executioner",
+})
+
+# Lot 2 (ReTaik placement invariants):
+# Pure meat-shields absorb opening aggro (especially against P.E.K.K.A / Mini P.E.K.K.A)
+# while ability bruisers shelter in row 1 to maximize jumps / dashes / missiles.
+MEAT_SHIELD_TANKS = frozenset({
+    "knight",
+    "giant",
+    "barbarian",
+    "valkyrie",
+    "trait_dummy",
+})
+
+ABILITY_BRUISERS = frozenset({
+    "mega_knight",
+    "goblin_machine",
+    "bandit",
+    "boss_bandit",
+    "golden_knight",
+    "skeleton_king",
+})
+
+HIGH_BURST_MELEE = frozenset({
+    "pekka",
+    "mini_pekka",
+})
+
+SHORT_RANGE_SHOOTERS = frozenset({
+    "spear_goblin",
+    "bomber",
+    "goblin_demolisher",
 })
 
 
@@ -223,6 +262,163 @@ def score_layout(
                 # Diagonal cover protects carry without eating Magic Archer / Executioner pierce!
                 score += weights.w_shield_front * bimp
 
+    # Season 12 unit-specific micro-placement (Lot 1 + Lot 2 evidence)
+    enemy_units = intel.get("enemy_units") or ()
+    enemy_gs_cols = set()
+    enemy_musk_cols = set()
+    enemy_fragile_cols = set()
+    enemy_burst_cols = set()
+    enemy_princess_cols = []
+    enemy_front_count = 0
+    if enemy_units:
+        for u in enemy_units:
+            if not isinstance(u, dict):
+                continue
+            unm = u.get("name")
+            if not unm:
+                continue
+            if troop_role(unm) == "front":
+                enemy_front_count += 1
+            uc = u.get("col")
+            if uc is None:
+                continue
+            if unm == "giant_skeleton":
+                enemy_gs_cols.add(uc)
+            elif unm == "musketeer":
+                enemy_musk_cols.add(uc)
+            elif unm == "princess":
+                enemy_princess_cols.append(uc)
+            if unm in FRAGILE_SNIPE_TARGETS:
+                enemy_fragile_cols.add(uc)
+            if unm in HIGH_BURST_MELEE:
+                enemy_burst_cols.add(uc)
+    lance_col = intel.get("enemy_legendary_lance_col")
+    our_tank_count = sum(1 for nm in layout.values() if "tank" in TROOP_TRAITS.get(nm, ()))
+    row0_meat_cols = {
+        c for (r, c), nm in layout.items()
+        if r == 0 and nm in MEAT_SHIELD_TANKS
+    }
+    has_meat_shield = bool(row0_meat_cols)
+    princess_bait_col = None
+    if enemy_princess_cols:
+        # Same-side row 3 corner is the farthest tile WITHIN enemy Princess's range
+        # so she locks onto the isolated bait while our carries stay safe on the opposite flank!
+        avg_p_col = sum(enemy_princess_cols) / len(enemy_princess_cols)
+        princess_bait_col = 0 if avg_p_col <= 2.0 else (COLS - 1)
+    has_dummy_at_bait = (
+        princess_bait_col is not None
+        and layout.get((3, princess_bait_col)) == "trait_dummy"
+    )
+    has_any_dummy = any(nm == "trait_dummy" for nm in layout.values()) if princess_bait_col is not None else False
+
+    for (r, c), name in layout.items():
+        st = float(star_map.get(name, 1))
+        imp = 0.75 + 0.55 * st
+        if name == "giant_skeleton" and r == 0:
+            # Exposed center point so death bomb detonates first into enemy frontline (Neal 13:32)
+            score += (3.5 if c in (1, 2, 3) else 1.5) * imp
+        elif name == "giant" and r == 0 and c in enemy_gs_cols:
+            # Align Giant opposite enemy Giant Skeleton for knockback (Neal 20:37)
+            score += 5.0 * imp
+        elif name == "boss_bandit":
+            if our_tank_count >= 4 and c in enemy_musk_cols and r == 0:
+                # Under 4-Tank shield, soak Musketeer snipe lane at row 0 (Ricky 05:51)
+                score += 6.0 * imp
+            elif r in (1, 2):
+                # Offset ~2 tiles back to trigger insta-dash onto enemy backline (ReTaik 14:57)
+                score += 4.5 * imp
+        elif name == "musketeer" and r == 2 and c in enemy_fragile_cols:
+            # Step forward to row 2 to snipe opposite fragile carry directly (ReTaik 13:05)
+            score += 5.5 * imp
+        elif name == "archer_queen" and front_positions and not has_assassin and enemy_units:
+            # Archer Queen multi-arrow range optimization (ReTaik 03:44):
+            # When scouting reveals enemy layout (especially <=1 frontline tank or backliners),
+            # step forward to row 2 (sheltered behind tanks) so all arrows hit multiple foes!
+            if r == 2:
+                thin_front_bonus = 4.0 if enemy_front_count <= 1 else 1.0
+                score += (weights.w_back_row * 0.72 + thin_front_bonus) * imp
+            elif r == 1 and enemy_front_count <= 1 and any(abs(fc - c) <= 1 for _, fc, _, _ in front_positions):
+                # Compensate exposed penalty when sheltered behind frontline against pure-ranged comp
+                score += (weights.w_carry_exposed_pen * 0.85 + 3.0) * imp
+        elif name in SHORT_RANGE_SHOOTERS and r == 2 and front_positions and not has_assassin and not has_aoe:
+            # Short/medium-range shooters avoid 1-2s walk-up DPS loss from row 3 (ReTaik 05:42)
+            score += weights.w_back_row * 0.55 * imp
+
+        # Lot 2 — Protect Ability Bruisers behind pure meat-shields (ReTaik 00:07-03:42)
+        if name in ABILITY_BRUISERS and has_meat_shield:
+            sheltered = any(abs(mc - c) <= 1 for mc in row0_meat_cols)
+            if r == 1 and sheltered:
+                # Outweighs row 0 front bonus so Mega Knight / Goblin Machine / Bandit shelter behind tank!
+                score += 8.0 * imp
+            elif r == 0 and c in enemy_burst_cols:
+                # Never feed an ability bruiser head-first into enemy P.E.K.K.A / Mini P.E.K.K.A!
+                score -= 7.5 * imp
+        elif name in MEAT_SHIELD_TANKS and r == 0 and c in enemy_burst_cols:
+            # Pure meat-shield tanks enemy P.E.K.K.A / Mini P.E.K.K.A favorably (ReTaik 06:30-08:25)
+            score += 6.0 * imp
+
+        # Lot 2 — Anti-Princess farthest-target corner bait (ReTaik 05:00-05:41)
+        if princess_bait_col is not None:
+            if name == "trait_dummy":
+                if r == 3 and c == princess_bait_col:
+                    isolated = all(
+                        _hex_dist((r, c), (br, bc)) >= 2
+                        for br, bc, bnm, _ in back_positions
+                        if bnm != "trait_dummy"
+                    )
+                    score += (weights.w_tank_back_pen * 2.4 + (11.0 if isolated else 3.0)) * imp
+            elif st <= 1.0 and troop_role(name) == "front" and r == 3 and c == princess_bait_col and not has_any_dummy:
+                isolated = all(
+                    _hex_dist((r, c), (br, bc)) >= 2
+                    for br, bc, _, _ in back_positions
+                )
+                if isolated:
+                    score += (weights.w_tank_back_pen * 2.1 + 6.0) * imp
+            elif has_dummy_at_bait and troop_role(name) == "back" and _hex_dist((r, c), (3, princess_bait_col)) <= 1:
+                score -= 6.0 * imp
+
+        if lance_col is not None and c == lance_col:
+            # Bait enemy Legendary Lance with a 1* sacrifice and move 3* carries away (ReTaik 04:33)
+            if st <= 1.0:
+                score += 5.0
+            elif st >= 3.0:
+                score -= 9.0 * imp
+
+    # Lot 2 — Anti-Assassin backline protection (ReTaik 08:28-08:57):
+    # Penalize isolated corner carries when enemy has assassins and reward AT MOST ONE
+    # tank/mid protector on row 2-3, STRICTLY ONLY when >=1 front/mid unit remains on
+    # row 0-1 (so we NEVER pull our sole frontline tank/bruiser like Mini P.E.K.K.A or
+    # Valkyrie off row 0 and leave the frontline empty!).
+    if has_assassin and back_positions:
+        has_front_01 = False
+        protectors = []
+        for fr, fc, fnm, fimp in front_positions:
+            if fr <= 1:
+                has_front_01 = True
+            else:
+                protectors.append((fr, fc, fnm, fimp))
+        for br, bc, _, bimp in back_positions:
+            guarded = has_front_01 and any(_hex_dist((br, bc), (pr, pc)) <= 1 for pr, pc, _, _ in protectors)
+            if guarded:
+                score += 9.0 * bimp
+            elif br == 3 and bc in (0, COLS - 1):
+                # Isolated corner carry is free food for opening assassin leaps
+                score -= 7.0 * bimp
+        if has_front_01 and protectors:
+            # Reward at most 1 active protector (preferring lowest-star off-tank so 3*
+            # frontline carries stay on row 0/1).
+            best_prot = None
+            for pr, pc, pnm, pimp in protectors:
+                if any(_hex_dist((pr, pc), (br, bc)) <= 1 for br, bc, _, _ in back_positions):
+                    if best_prot is None or pimp < best_prot[3]:
+                        best_prot = (pr, pc, pnm, pimp)
+            if best_prot is not None:
+                pr, _, _, pimp = best_prot
+                score += (weights.w_tank_back_pen * max(1, pr - 1) + weights.w_front_row * 0.65) * pimp
+        elif not has_front_01 and protectors:
+            # Heavy penalty if anti-assassin pulled every single front/mid unit off row 0-1!
+            score -= 22.0 * len(protectors)
+
     return score
 
 
@@ -247,7 +443,14 @@ def _assign_role_order(units, stars, scout_intel, strategy):
         return None
 
     # Sort highest-star units first so core carries get prime hexes!
-    ordered_units = sorted(units, key=lambda n: (-stars.get(n, 1), n))
+    # In `ability_shelter`, place pure meat-shields first on row 0 so ability bruisers tuck into row 1.
+    if strategy == "ability_shelter":
+        ordered_units = sorted(
+            units,
+            key=lambda n: (0 if n in MEAT_SHIELD_TANKS else (1 if n in ABILITY_BRUISERS else 2), -stars.get(n, 1), n),
+        )
+    else:
+        ordered_units = sorted(units, key=lambda n: (-stars.get(n, 1), n))
 
     # Front / Back / Mid column orders per strategy archetype
     if strategy == "mirror_dodge" and heavy in ("left", "right"):
@@ -265,22 +468,64 @@ def _assign_role_order(units, stars, scout_intel, strategy):
     elif strategy == "compact_left":
         f_cols = (1, 0, 2, 3, 4)
         b_cols = (0, 2, 4, 1, 3)
-    else:  # standard
+    elif strategy == "anti_assassin":
+        f_cols = (2, 1, 3, 0, 4)
+        b_cols = (2, 1, 3, 0, 4)
+    else:  # standard / ability_shelter / princess_bait
         f_cols = (2, 0, 4, 1, 3)
         b_cols = (0, 4, 2, 1, 3)
 
     a_cols = (0, 1, 2, 3, 4) if back_side == "left" else (4, 3, 2, 1, 0)
+    enemy_units = intel.get("enemy_units") or ()
+    enemy_princess_cols = [
+        u.get("col") for u in enemy_units
+        if isinstance(u, dict) and u.get("name") == "princess" and u.get("col") is not None
+    ]
+    princess_bait_col = (
+        (0 if (sum(enemy_princess_cols) / len(enemy_princess_cols)) <= 2.0 else (COLS - 1))
+        if enemy_princess_cols
+        else None
+    )
+    has_meat = any(n in MEAT_SHIELD_TANKS for n in ordered_units)
+    front_mid_units = [n for n in ordered_units if troop_role(n) in ("front", "mid")]
+    # Pick the lowest-star front/mid off-tank as back protector ONLY when >=2 front/mid exist
+    # so row 0 always keeps our strongest tank/bruiser!
+    back_protector_name = (
+        min(front_mid_units, key=lambda n: (star_map.get(n, 1), 0 if troop_role(n) == "mid" else 1))
+        if (strategy == "anti_assassin" and len(front_mid_units) >= 2 and len(ordered_units) >= 3)
+        else None
+    )
+    back_protector_assigned = False
 
     for name in ordered_units:
         role = troop_role(name)
-        if _is_assassin(name):
+        if strategy == "princess_bait" and princess_bait_col is not None and name == "trait_dummy":
+            order = [(3, princess_bait_col), (3, COLS - 1 - princess_bait_col)] + [(0, c) for c in f_cols]
+        elif (
+            strategy == "anti_assassin"
+            and back_protector_name is not None
+            and name == back_protector_name
+            and not back_protector_assigned
+        ):
+            # Tuck 1 lowest-star tank/bruiser in row 3/2 to intercept assassin leaps on our carries
+            back_protector_assigned = True
+            order = [(3, 1), (3, 3), (2, 2), (2, 1), (2, 3)] + [(0, c) for c in f_cols]
+        elif strategy == "ability_shelter" and name in ABILITY_BRUISERS and has_meat:
+            order = [(1, c) for c in f_cols] + [(0, c) for c in f_cols] + [(2, c) for c in f_cols]
+        elif strategy == "ability_shelter" and name == "archer_queen":
+            order = [(2, c) for c in b_cols] + [(3, c) for c in b_cols] + [(1, c) for c in b_cols]
+        elif _is_assassin(name):
             order = [(1, c) for c in a_cols] + [(0, c) for c in a_cols] + [(2, c) for c in a_cols]
         elif role == "front":
             order = [(0, c) for c in f_cols] + [(1, c) for c in f_cols] + [(2, c) for c in f_cols]
         elif role == "mid":
             order = [(1, c) for c in f_cols] + [(0, c) for c in f_cols] + [(2, c) for c in f_cols]
         else:
-            order = [(3, c) for c in b_cols] + [(2, c) for c in b_cols] + [(1, c) for c in b_cols]
+            if strategy == "princess_bait" and princess_bait_col is not None:
+                safe_b_cols = [c for c in b_cols if abs(c - princess_bait_col) >= 2] + [c for c in b_cols if abs(c - princess_bait_col) < 2]
+                order = [(3, c) for c in safe_b_cols] + [(2, c) for c in safe_b_cols]
+            else:
+                order = [(3, c) for c in b_cols] + [(2, c) for c in b_cols] + [(1, c) for c in b_cols]
         pos = _pick(order)
         if pos is not None:
             layout[pos] = name
@@ -345,14 +590,21 @@ def solve_placement(
     if not unit_list and current_map:
         unit_list = list(current_map.values())
 
-    strategies = (
-        "standard",
-        "mirror_dodge",
-        "anti_aoe_split",
-        "wide_flank",
-        "compact_left",
-        "compact_right",
+    _, _, has_ass = _detect_enemy_threats(scout_intel)
+    has_en_princess = any(
+        isinstance(u, dict) and u.get("name") == "princess"
+        for u in ((scout_intel or {}).get("enemy_units") or ())
     )
+    has_bruiser_and_meat = any(n in ABILITY_BRUISERS for n in unit_list) and any(
+        n in MEAT_SHIELD_TANKS for n in unit_list
+    )
+    strategies = ["standard", "mirror_dodge", "anti_aoe_split", "wide_flank", "compact_left", "compact_right"]
+    if has_bruiser_and_meat or "archer_queen" in unit_list:
+        strategies.insert(1, "ability_shelter")
+    if has_ass:
+        strategies.insert(1, "anti_assassin")
+    if has_en_princess:
+        strategies.insert(1, "princess_bait")
     candidates = []
     seen = set()
     for strat in strategies:
@@ -476,7 +728,7 @@ _UNIT_2D_PROFILE = {
     "royal_giant":      (1520.0, 128.0, 1.55, 3.6, "single"),
     "witch":             (820.0,  98.0, 1.30, 4.2, "splash"),
     # 5 Elixir
-    "archer_queen":      (940.0, 152.0, 0.95, 4.8, "single"),
+    "archer_queen":      (940.0, 152.0, 0.95, 4.8, "multi_arrow"),
     "boss_bandit":      (1380.0, 178.0, 1.10, 1.5, "single"),
     "golden_knight":    (1520.0, 156.0, 1.15, 1.4, "single"),
     "skeleton_king":    (1760.0, 152.0, 1.45, 1.5, "splash"),
@@ -528,6 +780,12 @@ def _spawn_2d_team(layout, stars, is_enemy):
             "is_blaster": _is_blaster(name),
             "cd": 0.0,
             "leaped": False,
+            "dashed": False,
+            "bomb_done": False,
+            "kb_cd": 0.0,
+            "ab_cd": 0.0,
+            "is_enemy": is_enemy,
+            "orig_row": r,
         })
     return units
 
@@ -536,7 +794,8 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
     """Fast deterministic 2D hex duel simulator (returns outcome dict in < 0.5 ms).
 
     Models real movement, aggro distance, Assassin opening backline leaps,
-    Blaster row-distance bonus, splash radius (1.45 hex), and line-pierce rays.
+    Boss Bandit 2-tile back-offset dash, Giant Skeleton death bomb, Giant
+    knockback, Firecracker self-knockback, Blaster distance, splash, and pierce.
     """
     ours = _spawn_2d_team(our_layout, our_stars, is_enemy=False)
     enemies = _spawn_2d_team(enemy_layout, enemy_stars, is_enemy=True)
@@ -545,7 +804,7 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
     if not enemies:
         return {"win": True, "alive_ours": len(ours), "alive_enemies": 0, "hp_frac": 1.0, "score": 100.0}
 
-    # Assassin opening leap onto opposite backline nearest to their column!
+    # Assassin opening leap + Boss Bandit back-offset (~2 tiles) dash onto opposite backline!
     for team, foes, leap_row in ((ours, enemies, 0.2), (enemies, ours, 6.8)):
         for u in team:
             if u["is_ass"] and not u["leaped"]:
@@ -557,8 +816,26 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
                     target = min(back_foes, key=lambda f: (abs(f["c"] - u["c"]), -f["r"] if team is enemies else f["r"]))
                     u["c"] = target["c"]
                     u["r"] = target["r"] + (0.45 if team is ours else -0.45)
+            elif u["name"] == "boss_bandit" and not u["dashed"] and u["orig_row"] in (1, 2):
+                u["dashed"] = True
+                back_foes = [f for f in foes if f["hp"] > 0]
+                if back_foes:
+                    target = min(back_foes, key=lambda f: (abs(f["c"] - u["c"]), -f["r"] if team is enemies else f["r"]))
+                    u["c"] = target["c"]
+                    u["r"] = target["r"] + (0.65 if team is ours else -0.65)
+
+    def _trigger_death_bombs(units_list, foes_list):
+        for u in units_list:
+            if u["hp"] <= 0.0 and u["name"] == "giant_skeleton" and not u["bomb_done"]:
+                u["bomb_done"] = True
+                bomb_dmg = u["dmg"] * 3.8
+                for f in foes_list:
+                    if f["hp"] > 0.0 and _euclidean((u["r"], u["c"]), (f["r"], f["c"])) <= 1.85:
+                        f["hp"] -= bomb_dmg
 
     for tick in range(max_ticks):
+        _trigger_death_bombs(ours, enemies)
+        _trigger_death_bombs(enemies, ours)
         alive_o = [u for u in ours if u["hp"] > 0]
         alive_e = [u for u in enemies if u["hp"] > 0]
         if not alive_o or not alive_e:
@@ -572,7 +849,15 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
                 foes = [f for f in defenders if f["hp"] > 0]
                 if not foes:
                     break
-                tgt = min(foes, key=lambda f: _euclidean((u["r"], u["c"]), (f["r"], f["c"])))
+                # Princess targets the FARTHEST enemy within her attack range (ReTaik 05:00)
+                if u["name"] == "princess":
+                    in_rng = [f for f in foes if _euclidean((u["r"], u["c"]), (f["r"], f["c"])) <= u["range"]]
+                    if in_rng:
+                        tgt = max(in_rng, key=lambda f: _euclidean((u["r"], u["c"]), (f["r"], f["c"])))
+                    else:
+                        tgt = min(foes, key=lambda f: _euclidean((u["r"], u["c"]), (f["r"], f["c"])))
+                else:
+                    tgt = min(foes, key=lambda f: _euclidean((u["r"], u["c"]), (f["r"], f["c"])))
                 dist = _euclidean((u["r"], u["c"]), (tgt["r"], tgt["c"]))
                 if dist > u["range"]:
                     # Move toward target (1.45 hex/s)
@@ -583,6 +868,8 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
                     continue
 
                 u["cd"] += dt * frenzy
+                u["kb_cd"] = max(0.0, u["kb_cd"] - dt)
+                u["ab_cd"] = max(0.0, u["ab_cd"] - dt)
                 if u["cd"] < u["hs"]:
                     continue
                 u["cd"] -= u["hs"]
@@ -595,6 +882,15 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
                         fd = _euclidean((tgt["r"], tgt["c"]), (f["r"], f["c"]))
                         if fd <= 1.45:
                             f["hp"] -= dmg * (1.0 if f is tgt else 0.65)
+                elif u["kind"] == "multi_arrow":
+                    # Archer Queen shoots up to 3 distinct enemies in range (ReTaik 03:44)
+                    in_rng = sorted(
+                        (f for f in foes if _euclidean((u["r"], u["c"]), (f["r"], f["c"])) <= u["range"]),
+                        key=lambda f: _euclidean((u["r"], u["c"]), (f["r"], f["c"])),
+                    )
+                    targets = in_rng[:3] if in_rng else [tgt]
+                    for idx_t, f in enumerate(targets):
+                        f["hp"] -= dmg * (1.0 if idx_t == 0 else 0.75)
                 elif u["kind"] == "pierce":
                     p0 = (u["r"], u["c"])
                     p1 = (tgt["r"], tgt["c"])
@@ -605,6 +901,32 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
                             f["hp"] -= dmg * 0.75
                 else:
                     tgt["hp"] -= dmg
+
+                # Ability bruiser bursts (ReTaik 00:07-03:42): staying alive behind a meat-shield pays off!
+                if u["name"] == "goblin_machine" and u["ab_cd"] <= 0.0:
+                    u["ab_cd"] = 3.2
+                    far_tgt = max(foes, key=lambda f: _euclidean((u["r"], u["c"]), (f["r"], f["c"])))
+                    for f in foes:
+                        if _euclidean((far_tgt["r"], far_tgt["c"]), (f["r"], f["c"])) <= 1.35:
+                            f["hp"] -= dmg * 1.35
+                elif u["name"] == "mega_knight" and u["ab_cd"] <= 0.0:
+                    u["ab_cd"] = 4.2
+                    for f in foes:
+                        if _euclidean((tgt["r"], tgt["c"]), (f["r"], f["c"])) <= 1.75:
+                            f["hp"] -= dmg * 1.25
+
+                # Giant knockback pushes frontline target away (counters Giant Skeleton bomb)
+                if u["name"] == "giant" and u["kb_cd"] <= 0.0 and tgt["hp"] > 0.0:
+                    u["kb_cd"] = 4.5
+                    push_dir = -1.0 if not u["is_enemy"] else 1.0
+                    tgt["r"] = max(0.0, min(7.0, tgt["r"] + push_dir))
+                # Firecracker S12 self-knockback increases survival & Blaster distance
+                elif u["name"] == "firecracker":
+                    recoil = 0.35 if not u["is_enemy"] else -0.35
+                    u["r"] = max(0.0, min(7.0, u["r"] + recoil))
+
+    _trigger_death_bombs(ours, enemies)
+    _trigger_death_bombs(enemies, ours)
 
     alive_o = [u for u in ours if u["hp"] > 0]
     alive_e = [u for u in enemies if u["hp"] > 0]
@@ -691,7 +1013,8 @@ def solve_placement_sim(
     sim_ranked = []
     for strat, lay in pool:
         out = simulate_layout_2d(lay, stars, enemy_layout, enemy_stars)
-        sim_ranked.append((out["score"], strat, lay, out))
+        geo_tie = 0.02 * score_layout(lay, stars=stars, scout_intel=scout_intel, weights=weights)
+        sim_ranked.append((out["score"] + geo_tie, strat, lay, out))
     sim_ranked.sort(key=lambda x: -x[0])
 
     best_score, best_strat, best_lay, best_out = sim_ranked[0]

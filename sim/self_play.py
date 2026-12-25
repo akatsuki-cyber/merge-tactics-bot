@@ -40,8 +40,9 @@ DEFAULT_HOF_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hal
 
 # (group, field_name, lo, hi, sigma, is_int)
 GENOME_SPEC = (
-    # StrategyWeights (16 genes)
+    # StrategyWeights (17 genes)
     ("w", "w_threshold", 6.0, 18.0, 1.5, False),
+    ("w", "w_threshold_4_mult", 1.0, 2.8, 0.3, False),
     ("w", "w_carry_link", 1.0, 6.0, 0.7, False),
     ("w", "w_board_link", 0.2, 3.5, 0.4, False),
     ("w", "w_plan", 0.0, 4.0, 0.6, False),
@@ -164,8 +165,8 @@ def entry_to_configs(entry):
     return w, s, p
 
 
-def build_league_pool(hof_entries, max_hof_opponents=3):
-    pool = list(opponent_archetypes())
+def build_league_pool(hof_entries, max_hof_opponents=3, include_loong=False):
+    pool = list(opponent_archetypes(include_loong=include_loong))
     for entry in hof_entries[-max_hof_opponents:]:
         w, _, _ = entry_to_configs(entry)
         pool.append(OpponentArchetype(f"hof_{entry['id']}", "royale_king", w))
@@ -341,6 +342,7 @@ def run_self_play(
     workers=None,
     optimizer="es",
     hof_path=DEFAULT_HOF_PATH,
+    include_loong=False,
 ):
     if optimizer not in ("es", "cma"):
         raise ValueError("optimizer must be 'es' or 'cma'")
@@ -356,7 +358,7 @@ def run_self_play(
     inc_w, inc_s, inc_p = entry_to_configs(incumbent_entry)
     inc_genome = genome_from_configs(inc_w, inc_s, inc_p)
     best_genome = list(inc_genome)
-    league_pool = build_league_pool(entries)
+    league_pool = build_league_pool(entries, include_loong=include_loong)
     cma = (
         SimpleCMAES(_genome_to_unit(inc_genome), sigma=0.16, pop_size=pop_size, seed=seed)
         if optimizer == "cma"
@@ -429,7 +431,7 @@ def run_self_play(
 
     hof_worst_delta = 0.0
     if entries:
-        hof_pool = build_league_pool(entries, max_hof_opponents=len(entries))
+        hof_pool = build_league_pool(entries, max_hof_opponents=len(entries), include_loong=include_loong)
         if len(hof_pool) >= 3:
             hof_seeds = holdout[: min(300, len(holdout))]
             inc_hof, cand_hof = _eval_batch(
@@ -496,6 +498,7 @@ def main():
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--workers", type=int, default=None)
     parser.add_argument("--optimizer", choices=("es", "cma"), default="cma")
+    parser.add_argument("--include-loong", action="store_true")
     parser.add_argument("--hof-path", default=DEFAULT_HOF_PATH)
     args = parser.parse_args()
 
@@ -514,6 +517,7 @@ def main():
         workers=args.workers,
         optimizer=args.optimizer,
         hof_path=args.hof_path,
+        include_loong=args.include_loong,
     )
 
 

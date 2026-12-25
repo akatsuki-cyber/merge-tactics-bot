@@ -61,7 +61,6 @@ TROOP_ROLES = {
     "magic_archer": "back",
     "dart_goblin": "back",
     "witch": "back",
-    "electro_wizard": "back",
     "executioner": "back",
     "firecracker": "back",
     "bomber": "back",

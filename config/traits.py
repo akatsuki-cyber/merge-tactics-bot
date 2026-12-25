@@ -105,6 +105,29 @@ def thresholds_completed(troops, name):
     return completed
 
 
+def threshold_value_completed(troops, name, mult_4=1.0, mult_6=1.0):
+    """Weighted trait threshold value newly reached by adding `name`.
+
+    Step 2 scores 1.0, step 4 scores `mult_4`, step 6 scores `mult_6`.
+    With default multipliers (1.0, 1.0) this equals `float(thresholds_completed())`.
+    """
+    if name in troops:
+        return 0.0
+    counts = _trait_counts_cached(tuple(sorted(troops)))
+    total = 0.0
+    for trait in TROOP_TRAITS.get(name, ()):
+        count = counts.get(trait, 0)
+        step = next_threshold(count)
+        if step is not None and count + 1 == step:
+            if step == 4:
+                total += float(mult_4)
+            elif step >= 6:
+                total += float(mult_6)
+            else:
+                total += 1.0
+    return total
+
+
 def reaches_threshold(troops, name):
     """True if adding `name` takes one of its traits to 2, 4 or 6 troops.
 
@@ -135,4 +158,25 @@ def synergies_broken_if_removed(troops, name):
         for step in THRESHOLDS:
             if b >= step > a:
                 broken += 1
+    return broken
+
+
+def synergy_value_broken(troops, name, mult_4=1.0, mult_6=1.0):
+    """Weighted trait threshold value dropped if `name` were removed."""
+    if name not in troops:
+        return 0.0
+    before = _trait_counts_cached(tuple(sorted(troops)))
+    after = _trait_counts_cached(tuple(sorted(t for t in troops if t != name)))
+    broken = 0.0
+    for trait in TROOP_TRAITS.get(name, ()):
+        b = before.get(trait, 0)
+        a = after.get(trait, 0)
+        for step in THRESHOLDS:
+            if b >= step > a:
+                if step == 4:
+                    broken += float(mult_4)
+                elif step >= 6:
+                    broken += float(mult_6)
+                else:
+                    broken += 1.0
     return broken

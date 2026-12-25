@@ -59,6 +59,7 @@ class DenialSignal:
     denies_3star: bool
     denies_2star: bool
     score: float
+    denies_4star: bool = False
 
 
 @dataclass
@@ -266,6 +267,7 @@ class PoolTracker:
         opp_access_after = max(0, opp_access_before - 1)
 
         blocked = 0
+        denies_4star = False
         denies_3star = False
         denies_2star = False
         score = 0.0
@@ -279,12 +281,17 @@ class PoolTracker:
                 continue
             if opp_access_before >= need and opp_access_after < need:
                 blocked += 1
-                if oc in (2, 3):
+                if oc in (4, 5, 6, 7):
+                    denies_4star = True
+                    score += 9.5 + 1.5 * cost
+                elif oc in (2, 3):
                     denies_3star = True
                     score += 8.0 + 1.5 * cost
                 elif oc == 1:
                     denies_2star = True
                     score += 3.0 + 0.8 * cost
+            elif oc >= 5 and opp_access_after <= 1:
+                score += 2.5 + 0.5 * cost
             elif oc == 3 and opp_access_after <= 1:
                 score += 2.0 + 0.5 * cost
             elif oc >= 2 and cost >= 4 and opp_access_after <= 1:
@@ -299,6 +306,7 @@ class PoolTracker:
             denies_3star=denies_3star,
             denies_2star=denies_2star,
             score=score,
+            denies_4star=denies_4star,
         )
 
     def snapshot_summary(self):

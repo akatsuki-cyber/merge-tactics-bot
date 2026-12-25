@@ -10,6 +10,14 @@ https://mergetactics.gg/updates/season-12-launch (checked 2026-12-09).
 """
 
 from config.target_comp import LOCKED_TROOPS, _TIER_OF
+from config.traits import trait_counts
+
+# Feature flag for exp_03 granular item/emblem quest scoring (promoted only if z >= 2.5)
+ENABLE_GRANULAR_QUESTS = False
+
+_RANGED_LANCE_USERS = frozenset({
+    "princess", "musketeer", "firecracker", "magic_archer", "dart_goblin", "archer_queen", "archer",
+})
 
 # milestone tier -> reward id -> (label, preference score)
 # A higher score wins when the two offers of the panel are compared.
@@ -86,6 +94,7 @@ def score_any(
     copies=None,
     round_num=None,
     hp=None,
+    granular=None,
 ):
     """Score a reward id (tier-aware, star-completion-aware, and context-aware).
 
@@ -145,6 +154,59 @@ def score_any(
             return 48
         return 32
 
+    # P.E.K.K.A's Sword (+50% dmg & 30% lifesteal) outperforms +3 elixir causally on
+    # Royale King (n=500 CRN: +1.85 +/- 0.97 troph/m, z=+1.91, Top1 41.0% -> 48.0%),
+    # whereas weaker T1 equipments (e.g. shield: -0.77) stay below extra_elixir (60).
+    if reward_id == "equipment_sword":
+        return 62
+    # Archer Queen's Cape (<50% HP: +50% AS & 5s invisibility) beats delayed
+    # steady_income (50) now that live auto-equip is active, while staying below +3 (60).
+    if reward_id == "equipment_cloak":
+        return 54
+
+    # Optional granular item/emblem scoring calibrated to official S12 mergetactics.gg specs (exp_03)
+    use_granular = ENABLE_GRANULAR_QUESTS if granular is None else bool(granular)
+    if use_granular:
+        owned_set = set(owned or ()) | (set(copies.keys()) if copies else set())
+        active_list = list(owned_set)
+        # Official T1 Armory (8 items)
+        if reward_id == "equipment_shield":
+            return 56  # Maiden's Shield (10% shield + 5 hits immune)
+        if reward_id == "equipment_cloak":
+            return 48  # Archer Queen's Cape (<50% HP: +50% AS & invisible 5s)
+        if reward_id == "equipment_axe":
+            return 46  # Valkyrie's Axe (+10% dmg & 100% AoE for 3 hits)
+        if reward_id == "equipment_lance":
+            has_ranged = bool(owned_set & _RANGED_LANCE_USERS) or bool(set(plan or ()) & _RANGED_LANCE_USERS)
+            return 44 if has_ranged else 36
+        if reward_id == "equipment_potion":
+            return 40  # Lumberjack's Jar (+10% AS; On KO +30% AS allies 5s)
+        if reward_id == "equipment_harpoon":
+            return 38  # Fisherman's Hook (pull farthest & -50% AS 3s)
+        if reward_id == "equipment_wings":
+            return 38  # Battle Healer's Blessing (10% shield; On KO +500 HP allies)
+        # Official T2 Trusty Trait (emblem for most common board trait!)
+        if reward_id.startswith("trait_emblem_"):
+            tr = reward_id.split("trait_emblem_", 1)[1]
+            cnt = trait_counts(active_list).get(tr, 0)
+            if cnt in (3, 5):
+                return 60  # Immediately completes a 4-trait or 6-trait threshold!
+            if cnt == 1:
+                return 44  # Immediately completes a 2-trait threshold
+            has_3star_carry = bool(copies and any(v >= 4 for v in copies.values()))
+            if tr == "tank" and cnt >= 4 and has_3star_carry:
+                return 48  # Shielding a 3* backline carry in Full Tanks (ReTaik 13:12)
+            return 24
+        # Official T3 Legendary Find (4 items)
+        if reward_id == "legendary_equipment_dagger":
+            return 64  # Duchess' Dagger (+20% dmg & +180% AS for 8 attacks!)
+        if reward_id == "legendary_equipment_lance":
+            return 62  # Legendary Lance (1st hit instant KO out of arena!)
+        if reward_id == "legendary_equipment_axe":
+            return 60  # Legendary Axe (5 attacks pull + 100% AoE)
+        if reward_id == "legendary_equipment_shield":
+            return 62 if len(active_list) >= 6 else 52
+
     # Direct match first, then prefix fallback for multi-icon reward families
     lookup_ids = [reward_id]
     for prefix in ("equipment", "trait_emblem", "legendary_equipment"):
@@ -174,6 +236,7 @@ def choose_ids(
     copies=None,
     round_num=None,
     hp=None,
+    granular=None,
 ):
     """Preferred of the reward ids found on a panel, or None if none is known"""
     known = [
@@ -188,6 +251,7 @@ def choose_ids(
             copies=copies,
             round_num=round_num,
             hp=hp,
+            granular=granular,
         ) >= 0
     ]
     if not known:
@@ -203,6 +267,7 @@ def choose_ids(
             copies=copies,
             round_num=round_num,
             hp=hp,
+            granular=granular,
         ),
     )
 

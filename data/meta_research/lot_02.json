@@ -1,0 +1,325 @@
+{
+  "lot": 2,
+  "flux": "B",
+  "videos": [
+    {
+      "video_meta": {
+        "url": "https://www.youtube.com/watch?v=8XUibqBUM_8",
+        "title": "Merge Tactics - Ultimate Guide to Mastering the Royale King",
+        "channel": "Neal - Merge Tactics",
+        "language": "en",
+        "season_tag": "S11_or_older",
+        "leader_played": "Royale King",
+        "flux": "B"
+      },
+      "invariant_rules": [
+        {
+          "category": "lose_streak",
+          "rule": "SI ruler == royale_king ET round_num in (1, 2) ET une défaite contrôlée est visée pour l'avantage élixir, ALORS calibrer le plateau pour minimiser le nombre de survivants adverses (viser -2 à -3 PV au lieu de -4 à -5 PV ; note S12 : -3 PV en R1 débloque directement la quête T1 dès R2).",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "config/strategy_weights.py",
+          "bot_gap_note": "rk_r1_max_buys=1 et rk_r1_max_cost=3 existent déjà, Open-Fort R1 testé OOS (+0.84, z=+1.11).",
+          "evidence_timestamp": "00:39",
+          "confidence": "high"
+        },
+        {
+          "category": "economy",
+          "rule": "SI le prochain adversaire du round est le fantôme d'un joueur déjà éliminé (plateau figé non renforcé), ALORS bloquer les rolls payants (-1 net) et conserver les unités/traits générateurs d'économie un tour supplémentaire pour maximiser la banque d'élixir sans risque de défaite.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/expectimax_planner.py",
+          "bot_gap_note": "Implémenté : top_bar_matchup détecte opp_is_ghost (0-tap), bot.py + BoardManager + tournament_lab.py alimentent state.next_opp_is_ghost, ExpectimaxPlanner déclenche ghost_econ_hold.",
+          "evidence_timestamp": "03:55",
+          "confidence": "high"
+        },
+        {
+          "category": "cycling",
+          "rule": "SI ruler == royale_king (économie finie sans élixir infini par fusion), ALORS limiter les cycles payants et privilégier la précision de sélection par shop plutôt que le volume de rolls.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/expectimax_planner.py",
+          "bot_gap_note": "strong_board_hold_p=0.70, max_cycle_buys et stale-shop guard dans core/strategy.py.",
+          "evidence_timestamp": "06:32",
+          "confidence": "high"
+        },
+        {
+          "category": "lose_streak",
+          "rule": "SI en R1 l'adversaire est également Roi Royal (ou open-fort volontairement pour nier notre bonus de défaite), ALORS éviter d'acheter/déployer de la puissance superflue en R1 afin de ne pas lui concéder le bonus de défaite à sa place.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "config/strategy_weights.py",
+          "bot_gap_note": "rk_r1_max_buys=1 limite les achats R1.",
+          "evidence_timestamp": "07:43",
+          "confidence": "medium"
+        },
+        {
+          "category": "economy",
+          "rule": "SI un Elixir Loong vivant est en face en R1-R2, ALORS accepter naturellement la défaite early sans sur-dépenser ; SI une Spirit Empress est encore vivante en R4-R5, ALORS abaisser le seuil de hold (accélérer le tempo) pour l'éliminer avant qu'elle ne domine l'ultra-late.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/expectimax_planner.py",
+          "bot_gap_note": "Implémenté : BoardReader.alive_opponent_rulers() + bot.py + tournament_lab.py alimentent state.alive_opp_rulers ; ExpectimaxPlanner adapte eff_strong_hold_p et eff_weak_roll_p (enable_ruler_macro_tempo=True).",
+          "evidence_timestamp": "09:05",
+          "confidence": "medium"
+        },
+        {
+          "category": "placement",
+          "rule": "SI une manche précédente ou le scouting révèle un tireur à perforation (executioner, magic_archer) aligné sur notre carry backline, ALORS changer activement la colonne du carry pour sortir de l'axe de perforation.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "w_pierce_col_pen et le rayon pierce 0.72 dans simulate_layout_2d existent déjà.",
+          "evidence_timestamp": "14:07",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI notre carry longue portée splash (princess) depuis row 3 n'atteint pas la cible backline prioritaire adverse, ALORS l'avancer en row 2 pour aligner son splash directement sur la backline ennemie.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "simulate_layout_2d modélise désormais le ciblage farthest de princess.",
+          "evidence_timestamp": "17:28",
+          "confidence": "medium"
+        },
+        {
+          "category": "pivot",
+          "rule": "SI le scouting montre qu'une troupe clé d'un palier de synergie 4/4 est déjà épuisée ou fortement détenue par les adversaires, ALORS abandonner la poursuite de ce palier et pivoter vers une combinaison alternative ouverte.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "core/turn_search.py",
+          "bot_gap_note": "enable_dead_copy_gate actif ; w_contested_trait_pen en hook configurable.",
+          "evidence_timestamp": "19:12",
+          "confidence": "high"
+        },
+        {
+          "category": "1v1_endgame",
+          "rule": "SI ruler == royale_king et 3 à 4 joueurs restent vivants à PV bas, ALORS prioriser la sécurisation du Top 2 (+15 trophées vs -10 pour #3) avant de prendre un risque d'élimination pour #1.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/expectimax_planner.py",
+          "bot_gap_note": "Déjà modélisé via core/icm.py (analyze_icm, bubble_survival, ko_risk).",
+          "evidence_timestamp": "21:35",
+          "confidence": "high"
+        }
+      ],
+      "discarded_s11_specifics": [
+        {
+          "item": "Compositions nommées S11 (Brawler 4 + Princess/Executioner, Superstar + Witch/Electro Giant/Skeleton Dragon, Brutalist + PEKKA trait)",
+          "reason_discarded": "Flux B S11 : unités et traits S11 obsolètes en S12."
+        },
+        {
+          "item": "Contre-placement contre les bâtiments de Battle Machine (Inferno Tower, X-Bow, Mortar) et évaluation faible de Goblin Queen",
+          "reason_discarded": "Mécaniques de leaders et équilibre méta spécifiques à S11 (déc. 2025)."
+        },
+        {
+          "item": "Ouverture Goblin systématique pour générations de gobelins gratuits de l'ancien trait",
+          "reason_discarded": "Passif Goblin individuel 6/5/4/3 coups en Saison 12."
+        }
+      ]
+    },
+    {
+      "video_meta": {
+        "url": "https://www.youtube.com/watch?v=7m9UirPy9nM",
+        "title": "These Placement Mistakes Are LOSING You Games in Merge Tactics",
+        "channel": "ReTaik",
+        "language": "en",
+        "season_tag": "S11_or_older",
+        "leader_played": "unspecified (placement sandbox / Clan Avengers demo)",
+        "flux": "B"
+      },
+      "invariant_rules": [
+        {
+          "category": "placement",
+          "rule": "SI le plateau associe un tank pur/meat-shield sans burst capacité (knight, giant, barbarian, valkyrie, trait_dummy) ET un melee ability-carry (bandit, boss_bandit, mega_knight, goblin_machine), ALORS placer le meat-shield en row 0 pour absorber l'aggro initial (notamment contre pekka) et reculer l'ability-carry en row 1 afin qu'il maximise ses sauts/dashes/missiles.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "Implémenté : MEAT_SHIELD_TANKS, ABILITY_BRUISERS, HIGH_BURST_MELEE, stratégie ability_shelter et bursts 2D mega_knight/goblin_machine.",
+          "evidence_timestamp": "00:07",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI archer_queen est sur le plateau face à une frontline mince (<= 1 tank) et des carries backline adverses hors de sa portée depuis row 3, ALORS avancer archer_queen en row 1-2 (protégée derrière nos tanks) pour activer ses tirs multi-cibles et atteindre la backline adverse.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "Implémenté : archer_queen en multi_arrow (3 cibles) dans simulate_layout_2d + bonus row 2 / row 1 protégé dans score_layout et ability_shelter.",
+          "evidence_timestamp": "03:44",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI le scouting détecte une princess adverse en row 3 (ciblage automatique de la cible la plus éloignée à portée + splash), ALORS isoler un trait_dummy ou une unité sacrifiable dans le coin row 3 le plus éloigné de la princess ennemie, à distance >= 2 hex de nos autres unités, pour absorber 100% de son splash.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "Implémenté : ciblage farthest de princess dans simulate_layout_2d, stratégie princess_bait, et exception trait_dummy dans BoardManager Priority 3.",
+          "evidence_timestamp": "05:00",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI un tireur courte/moyenne portée (spear_goblin, bomber, goblin_demolisher, range <= 3.8) doit marcher 1-2s depuis row 3 avant sa première attaque et n'est pas menacé par assassin/splash en row 2, ALORS le placer en row 2 pour démarrer son DPS dès t=0.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "Implémenté via SHORT_RANGE_SHOOTERS bonus row 2 protégé dans score_layout + simulation mouvement 2D.",
+          "evidence_timestamp": "05:42",
+          "confidence": "high"
+        },
+        {
+          "category": "scouting",
+          "rule": "SI la phase de déploiement commence, ALORS scouter la position exacte des menaces frontline (ex. pekka) et apparier individuellement chaque colonne : tank pur en face du pekka ennemi, melee carry décalé sur colonne adjacente ou row 1.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "Appariement anti-pekka/mini_pekka implémenté dans score_layout ; scouting live reste R4+ pour préserver le budget temps early.",
+          "evidence_timestamp": "06:11",
+          "confidence": "high"
+        },
+        {
+          "category": "placement",
+          "rule": "SI le scouting détecte un ou plusieurs assassins ennemis (bandit, goblin, golden_knight, royal_ghost), ALORS basculer vers une formation anti-assassin (occuper/protéger les hexagones d'atterrissage backline avec un tank/bruiser adjacent au carry) au lieu de laisser le carry isolé dans un coin row 3.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "Implémenté : archétype anti_assassin dans _assign_role_order + pénalité coin isolé et bonus protecteur row 2-3 dans score_layout.",
+          "evidence_timestamp": "08:28",
+          "confidence": "high"
+        }
+      ],
+      "discarded_s11_specifics": [
+        {
+          "item": "Composition exemple Clan Avengers (Valkyrie, Bandit, Archer Queen, Barbarian, Archer)",
+          "reason_discarded": "Flux B S11 : trait Avengers supprimé et compositions obsolètes en S12."
+        }
+      ]
+    },
+    {
+      "video_meta": {
+        "url": "https://www.youtube.com/watch?v=qoQQtCuuWxg",
+        "title": "10 MUST KNOW Tips to Reach DIAMOND in Merge Tactics! (Beginners Guide)",
+        "channel": "ReTaik",
+        "language": "en",
+        "season_tag": "S11_or_older",
+        "leader_played": "Spirit Empress",
+        "flux": "B"
+      },
+      "invariant_rules": [
+        {
+          "category": "economy",
+          "rule": "SI leader == spirit_empress (+2 élixir/fusion), ALORS acheter en continu les cartes les moins chères (2 élixir) puis fusionner et revendre immédiatement (+1 élixir net/cycle) jusqu'à obtenir >= 6-7 élixir et >= 5 cartes.",
+          "applicable_to_royale_king": false,
+          "deprecated_by_s12": true,
+          "bot_status": "already_implemented",
+          "bot_target_module": "config/strategy_weights.py",
+          "bot_gap_note": "Non applicable au Roi Royal et passif Empress nerfé en S12.",
+          "evidence_timestamp": "01:04",
+          "confidence": "high"
+        },
+        {
+          "category": "cycling",
+          "rule": "SI l'objectif est de rafraîchir le shop à coût minimal en élixir, ALORS privilégier systématiquement les cartes les moins chères (2 élixir, et Spear Goblin coût net 0) afin de maximiser le nombre de tirages et de fusions par élixir dépensé.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/turn_search.py",
+          "bot_gap_note": "Implémenté via is_free_cycle_troop (Spear Goblin) et tri par coût croissant.",
+          "evidence_timestamp": "01:46",
+          "confidence": "high"
+        },
+        {
+          "category": "cycling",
+          "rule": "SI l'élixir disponible est bas, ALORS prioriser les fusions économiques/rentables ; SI l'élixir est moyen-haut, ALORS convertir la banque en cartes clés de la composition.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/expectimax_planner.py",
+          "bot_gap_note": "Déjà géré par mid_game_reserve et l'ordre merge > synergy > plan_new > cycle.",
+          "evidence_timestamp": "02:56",
+          "confidence": "medium"
+        },
+        {
+          "category": "placement",
+          "rule": "SI la compo contient des Blasters ou des tanks mêlée protégeant des carries fragiles, ALORS placer les Blasters sur la ligne la plus reculée (row 3) pour maximiser le bonus distance et les tanks directement devant les carries.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "already_implemented",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "w_blaster_dist, w_front_row, w_back_row et w_shield_front déjà actifs.",
+          "evidence_timestamp": "05:35",
+          "confidence": "high"
+        },
+        {
+          "category": "pivot",
+          "rule": "SI en early/mid-game (R2-R4) le scouting du pool partagé montre qu'un adversaire possède déjà >= 2 copies d'un carry 4/5-coût (pool S12 = 4 copies, rendant notre 3* mathématiquement impossible), ALORS pénaliser le pivot sur cette unité/ligne et orienter le draft vers la ligne non contestée offerte par le shop.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "core/pool_tracker.py",
+          "bot_gap_note": "PoolTracker + enable_dead_copy_gate actifs ; w_contested_trait_pen en hook configurable.",
+          "evidence_timestamp": "06:40",
+          "confidence": "high"
+        },
+        {
+          "category": "scouting",
+          "rule": "SI le scouting late-game montre une backline ennemie nombreuse et non protégée contre les assassins, ALORS favoriser l'inclusion/alignement d'assassins en dernière seconde pour éliminer les carries adverses dès l'ouverture.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "partial",
+          "bot_target_module": "core/placement_solver.py",
+          "bot_gap_note": "w_assassin_align actif dans PlacementSolver.",
+          "evidence_timestamp": "07:47",
+          "confidence": "medium"
+        },
+        {
+          "category": "pool_denial",
+          "rule": "SI un adversaire approche d'un 3* sur une unité à pool de 4 copies (4/5-coûts en S12), ALORS acheter et conserver 1 copie sur le banc pour le bloquer définitivement à 3 copies max.",
+          "applicable_to_royale_king": true,
+          "deprecated_by_s12": false,
+          "bot_status": "previously_rejected_in_sim",
+          "bot_target_module": "core/turn_search.py",
+          "bot_gap_note": "Déjà codé (enable_denial) et rejeté en ablation OOS (-0.22 en 4j, -0.04 en 1v1 S12).",
+          "evidence_timestamp": "08:03",
+          "confidence": "high"
+        }
+      ],
+      "discarded_s11_specifics": [
+        {
+          "item": "Tip 1 : Spirit Empress (+2 élixir/fusion) meilleur leader et Goblin Queen en fallback",
+          "reason_discarded": "Autre leader que Roi Royal et valeur +2 élixir/fusion obsolète en Saison 12."
+        },
+        {
+          "item": "Tip 5 : Comps Juggernauts + Brawlers + Fire/Electric et bouclier Juggernaut derrière les unités",
+          "reason_discarded": "Flux B S11 : traits remplacés en Saison 12."
+        },
+        {
+          "item": "Affirmation 'seulement 4 copies de chaque carte dans le pool (ex. Knight)'",
+          "reason_discarded": "Partiellement obsolète en S12 : pool {2: 8, 3: 6, 4: 4, 5: 4}."
+        },
+        {
+          "item": "Tips 9 & 10 : Préserver son mental contre la RNG / mémoire musculaire",
+          "reason_discarded": "Conseils psychologiques/humains non traduisibles en règle algorithmique."
+        }
+      ]
+    }
+  ]
+}

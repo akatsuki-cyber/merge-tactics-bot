@@ -26,6 +26,10 @@ import time
 from config.board_layout import (
     BENCH_CELLS,
     HEALTH_BAR_TO_BODY_DY,
+    ITEM_EQUIP_DIFF_MIN,
+    ITEM_TRAY_CENTER,
+    ITEM_TRAY_RECT,
+    ITEM_TRAY_RETRY_CENTER,
     PANEL_CLOSE_TAP,
     PLAYER_HEX_ROWS,
 )
@@ -43,6 +47,121 @@ MIN_BENCH_UPGRADE_POWER = 28.0
 MIN_SWAP_POWER_GAIN = 8.0
 MAX_REPOSITIONS_PER_ROUND = 2
 
+_TANK_EQUIP_IDS = frozenset({
+    "equipment_shield",
+    "legendary_equipment_shield",
+    "equipment_blessing",
+    "equipment_jar",
+    "equipment_potion",
+    "equipment_hook",
+    "equipment_harpoon",
+})
+_BACKLINE_EQUIP_IDS = frozenset({
+    "equipment_cape",
+    "equipment_cloak",
+    "equipment_wings",
+    "legendary_equipment_dagger",
+    "equipment_lance",
+    "legendary_equipment_lance",
+})
+_MELEE_EQUIP_IDS = frozenset({
+    "equipment_axe",
+    "legendary_equipment_axe",
+    "equipment_sword",
+})
+
+
+def is_equippable_reward(reward_id):
+    """Return True if a claimed quest reward lands in the item tray and must be dragged onto a troop."""
+    if not reward_id or not isinstance(reward_id, str):
+        return False
+    return (
+        reward_id in ("equipment", "legendary_equipment", "trait_emblem")
+        or reward_id.startswith("equipment_")
+        or reward_id.startswith("legendary_equipment_")
+        or reward_id.startswith("trait_emblem_")
+    )
+
+
+def _tray_core_patch(screen):
+    """Extract the inner core of `ITEM_TRAY_RECT` (excludes shop card border) for drag verification."""
+    if screen is None or not hasattr(screen, "shape"):
+        return None
+    h, w = screen.shape[:2]
+    x0, y0, x1, y1 = ITEM_TRAY_RECT
+    if x1 > w or y1 > h:
+        return None
+    pw, ph = x1 - x0, y1 - y0
+    cx0 = x0 + int(round(pw * 0.15))
+    cx1 = x0 + int(round(pw * 0.85))
+    cy0 = y0 + int(round(ph * 0.15))
+    cy1 = y0 + int(round(ph * 0.80))
+    return screen[cy0:cy1, cx0:cx1]
+
+
+def _tray_core_diff(before_patch, after_screen):
+    """Mean absolute BGR pixel difference inside the item tray core, or None if unreadable."""
+    if before_patch is None or after_screen is None:
+        return None
+    after_patch = _tray_core_patch(after_screen)
+    if after_patch is None or after_patch.shape != before_patch.shape:
+        return None
+    import numpy as np
+    return float(np.abs(before_patch.astype(np.float32) - after_patch.astype(np.float32)).mean())
+
+
+def choose_item_bearer(item_id, board_units, state, already_equipped_positions=None):
+    """Pick the best live board troop to receive an Equipment or Trait Emblem.
+
+    - Never targets `trait_dummy`.
+    - For `trait_emblem_<trait>`, strictly prefers troops that do NOT already carry `<trait>`.
+    - For tank items (Maiden's/Legendary Shield, Blessing, Jar, Hook), prefers frontline tanks.
+    - For ranged/carry items (Cape, Dagger, Lance), prefers backline/mid carries.
+    - For cleave items (Valkyrie's/Legendary Axe), prefers melee front/mid troops.
+    """
+    if not board_units:
+        return None
+    already = set(already_equipped_positions or ())
+    emblem_trait = None
+    if item_id and item_id.startswith("trait_emblem_"):
+        emblem_trait = item_id[len("trait_emblem_"):]
+
+    candidates = []
+    for fu in board_units:
+        pos = (fu.row, fu.col) if (fu.row is not None and fu.col is not None) else None
+        name = state.board_map.get(pos) if (state is not None and pos is not None) else None
+        if name == "trait_dummy":
+            continue
+        star = max(fu.star, state.star(name)) if (state is not None and name) else fu.star
+        power = combat_power(name, star=star) if name else float(star * 25.0)
+        role = troop_role(name) if name else ("front" if (fu.row is not None and fu.row <= 1) else "back")
+        fresh_bonus = 1 if (pos not in already) else 0
+
+        if emblem_trait is not None:
+            has_trait = bool(name and emblem_trait in TROOP_TRAITS.get(name, ()))
+            # Prefer a troop that actually gains the new trait (highest star & power)
+            score = (0 if has_trait else 1, fresh_bonus, star, power)
+        elif item_id in _TANK_EQUIP_IDS:
+            role_rank = 2 if role == "front" else (1 if role == "mid" else 0)
+            score = (role_rank, star, fresh_bonus, power)
+        elif item_id in _BACKLINE_EQUIP_IDS:
+            role_rank = 2 if role == "back" else (1 if role == "mid" else 0)
+            score = (role_rank, star, fresh_bonus, power)
+        elif item_id in _MELEE_EQUIP_IDS:
+            role_rank = 2 if role in ("mid", "front") else 0
+            score = (role_rank, star, fresh_bonus, power)
+        else:
+            # P.E.K.K.A's Sword or generic equipment: put on highest-star/power carry
+            score = (star, fresh_bonus, power)
+
+        candidates.append((score, fu, name, pos))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, best_fu, _, _ = candidates[0]
+    return best_fu
+
 
 def _star_to_copies(star):
     """Exact copy count represented by a troop's star level (1->1, 2->2, 3->4, 4->8)."""
@@ -56,12 +175,21 @@ def _star_to_copies(star):
 
 
 class BoardManager:
-    def __init__(self, reader, adb, dataset_collector=None, surrogate=None, async_runner=None):
+    def __init__(
+        self,
+        reader,
+        adb,
+        dataset_collector=None,
+        surrogate=None,
+        async_runner=None,
+        flight_recorder=None,
+    ):
         self.reader = reader
         self.adb = adb
         self.dataset_collector = dataset_collector
         self.surrogate = surrogate
         self.async_runner = async_runner
+        self.flight_recorder = flight_recorder
         self._prefetched_placement = None
         self._fast_1v1 = False
 
@@ -157,6 +285,27 @@ class BoardManager:
         if pool_tracker is not None:
             for d_slot in matchup.get("dead_slots") or ():
                 pool_tracker.eliminate_opponent(f"slot_{d_slot}")
+
+        # Lot 2 (Neal 03:55, 18:46): Ghost round (next opponent is already eliminated)
+        # -> mark `state.next_opp_is_ghost = True` and skip tapping a dead portrait!
+        # Belt-and-suspenders: also cross-check `state._all_hps[opp_slot] == 0`.
+        opp_slot = matchup.get("opp_slot")
+        all_hps = getattr(state, "_all_hps", None)
+        opp_zero_hp = (
+            all_hps is not None
+            and opp_slot is not None
+            and 0 <= opp_slot < len(all_hps)
+            and all_hps[opp_slot] == 0
+        )
+        if matchup.get("opp_is_ghost") or opp_zero_hp:
+            state.next_opp_is_ghost = True
+            state.scouted_round = state.round_num
+            state.scout_threat_high = False
+            logger.info(
+                f"[SCOUT] R{state.round_num} next opp (slot {opp_slot}) is GHOST (eliminated) "
+                f"-> enabling greedy econ hold"
+            )
+            return {"opp_is_ghost": True, "opp_slot": opp_slot}
 
         # On late high-elixir rounds (R5/R6) avoid clicking enemy portraits unless
         # plenty of timer remains — layout peek alone takes ~0.8s instead of 7-10s!
@@ -567,7 +716,11 @@ class BoardManager:
                         occupied_hexes & set(state.board_map.keys())
                     )
                     true_board_count = max(len(board_units), len(confirmed_board_hexes))
-        open_slots = max(0, visual_board_cap - true_board_count)
+        open_slots = (
+            0
+            if getattr(state, "_board_deploy_full_round", 0) == state.round_num
+            else max(0, visual_board_cap - true_board_count)
+        )
         if open_slots > 0 and bench_units and time.time() < deadline:
             active = state.active_troops()
             carries = state.carry_troops()
@@ -599,16 +752,23 @@ class BoardManager:
                 elif name in state.pending_sell:
                     continue
                 else:
-                    # If we hold a 2*+ of `name` and it's not already on board,
-                    # trust `state.star(name)` even if the silver badge was occluded!
+                    # Only inflate a visually 1* badge to `state.star(name)` when `copies`
+                    # mathematically implies NO 1* spare exists (`copies in (2, 4, 8)`):
+                    # when `copies in (3, 5, 6)`, a real 1* spare coexists with the 2*/3*!
+                    cnt_known = state.copies.get(name, 0)
                     st_known = state.star(name)
-                    eff_star = max(bu.star, st_known) if name not in board_names_known else bu.star
+                    can_inflate = (
+                        name not in board_names_known
+                        and (bu.star >= 2 or cnt_known in (2, 4, 8))
+                    )
+                    eff_star = max(bu.star, st_known) if can_inflate else bu.star
                     pwr = combat_power(name, eff_star, active, carries)
                     role = troop_role(name)
                     label = name
                 deploy_candidates.append((pwr, eff_star, bu, name, role, label))
 
             deploy_candidates.sort(key=lambda x: -x[0])
+            deploy_attempts = 0
             for _, eff_star, bu, name, role, label in deploy_candidates:
                 if open_slots <= 0 or time.time() >= deadline:
                     break
@@ -626,17 +786,24 @@ class BoardManager:
                     f"[BOARD] deploying {label} ({eff_star}*, {role}) from "
                     f"bench[{bu.slot_idx}] -> hex({r},{c})"
                 )
+                deploy_attempts += 1
                 t_dep = time.monotonic()
                 self._drag(gx, gy, hx, hy)
-                # Under fast scrcpy transport, verify the bench slot actually vacated;
-                # if a tall unit didn't unstick on drag #1, retry once from plank center!
+                # Under fast scrcpy transport, ALWAYS verify the bench slot vacated
+                # strictly AFTER the drag finished (`after_ts=t_after_drag`) even near
+                # the budget edge so a full 4/4 or 6/6 board bounce-back never reports
+                # a false `deploys=1` and loops 3x on the same bench slot!
+                deploy_confirmed = True
                 if (
                     is_fast_transport(self.adb)
                     and bu.slot_idx is not None
                     and 0 <= bu.slot_idx < len(BENCH_CELLS)
                     and hasattr(self.reader, "occupied_bench_slots")
-                    and time.time() < deadline - 0.6
                 ):
+                    t_after_drag = time.monotonic()
+                    # Wait >= 0.32s after drag release so a full-board bounce-back
+                    # physically lands back on `bench[slot_idx]` before trusting an
+                    # empty bench slot (prevents M5 R5-R6 11x infinite quick_deploy loop!).
                     _, dep_ok = wait_for_frame(
                         self.adb,
                         lambda f: (
@@ -644,10 +811,10 @@ class BoardManager:
                             or self.reader.phase(f) != "deploy"
                             or bu.slot_idx not in self.reader.occupied_bench_slots(f)
                         ),
-                        timeout_s=0.32,
+                        timeout_s=0.55,
                         poll_s=0.05,
-                        min_wait_s=0.06,
-                        after_ts=t_dep,
+                        min_wait_s=0.32,
+                        after_ts=t_after_drag,
                     )
                     if not dep_ok:
                         bx_c, by_c = BENCH_CELLS[bu.slot_idx]
@@ -656,15 +823,54 @@ class BoardManager:
                             f"bench[{bu.slot_idx}] -> hex({r},{c})"
                         )
                         self._drag(bx_c, by_c, hx, hy, duration_ms=580)
+                        t_after_retry = time.monotonic()
+                        _, dep_ok = wait_for_frame(
+                            self.adb,
+                            lambda f: (
+                                f is None
+                                or self.reader.phase(f) != "deploy"
+                                or bu.slot_idx not in self.reader.occupied_bench_slots(f)
+                            ),
+                            timeout_s=0.55,
+                            poll_s=0.05,
+                            min_wait_s=0.32,
+                            after_ts=t_after_retry,
+                        )
+                    deploy_confirmed = bool(dep_ok)
+
+                used_bench_slots.add(bu.slot_idx)
+                if not deploy_confirmed:
+                    logger.warning(
+                        f"[BOARD] deploy failed for {label} bench[{bu.slot_idx}] -> "
+                        f"hex({r},{c}); leaving slot open for next candidate"
+                    )
+                    rec = getattr(self, "flight_recorder", None)
+                    if rec is not None:
+                        rec.record_anomaly_frame(
+                            screen,
+                            state,
+                            "deploy_bounce",
+                            f"{label} bench[{bu.slot_idx}]->hex({r},{c})",
+                            reader=self.reader,
+                            extra={"slot_idx": bu.slot_idx},
+                        )
+                    continue
+
                 occupied_hexes.add((r, c))
                 if name is not None:
+                    if state.copies.get(name, 0) <= 1:
+                        for old_p in [p for p, nm in state.board_map.items() if nm == name and p != (r, c)]:
+                            state.board_map.pop(old_p, None)
                     state.board_map[(r, c)] = name
                     board_names_known.add(name)
-                used_bench_slots.add(bu.slot_idx)
                 bench_name_cache.pop(bu.slot_idx, None)
                 actions["deploys"] += 1
                 open_slots -= 1
 
+            if deploy_attempts > 0 and actions["deploys"] == 0:
+                # Every bench deploy bounced back -> arena is physically full (4/4 or 6/6
+                # with occluded health bar); stop re-attempting deploys this round!
+                state._board_deploy_full_round = state.round_num
             if actions["deploys"] > 0 and time.time() < deadline:
                 screen = self.adb.screenshot()
                 if screen is None or self.reader.phase(screen) != "deploy":
@@ -721,21 +927,43 @@ class BoardManager:
                     used_bench_slots.add(bu.slot_idx)
                     continue
 
+            def _is_same_troop_upgrade(u):
+                return (
+                    bool(bu_name)
+                    and state.board_map.get((u.row, u.col)) == bu_name
+                    and u.star < bu.star
+                )
+
             if bu_role == "front":
                 ordered_board = sorted(
                     board_units,
-                    key=lambda u: (0 if (u.row, u.col) in dup_hexes else 1, u.star, u.row if u.row is not None else 2),
+                    key=lambda u: (
+                        0 if _is_same_troop_upgrade(u) else 1,
+                        0 if (u.row, u.col) in dup_hexes else 1,
+                        u.star,
+                        u.row if u.row is not None else 2,
+                    ),
                 )
             elif bu_role == "back":
                 ordered_board = sorted(
                     board_units,
-                    key=lambda u: (0 if (u.row, u.col) in dup_hexes else 1, u.star, -(u.row if u.row is not None else 1)),
+                    key=lambda u: (
+                        0 if _is_same_troop_upgrade(u) else 1,
+                        0 if (u.row, u.col) in dup_hexes else 1,
+                        u.star,
+                        -(u.row if u.row is not None else 1),
+                    ),
                 )
             else:
-                # Unknown role: prefer duplicate hexes first, then middle rows
+                # Unknown role: prefer same-troop upgrades, then duplicate hexes, then middle rows
                 ordered_board = sorted(
                     board_units,
-                    key=lambda u: (0 if (u.row, u.col) in dup_hexes else 1, u.star, abs((u.row if u.row is not None else 1) - 1)),
+                    key=lambda u: (
+                        0 if _is_same_troop_upgrade(u) else 1,
+                        0 if (u.row, u.col) in dup_hexes else 1,
+                        u.star,
+                        abs((u.row if u.row is not None else 1) - 1),
+                    ),
                 )
 
             candidates = []
@@ -746,8 +974,15 @@ class BoardManager:
                 if known_f == "trait_dummy":
                     continue
                 is_dup = (fu.row, fu.col) in dup_hexes
-                # Never inflate a 1*/2* duplicate's star to the primary 3*'s star!
-                eff_f_star = fu.star if is_dup else (max(fu.star, state.star(known_f)) if known_f else fu.star)
+                is_same_upgrade = bool(bu_name and known_f == bu_name and fu.star < bu.star)
+                # Never inflate a 1*/2* duplicate's star to the primary 3*'s star,
+                # including when a T2/T3 quest spawns a higher-star copy of the exact
+                # same troop on the bench (e.g. Magic Archer 3* bench vs 2* board).
+                eff_f_star = (
+                    fu.star
+                    if (is_dup or is_same_upgrade)
+                    else (max(fu.star, state.star(known_f)) if known_f else fu.star)
+                )
                 if eff_f_star < bu.star and eff_f_star < 3:
                     candidates.append(fu)
             if not candidates:
@@ -780,38 +1015,43 @@ class BoardManager:
                 self._drag(bx, by + BENCH_GRAB_DY, tx, drop_y, duration_ms=DRAG_DURATION_MS)
                 t_after_drag1 = time.monotonic()
                 swapped_ok = True
-                if time.time() < deadline - 0.5:
-                    def _swap_settled(f):
-                        if f is None:
-                            return "ok"
-                        if self.reader.phase(f) != "deploy":
-                            return "phase_ended"
-                        after_u = self.reader.board_units(f)
-                        if any(
-                            u.row == target.row and u.col == target.col and u.star >= bu.star
-                            for u in after_u
-                        ):
-                            return "ok"
-                        # Occlusion fallback: confirm only if board is still populated,
-                        # target is not still lower-star, and the bench slot no longer
-                        # holds the >=bu.star unit (rules out mid-drag snap-back!).
-                        if after_u:
-                            after_bench = self.reader.bench_units_detected(f)
-                            still_on_bench = any(
-                                b.slot_idx == bu.slot_idx and b.star >= bu.star
-                                for b in after_bench
-                            )
-                            target_still_low = any(
-                                u.row == target.row and u.col == target.col and u.star < bu.star
-                                for u in after_u
-                            )
-                            if not still_on_bench and not target_still_low:
+                # Always verify & retry for 3*/4* bench carries (up to +1.0s grace) so a
+                # 3* carry (e.g. Firecracker 3* in M2 R6) is NEVER abandoned on the bench!
+                verify_cutoff = (deadline + 1.0) if bu.star >= 3 else (deadline - 0.5)
+                if time.time() < verify_cutoff:
+                    def _make_swap_settled(t_release):
+                        def _swap_settled(f):
+                            if f is None:
                                 return "ok"
-                        return False
+                            if self.reader.phase(f) != "deploy":
+                                return "phase_ended"
+                            after_u = self.reader.board_units(f)
+                            if any(
+                                u.row == target.row and u.col == target.col and u.star >= bu.star
+                                for u in after_u
+                            ):
+                                return "ok"
+                            # Occlusion fallback: ONLY after >= 0.32s so mid-drag bounce-back
+                            # never registers a false "ok" and corrupts board_map (M2 R3-R4
+                            # Princess pushed to frontline fix!).
+                            if after_u and (time.monotonic() - t_release) >= 0.32:
+                                after_bench = self.reader.bench_units_detected(f)
+                                still_on_bench = any(
+                                    b.slot_idx == bu.slot_idx and b.star >= bu.star
+                                    for b in after_bench
+                                )
+                                target_still_low = any(
+                                    u.row == target.row and u.col == target.col and u.star < bu.star
+                                    for u in after_u
+                                )
+                                if not still_on_bench and not target_still_low:
+                                    return "ok"
+                            return False
+                        return _swap_settled
 
                     _, settled1 = wait_for_frame(
                         self.adb,
-                        _swap_settled,
+                        _make_swap_settled(t_after_drag1),
                         timeout_s=0.65,
                         poll_s=0.05,
                         min_wait_s=0.0,
@@ -839,7 +1079,7 @@ class BoardManager:
                         t_after_drag2 = time.monotonic()
                         _, settled2 = wait_for_frame(
                             self.adb,
-                            _swap_settled,
+                            _make_swap_settled(t_after_drag2),
                             timeout_s=0.70,
                             poll_s=0.05,
                             min_wait_s=0.0,
@@ -891,6 +1131,15 @@ class BoardManager:
                     f"[BOARD] star swap FAILED twice: bench[{bu.slot_idx}] -> "
                     f"hex({target.row},{target.col}) bar=({target.bar_x},{target.bar_y})"
                 )
+                rec = getattr(self, "flight_recorder", None)
+                if rec is not None:
+                    rec.record_anomaly_frame(
+                        screen,
+                        state,
+                        "swap_failed",
+                        f"{label_b} bench[{bu.slot_idx}]->hex({target.row},{target.col})",
+                        reader=self.reader,
+                    )
             if not swapped_any:
                 used_bench_slots.add(bu.slot_idx)
 
@@ -991,7 +1240,9 @@ class BoardManager:
                     if board_max_star.get(name, 0) >= 3 or state.copies.get(name, 0) >= 4:
                         state.excess_sell_bench.add(name)
                     continue
-                eff_b_star = max(bu.star, state.star(name)) if name not in board_active else bu.star
+                cnt_b = state.copies.get(name, 0)
+                can_inf_b = name not in board_active and (bu.star >= 2 or cnt_b in (2, 4, 8))
+                eff_b_star = max(bu.star, state.star(name)) if can_inf_b else bu.star
                 pwr = combat_power(name, eff_b_star, board_active, carries)
                 # P4 Neural Surrogate live boost: capture non-linear 2/4/6 trait spikes
                 # when swapping `name` onto the known board!
@@ -1032,11 +1283,9 @@ class BoardManager:
             if best_bench is not None and time.time() < deadline - 0.5:
                 b_pwr, bu, b_name = best_bench
                 board_names_known = set(state.board_map.values())
-                bu_eff_star = (
-                    max(bu.star, state.star(b_name))
-                    if b_name not in board_names_known
-                    else bu.star
-                )
+                cnt_bb = state.copies.get(b_name, 0)
+                can_inf_bb = b_name not in board_names_known and (bu.star >= 2 or cnt_bb in (2, 4, 8))
+                bu_eff_star = max(bu.star, state.star(b_name)) if can_inf_bb else bu.star
                 weakest_board = None  # (power, fu, name, true_star, is_dup, primary_star)
 
                 # First check already-known units in state.board_map (0 taps!)
@@ -1052,6 +1301,11 @@ class BoardManager:
                     if known_pre == "trait_dummy":
                         continue
                     is_pending_pre = known_pre in state.pending_sell if known_pre else False
+                    # HARD GUARD: NEVER evict a visual 3*/4* unit on the board for a
+                    # lower-star bench unit (even on [DUP->BENCH] or pending_sell — a
+                    # hallucinated duplicate name in board_map must NEVER bench a 3*!).
+                    if fu.star >= 3 and bu_eff_star < fu.star:
+                        continue
                     if not is_dup and not is_pending_pre and fu.star > bu_eff_star:
                         continue
                     known = state.board_map.get((fu.row, fu.col))
@@ -1134,6 +1388,9 @@ class BoardManager:
                     gx, gy = self._bench_grab_point(bu)
                     tx, ty = self._hex_drop_point(fu)
                     self._drag(gx, gy, tx, ty)
+                    if state.copies.get(b_name, 0) <= 1:
+                        for old_p in [p for p, nm in state.board_map.items() if nm == b_name and p != (fu.row, fu.col)]:
+                            state.board_map.pop(old_p, None)
                     state.board_map[(fu.row, fu.col)] = b_name
                     bench_name_cache.pop(bu.slot_idx, None)
                     actions["value_swaps"] += 1
@@ -1193,13 +1450,71 @@ class BoardManager:
                                 state.board_map[(br, bc)] = b_name
                                 actions["repositions"] += 1
 
-        # --- Step 4: Full-board Frontline / Mid / Backline positioning audit ---
+        # --- Step 4: Screen-truth 0-tap resync + Frontline / Mid / Backline positioning audit ---
         if state.pivoted and board_units and time.time() < deadline - 0.4:
+            self._resync_board_map_before_positioning(
+                screen, state, skip_hexes=used_board_hexes
+            )
             self._optimize_positioning(
                 board_units, occupied_hexes, state, deadline, actions
             )
 
         return actions
+
+    def _resync_board_map_before_positioning(self, screen, state, skip_hexes=None):
+        """Screen-truth 0-tap guard before `_optimize_positioning()`.
+
+        Prevents stale `board_map` entries (e.g. a failed swap leaving `princess`
+        at `(3, 0)` while `board_map` says `boss_bandit`) from pushing a ranged
+        carry onto row 0 frontline! Uses only bar-anchored `UnitCropClassifier`
+        with high confidence (`>= 0.85`).
+        """
+        perception = getattr(self.reader, "perception", None)
+        if (
+            screen is None
+            or perception is None
+            or not getattr(perception, "enabled", False)
+        ):
+            return 0
+        try:
+            perc = perception.perceive_own(screen, self.reader) or {}
+        except Exception:
+            return 0
+        skip = set(skip_hexes or ())
+        fixes = 0
+        known_roster = set(state.copies.keys())
+        for pu in perc.get("board", ()):
+            if (
+                getattr(pu, "source", "crop") == "yolo"
+                or pu.confidence < 0.85
+                or pu.row is None
+                or pu.col is None
+                or not pu.name
+            ):
+                continue
+            pos = (pu.row, pu.col)
+            if pos in skip:
+                continue
+            mapped = state.board_map.get(pos)
+            if mapped == "trait_dummy" or mapped == pu.name:
+                continue
+            # Trust high-conf crop whenever it fixes a dangerous role mismatch
+            # (`back` unit mislabelled as `front`/`mid`) or matches an owned troop
+            # on an unswapped hex (skip overwriting a just-swapped multi-swap hex
+            # unless a dangerous role conflict is detected).
+            role_conflict = (
+                mapped is not None
+                and troop_role(pu.name) == "back"
+                and troop_role(mapped) in ("front", "mid")
+            )
+            if role_conflict or (pu.name in known_roster and pu.confidence >= 0.90):
+                logger.info(
+                    f"[GROUND] pre-position resync hex{pos}: "
+                    f"{mapped} -> {pu.name} (conf={pu.confidence:.2f})"
+                )
+                state.board_map[pos] = pu.name
+                fixes += 1
+        return fixes
 
     def _surrogate_multi_swap(
         self,
@@ -1673,9 +1988,16 @@ class BoardManager:
                         actions["repositions"] += 1
 
         # Priority 3: Push backline tanks onto open row 0 frontline hexes (facing enemy heavy side)
+        # Lot 2 (ReTaik 05:00): keep `trait_dummy` in row 3 corner when enemy fields Princess (bait!)
+        enemy_has_princess = any(
+            isinstance(u, dict) and u.get("name") == "princess"
+            for u in ((state.scout_intel or {}).get("enemy_units") or ())
+        )
         for tr, tc, t_name in backline_tanks:
             if moves_done >= MAX_REPOSITIONS_PER_ROUND or time.time() >= deadline:
                 break
+            if t_name == "trait_dummy" and enemy_has_princess and tr == 3 and tc in (0, 4):
+                continue
             dest = self._best_empty_hex("front", occupied_hexes, scout_intel=state.scout_intel)
             if dest is None or dest[0] >= tr:
                 continue
@@ -1684,7 +2006,12 @@ class BoardManager:
             logger.info(
                 f"[BOARD] repositioned tank {t_name} ({tr},{tc}) -> frontline ({dr},{dc})"
             )
-            self._drag(tx, ty, dx, dy)
+            if t_name == "trait_dummy":
+                # Grab dummy torso slightly higher (away from row-3 bench border)
+                # with a firm >DRAG_DURATION_MS hold so it sticks reliably (M4 R6 fix).
+                self._drag(tx, ty - 20, dx, dy, duration_ms=540)
+            else:
+                self._drag(tx, ty, dx, dy)
             occupied_hexes.discard((tr, tc))
             occupied_hexes.add((dr, dc))
             state.board_map.pop((tr, tc), None)
@@ -1780,3 +2107,154 @@ class BoardManager:
                         mapped_board[(dr, dc)] = src_name
                     moves_done += 1
                     actions["repositions"] += 1
+
+    def equip_pending_items(self, screen, state, max_items=3):
+        """Drag pending quest Equipment / Trait Emblems from the item tray onto optimal board troops.
+
+        Verifies each drag via item-tray core pixel delta (calibrated SNR ~57 vs ~1-3).
+        If the board is currently empty (e.g. R1 open-fort), defers cleanly without
+        consuming retry attempts until troops are deployed.
+        """
+        pending = getattr(state, "pending_items", None)
+        if not pending or screen is None:
+            return 0
+        if self.reader.phase(screen) != "deploy":
+            return 0
+
+        board_units = self.reader.board_units(screen)
+        if not board_units:
+            logger.info(
+                f"[ITEM] board empty, deferring {len(pending)} pending item(s): {list(pending)}"
+            )
+            return 0
+
+        equipped_now = 0
+        equipped_positions = set()
+        cur_screen = screen
+        attempts_map = getattr(state, "item_equip_attempts", None)
+        if attempts_map is None:
+            attempts_map = {}
+            state.item_equip_attempts = attempts_map
+        equipped_log = getattr(state, "equipped_items", None)
+        if equipped_log is None:
+            equipped_log = []
+            state.equipped_items = equipped_log
+
+        while pending and equipped_now < max_items:
+            item_id = pending[0]
+            # For melee/tank items in early rounds (R2-R3), defer 1 pass if NO front/mid
+            # troop is on the board yet while we already own a front/mid on the bench
+            # (prevents wasting Valkyrie's Axe on a backline Musketeer in M2 R2!).
+            if (
+                item_id in (_MELEE_EQUIP_IDS | _TANK_EQUIP_IDS)
+                and state.round_num <= 3
+                and attempts_map.get(item_id, 0) == 0
+            ):
+                board_roles = {
+                    troop_role(state.board_map[(u.row, u.col)])
+                    if (u.row, u.col) in state.board_map
+                    else ("front" if (u.row is not None and u.row <= 1) else "back")
+                    for u in board_units
+                    if state.board_map.get((u.row, u.col)) != "trait_dummy"
+                }
+                roster_has_front = any(
+                    troop_role(nm) in ("front", "mid")
+                    for nm in state.copies
+                    if nm not in state.pending_sell
+                )
+                if not (board_roles & {"front", "mid"}) and roster_has_front:
+                    attempts_map[item_id] = 1
+                    logger.info(
+                        f"[ITEM] deferring melee/tank item {item_id} in R{state.round_num}: "
+                        f"no front/mid on board yet (frontliner waiting on bench)"
+                    )
+                    break
+
+            target = choose_item_bearer(
+                item_id, board_units, state, already_equipped_positions=equipped_positions
+            )
+            if target is None:
+                logger.info(f"[ITEM] no valid non-dummy target on board for {item_id}; deferring")
+                break
+
+            pos = (target.row, target.col) if (target.row is not None and target.col is not None) else None
+            target_name = state.board_map.get(pos) if pos is not None else None
+            tx, ty = self._hex_drop_point(target)
+            before_patch = _tray_core_patch(cur_screen)
+
+            def _try_drag(src_pt, dst_pt):
+                t0 = time.monotonic()
+                self._drag(src_pt[0], src_pt[1], dst_pt[0], dst_pt[1], duration_ms=DRAG_DURATION_MS)
+                if before_patch is None:
+                    return cur_screen, None
+                after_shot, matched = wait_for_frame(
+                    self.adb,
+                    lambda f: (
+                        f is not None
+                        and (_tray_core_diff(before_patch, f) or 0.0) >= ITEM_EQUIP_DIFF_MIN
+                    ),
+                    timeout_s=0.60,
+                    poll_s=0.06,
+                    min_wait_s=0.16,
+                    after_ts=t0,
+                    fallback_sleep_s=0.30,
+                )
+                if after_shot is None:
+                    after_shot = self.adb.screenshot()
+                diff_val = _tray_core_diff(before_patch, after_shot)
+                return after_shot, diff_val
+
+            after_shot, diff_val = _try_drag(ITEM_TRAY_CENTER, (tx, ty))
+            verified = (diff_val is None) or (diff_val >= ITEM_EQUIP_DIFF_MIN)
+
+            if not verified:
+                # Retry once with slightly nudged grab + torso target
+                after_shot, diff_val = _try_drag(ITEM_TRAY_RETRY_CENTER, (tx, max(0, ty - 15)))
+                verified = (diff_val is None) or (diff_val >= ITEM_EQUIP_DIFF_MIN)
+
+            if verified:
+                pending.pop(0)
+                attempts_map.pop(item_id, None)
+                equipped_log.append((item_id, target_name or f"hex{pos}"))
+                if pos is not None:
+                    equipped_positions.add(pos)
+                equipped_now += 1
+                state.total_board_moves += 1
+                diff_str = f"{diff_val:.1f}" if diff_val is not None else "n/a"
+                logger.info(
+                    f"[ITEM] equipped {item_id} -> {target_name or 'unit'} {pos} "
+                    f"({ITEM_TRAY_CENTER} -> {(tx, ty)}, diff={diff_str})"
+                )
+                rec = getattr(self, "flight_recorder", None)
+                if rec is not None:
+                    rec.record_anomaly_frame(
+                        after_shot if after_shot is not None else cur_screen,
+                        state,
+                        "item_equipped",
+                        f"{item_id}->{target_name or 'unit'} {pos} (diff={diff_str})",
+                        reader=self.reader,
+                        extra={"item_id": item_id, "bearer": target_name or ""},
+                    )
+                if after_shot is not None:
+                    cur_screen = after_shot
+                    if self.reader.phase(cur_screen) != "deploy":
+                        break
+                    board_units = self.reader.board_units(cur_screen) or board_units
+            else:
+                attempts = attempts_map.get(item_id, 0) + 1
+                attempts_map[item_id] = attempts
+                diff_str = f"{diff_val:.1f}" if diff_val is not None else "n/a"
+                if attempts >= 3:
+                    pending.pop(0)
+                    logger.warning(
+                        f"[ITEM] giving up on {item_id} after {attempts} unverified drags "
+                        f"(last diff={diff_str} < {ITEM_EQUIP_DIFF_MIN})"
+                    )
+                else:
+                    logger.warning(
+                        f"[ITEM] drag for {item_id} unverified (diff={diff_str}, attempt {attempts}/3); "
+                        f"will retry next pass"
+                    )
+                    break
+
+        return equipped_now

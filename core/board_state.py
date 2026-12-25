@@ -66,8 +66,14 @@ from config.board_layout import (
     STAR_BRONZE_HIGH_2,
     STAR_BRONZE_LOW_1,
     STAR_BRONZE_LOW_2,
+    STAR_COOL_SILVER_HIGH,
+    STAR_COOL_SILVER_LOW,
     STAR_GOLD_HIGH,
     STAR_GOLD_LOW,
+    STAR_PEARL_HIGH_1,
+    STAR_PEARL_HIGH_2,
+    STAR_PEARL_LOW_1,
+    STAR_PEARL_LOW_2,
     STAR_SILVER_HIGH,
     STAR_SILVER_LOW,
     UNIT_PANEL_MIN_CORR,
@@ -538,6 +544,9 @@ class BoardReader:
                         if troop_name is not None:
                             best = f"troop_copy:{troop_name}"
 
+            # Legacy `templates/rewards/equipment.png` is a live capture of P.E.K.K.A's Sword
+            if best == "equipment":
+                best = "equipment_sword"
             options.append(best)
         return options
 
@@ -554,7 +563,7 @@ class BoardReader:
 
     @staticmethod
     def _classify_star(hsv_full, bar_x, bar_y, bar_h, is_enemy=False):
-        """Classify star level (1=bronze, 2=silver, 3=gold) from the badge left of a health bar.
+        """Classify star level (1=bronze, 2=silver, 3=gold, 4=pearl-platinum) from the badge left of a health bar.
 
         When `is_enemy=True`, keeps extra left margin (`6px` instead of `2px`) so
         anti-aliased orange-red border pixels from red enemy bars never bleed into
@@ -578,6 +587,27 @@ class BoardReader:
             return 3
         bronze = int((cv2.inRange(sp, (6, 110, 130), (17, 255, 255)) > 0).sum())
         silver = int((cv2.inRange(sp, STAR_SILVER_LOW, STAR_SILVER_HIGH) > 0).sum())
+
+        # 4* prismatic/pearl-ivory badge check in tight star box (excludes neighbor level box
+        # and equipped item glow to the left of the badge): live Season 12 Goblin 4* reads
+        # ~46-50 pearl px vs 0px on 2* silver badges.
+        tx0 = max(0, int(bar_x - 26 * scale))
+        ty0 = max(0, int(bar_y - 5 * scale))
+        ty1 = min(h_img, int(bar_y + bar_h + 2 * scale))
+        sp_tight = hsv_full[ty0:ty1, tx0:sx1]
+        if sp_tight.size > 0 and bronze < int(18 * area_scale):
+            pearl = int(
+                (
+                    (cv2.inRange(sp_tight, STAR_PEARL_LOW_1, STAR_PEARL_HIGH_1) > 0)
+                    | (cv2.inRange(sp_tight, STAR_PEARL_LOW_2, STAR_PEARL_HIGH_2) > 0)
+                ).sum()
+            )
+            cool_silver = int(
+                (cv2.inRange(sp_tight, STAR_COOL_SILVER_LOW, STAR_COOL_SILVER_HIGH) > 0).sum()
+            )
+            if pearl >= int(32 * area_scale) and pearl > cool_silver * 3:
+                return 4
+
         if is_enemy:
             # Clear silver badge dominance beats stray warm/skin pixels on enemy bars
             if silver >= int(48 * area_scale) and silver > bronze * 1.4:
@@ -806,14 +836,61 @@ class BoardReader:
         self_slot = max(range(4), key=lambda i: cyan_scores[i])
         if cyan_scores[self_slot] < int(2500 * scale_area):
             return None
+
+        # Cross-check each slot's HP bar strip (y=0.080..0.086): on live Season 12
+        # frames eliminated players keep colored skulls / bright-pink Ghost Round
+        # halos (mean_sat > 150!), but NEVER have a red or cyan HP bar (`bar_w == 0`).
+        # Only activate when our own slot shows a real cyan HP bar (keeps synthetic
+        # bar-less unit-test images backward-compatible).
+        hp_y0 = int(h * 0.080)
+        hp_y1 = max(hp_y0 + 3, int(h * 0.086))
+        if hp_y1 <= h:
+            hp_band = cv2.cvtColor(screen[hp_y0:hp_y1, :], cv2.COLOR_BGR2HSV)
+            bar_widths = []
+            self_cyan_w = 0
+            for i in range(4):
+                strip = hp_band[:, i * cw : (i + 1) * cw]
+                c_w = int((cv2.inRange(strip, (94, 95, 180), (106, 255, 255)).mean(axis=0) > 100).sum())
+                r_w = int(
+                    (
+                        (
+                            cv2.inRange(strip, (0, 120, 140), (10, 255, 255))
+                            | cv2.inRange(strip, (168, 120, 140), (180, 255, 255))
+                        ).mean(axis=0)
+                        > 100
+                    ).sum()
+                )
+                if i == self_slot:
+                    self_cyan_w = c_w
+                bar_widths.append(max(c_w, r_w))
+            if self_cyan_w >= 6:
+                for i in range(4):
+                    if i != self_slot and bar_widths[i] < 6 and i not in dead_slots:
+                        dead_slots.append(i)
+                dead_slots.sort()
+
         if self_slot in dead_slots:
             dead_slots.remove(self_slot)
 
         opp_candidates = [i for i in range(4) if i != self_slot and i not in dead_slots]
-        if not opp_candidates:
-            return None
-        opp_slot = max(opp_candidates, key=lambda i: pink_scores[i])
-        if pink_scores[opp_slot] < int(2200 * scale_area):
+        opp_slot = None
+        opp_is_ghost = False
+        if opp_candidates:
+            best_live = max(opp_candidates, key=lambda i: pink_scores[i])
+            if pink_scores[best_live] >= int(2200 * scale_area):
+                opp_slot = best_live
+
+        # Lot 2 (Neal 03:55, 18:46): when 3 players are alive (1 dead slot) and the
+        # bright pink next-opponent glow sits on the eliminated player, it is a Ghost Round!
+        if opp_slot is None and dead_slots:
+            dead_other = [i for i in dead_slots if i != self_slot]
+            if dead_other:
+                best_dead = max(dead_other, key=lambda i: pink_scores[i])
+                if pink_scores[best_dead] >= int(2200 * scale_area):
+                    opp_slot = best_dead
+                    opp_is_ghost = True
+
+        if opp_slot is None:
             return None
 
         cy = int(band_h * 0.48)
@@ -823,6 +900,7 @@ class BoardReader:
             "opp_slot": opp_slot,
             "opp_center": (opp_slot * cw + cw // 2, cy),
             "dead_slots": dead_slots,
+            "opp_is_ghost": opp_is_ghost,
         }
 
     def enemy_units_detected(self, screen):
@@ -914,6 +992,50 @@ class BoardReader:
         best_ratio, best_rank = max(scores, key=lambda x: x[0])
         return best_rank if best_ratio >= 0.22 else None
 
+    @staticmethod
+    def _normalize_ruler_name(name):
+        """Normalize skin variants from `templates/rulers/*.png` to canonical ruler IDs."""
+        if not name:
+            return None
+        low = str(name).strip().lower()
+        for prefix, canon in (
+            ("dagger_duchess", "dagger_duchess"),
+            ("spirit_empress", "empress"),
+            ("empress", "empress"),
+            ("elixir_loong", "elixir_loong"),
+            ("loong", "elixir_loong"),
+            ("royale_king", "royale_king"),
+            ("barbarian_king", "barbarian_king"),
+            ("goblin_queen", "goblin_queen"),
+            ("battle_machine", "battle_machine"),
+        ):
+            if low.startswith(prefix):
+                return canon
+        return low
+
+    def _identify_ruler_slot(self, screen, slot):
+        """Identify the ruler portrait in top-bar `slot` (0..3) using inner portrait crop + fallback."""
+        if screen is None or self._ruler_sift is None:
+            return None
+        h, w = screen.shape[:2]
+        cw = w // 4
+        if cw < 40:
+            return None
+        bh_inner = max(10, int(h * 0.085))
+        x0_in = slot * cw + int(cw * 0.12)
+        x1_in = (slot + 1) * cw - int(cw * 0.12)
+        inner = screen[int(bh_inner * 0.03) : int(bh_inner * 0.94), x0_in:x1_in]
+        if inner.size > 0:
+            name, _ = self._ruler_sift.identify(inner, min_inliers=11, min_corr=0.40)
+            if name:
+                return self._normalize_ruler_name(name)
+        band_h = max(10, int(h * 0.10))
+        crop = screen[0:band_h, slot * cw : (slot + 1) * cw]
+        if crop.size == 0:
+            return None
+        name, _ = self._ruler_sift.identify(crop, min_inliers=11, min_corr=0.40)
+        return self._normalize_ruler_name(name)
+
     def next_opponent_ruler(self, screen):
         """Identify our next opponent's ruler from the glowing pink top-bar portrait.
 
@@ -925,20 +1047,29 @@ class BoardReader:
         matchup = self.top_bar_matchup(screen)
         if not matchup:
             return None
-        h, w = screen.shape[:2]
-        band_h = max(10, int(h * 0.10))
-        cw = w // 4
-        slot = matchup["opp_slot"]
-        crop = screen[0:band_h, slot * cw : (slot + 1) * cw]
-        if crop.size == 0:
-            return None
-        name, _ = self._ruler_sift.identify(crop, min_inliers=9, min_corr=0.38)
-        if name is None:
-            return None
-        # Normalize skin variants like `dagger_duchess_classic` -> `dagger_duchess`
-        if name.startswith("dagger_duchess"):
-            return "dagger_duchess"
-        return name
+        return self._identify_ruler_slot(screen, matchup["opp_slot"])
+
+    def alive_opponent_rulers(self, screen):
+        """Identify all living opponents' rulers from the top player bar (0 taps).
+
+        Scans every non-self, non-dead slot against `templates/rulers/*.png`
+        and returns a tuple of canonical ruler IDs (e.g. `('empress', 'elixir_loong')`).
+        """
+        if screen is None or self._ruler_sift is None:
+            return ()
+        matchup = self.top_bar_matchup(screen)
+        if not matchup:
+            return ()
+        self_slot = matchup["self_slot"]
+        dead_slots = set(matchup.get("dead_slots") or ())
+        rulers = []
+        for slot in range(4):
+            if slot == self_slot or slot in dead_slots:
+                continue
+            canon = self._identify_ruler_slot(screen, slot)
+            if canon:
+                rulers.append(canon)
+        return tuple(rulers)
 
     def has_modifier_banner(self, screen):
         """True when the bright blue R1 match modifier card is visible in the arena center."""

@@ -48,8 +48,15 @@ class TurnSearchConfig:
     denial_min_round: int = 5
     denial_min_cost: int = 4
     denial_min_elixir_buffer: int = 2
+    # Lot 1 A/B hooks (default OFF until z >= 2.5 promotion)
+    denial_allow_key_3cost: bool = False
+    denial_allow_4star: bool = False
+    enable_2cost_4star_chase: bool = False
     # Keep high-odds 3* chase ahead of low-odds 3* chase (promoted by CMA-ES gen1)
     odds_tiebreak_weight: float = 10.0669
+
+
+KEY_3COST_DENIAL = frozenset({"pekka", "valkyrie", "musketeer", "magic_archer"})
 
 
 DEFAULT_SEARCH_CONFIG = TurnSearchConfig()
@@ -107,14 +114,38 @@ class TurnSearchPlanner(DeployPlanner):
             tracker.update_shop([c.name for c in cards])
         return tracker
 
-    def _is_dead_chase(self, name, state, tracker):
-        """True if buying a non-merging 3rd copy cannot reach 3* in the remaining pool."""
+    def _is_dead_chase(self, name, state, tracker, is_merge=False):
+        """True if buying a non-merging copy cannot reach the next star in the remaining pool.
+
+        A live UI green merge arrow (`is_merge=True`) proves an immediate star upgrade
+        is available right now, so it is NEVER a dead chase!
+        """
+        if is_merge:
+            return False
         if not self.search_config.enable_dead_copy_gate or tracker is None:
             return False
-        if state.copies.get(name, 0) != 2:
+        cur = state.copies.get(name, 0)
+        if cur != 2 and not (4 <= cur < 7 and self.search_config.enable_2cost_4star_chase):
             return False
         odds = tracker.next_star_odds(name, include_shop=True)
         return not odds["feasible"]
+
+    def _allow_4star_chase(self, name, state, tracker):
+        """Allow copies 5-7 strictly in R5+ on uncontested 2-cost core carries (exp_04)."""
+        if not self.search_config.enable_2cost_4star_chase or tracker is None:
+            return False
+        if state.round_num < 5 or unit_costs.get(name, 3) != 2:
+            return False
+        board_names = set(state.board_map.values())
+        eff_plan = state.effective_plan()
+        if (
+            name not in board_names
+            and name not in eff_plan
+            and _TIER_OF.get(name) not in ("S", "A")
+        ):
+            return False
+        odds = tracker.next_star_odds(name, include_shop=True)
+        return bool(odds["feasible"])
 
     def _merge_sort_key(self, card, state, tracker):
         """Rank keep-merges by instant spike (4*>3*>2*) then pool feasibility & value."""
@@ -180,7 +211,14 @@ class TurnSearchPlanner(DeployPlanner):
         best_card = None
         best_score = 0.0
         for c in affordable:
-            if c.cost < cfg.denial_min_cost or c.name in state.copies:
+            if c.name in state.copies:
+                continue
+            cost_ok = (
+                c.cost >= cfg.denial_min_cost
+                or (cfg.denial_allow_key_3cost and c.name in KEY_3COST_DENIAL)
+                or (cfg.denial_allow_4star and c.cost == 2)
+            )
+            if not cost_ok:
                 continue
             if self.weights.mid_game_reserve > 0 and not self.is_all_in(state):
                 if state.current_hp > self.weights.all_in_hp_threshold and (
@@ -188,7 +226,12 @@ class TurnSearchPlanner(DeployPlanner):
                 ):
                     continue
             sig = tracker.evaluate_denial(c.name)
-            if sig.denies_3star and sig.score > best_score:
+            blocks_spike = (
+                sig.denies_3star
+                or (cfg.denial_allow_4star and getattr(sig, "denies_4star", False))
+                or (c.name == "mini_pekka" and sig.score >= 3.0)
+            )
+            if blocks_spike and sig.score > best_score:
                 best_score = sig.score
                 best_card = c
         return best_card
@@ -252,11 +295,14 @@ class TurnSearchPlanner(DeployPlanner):
             return spear_merges[0], "spear_merge"
 
         # 2. Merges (core keeps vs dead-copy-gated 2->3 vs merge_sell)
-        #    Exclude already-3* troops at 4-6 copies (4* needs 8; 5th/6th clogs board).
+        #    Exclude already-3* troops at 4-6 copies unless selective 2-cost 4* chase is enabled.
         merges = [
             c for c in affordable
             if self._is_merge_candidate(c, state)
-            and not (4 <= state.copies.get(c.name, 0) < 7)
+            and (
+                not (4 <= state.copies.get(c.name, 0) < 7)
+                or self._allow_4star_chase(c.name, state, tracker)
+            )
         ]
         if merges:
             keep_merges = []
@@ -386,7 +432,10 @@ class TurnSearchPlanner(DeployPlanner):
     def _wanted_unaffordable_card(self, cards, elixir, state, pool_tracker=None):
         """Filter out dead-chase 3rd copies so play() never sells bench units for blocked cards."""
         tracker = self._sync_tracker(state, cards, pool_tracker=pool_tracker)
-        safe_cards = [c for c in cards if not self._is_dead_chase(c.name, state, tracker)]
+        safe_cards = [
+            c for c in cards
+            if not self._is_dead_chase(c.name, state, tracker, is_merge=c.is_merge)
+        ]
         return super()._wanted_unaffordable_card(safe_cards, elixir, state)
 
     def score_shop(self, cards, elixir, state, pool_tracker=None):
