@@ -24,6 +24,7 @@ from config.board_layout import (
     COST_BADGES,
     ELIXIR_RECT,
     HEALTH_BAR_TO_BODY_DY,
+    ITEM_TRAY_RECT,
     MERGE_ARROW_BADGES,
     MERGE_ARROW_HSV_HIGH,
     MERGE_ARROW_HSV_LOW,
@@ -562,7 +563,7 @@ class BoardReader:
         return best[1], best[2], best[3], best[4]
 
     @staticmethod
-    def _classify_star(hsv_full, bar_x, bar_y, bar_h, is_enemy=False):
+    def _classify_star(hsv_full, bar_x, bar_y, bar_h, is_enemy=False, scale=None):
         """Classify star level (1=bronze, 2=silver, 3=gold, 4=pearl-platinum) from the badge left of a health bar.
 
         When `is_enemy=True`, keeps extra left margin (`6px` instead of `2px`) so
@@ -570,7 +571,8 @@ class BoardReader:
         the bronze check and misclassify enemy `2*`/`3*` troops as `1*`.
         """
         h_img, w_img = hsv_full.shape[:2]
-        scale = w_img / 900.0
+        if scale is None:
+            scale = w_img / 900.0
         right_margin = 6 if is_enemy else 2
         sx0 = max(0, int(bar_x - 46 * scale))
         sx1 = max(sx0 + 1, min(w_img, int(bar_x - right_margin * scale)))
@@ -647,15 +649,25 @@ class BoardReader:
         """Find friendly cyan-blue health bars inside `rect` -> [(gx, gy, w, h, star)]."""
         if screen is None:
             return []
+        img_h, img_w = screen.shape[:2]
         x0, y0, x1, y1 = rect
-        roi = screen[y0:y1, x0:x1]
-        if roi.size == 0:
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(img_w, x1), min(img_h, y1)
+        if x1 <= x0 or y1 <= y0:
             return []
-        hsv_full = cv2.cvtColor(screen, cv2.COLOR_BGR2HSV)
-        hsv_roi = hsv_full[y0:y1, x0:x1]
+        scale = img_w / 900.0
+        # Convert only a tight padded ROI around `rect` (enough left/vertical margin for
+        # star badge classification) instead of full-frame 900x1600 BGR->HSV conversion!
+        pad_l = int(52 * scale) + 2
+        pad_v = int(16 * scale) + 2
+        px0 = max(0, x0 - pad_l)
+        py0 = max(0, y0 - pad_v)
+        px1 = min(img_w, x1)
+        py1 = min(img_h, y1 + pad_v)
+        hsv_pad = cv2.cvtColor(screen[py0:py1, px0:px1], cv2.COLOR_BGR2HSV)
+        hsv_roi = hsv_pad[y0 - py0 : y1 - py0, x0 - px0 : x1 - px0]
         mask = cv2.inRange(hsv_roi, (95, 140, 160), (112, 255, 255))
         count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-        scale = screen.shape[1] / 900.0
         min_w, max_w = int(32 * scale), int(95 * scale)
         min_h, max_h = max(3, int(4 * scale)), int(24 * scale)
         min_area = int(130 * scale * scale)
@@ -664,7 +676,9 @@ class BoardReader:
             x, y, w, h, area = stats[i]
             if min_w <= w <= max_w and min_h <= h <= max_h and area >= min_area:
                 gx, gy = x0 + x, y0 + y
-                star = self._classify_star(hsv_full, gx, gy, h)
+                star = self._classify_star(
+                    hsv_pad, gx - px0, gy - py0, h, scale=scale
+                )
                 bars.append((gx, gy, w, h, star))
         return bars
 
@@ -742,18 +756,30 @@ class BoardReader:
 
         Empty wooden planks read ~89-96% uniform warm brown wood in HSV; a troop
         sitting on the slot occludes the wood, letting the seller skip empty
-        slots in <1ms with zero ADB taps.
+        slots in <1ms with zero ADB taps. Masks out the overlapping floating
+        `ITEM_TRAY_RECT` corner on bench[0] so an unequipped item never spoofs
+        a phantom occupied bench slot.
         """
         if screen is None:
             return []
+        tx0, ty0, tx1, ty1 = ITEM_TRAY_RECT
         occupied = []
         for idx, (x0, y0, x1, y1) in enumerate(BENCH_SLOT_RECTS):
             roi = screen[y0:y1, x0:x1]
             if roi.size == 0:
                 continue
             hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-            wood = cv2.inRange(hsv, (6, 55, 110), (24, 175, 235))
-            if float((wood > 0).mean()) < wood_threshold:
+            wood = cv2.inRange(hsv, (6, 55, 110), (24, 175, 235)) > 0
+            # Exclude pixels overlapping ITEM_TRAY_RECT (23.5% bottom-right corner of bench[0])
+            ox0, oy0 = max(x0, tx0), max(y0, ty0)
+            ox1, oy1 = min(x1, tx1), min(y1, ty1)
+            if ox1 > ox0 and oy1 > oy0:
+                valid = np.ones(wood.shape, dtype=bool)
+                valid[oy0 - y0 : oy1 - y0, ox0 - x0 : ox1 - x0] = False
+                wood_ratio = float(wood[valid].mean()) if valid.any() else float(wood.mean())
+            else:
+                wood_ratio = float(wood.mean())
+            if wood_ratio < wood_threshold:
                 occupied.append(idx)
         return occupied
 
@@ -939,16 +965,23 @@ class BoardReader:
         if roi.size == 0:
             return []
 
-        hsv_full = cv2.cvtColor(screen, cv2.COLOR_BGR2HSV)
-        hsv_roi = hsv_full[y0:y1, x0:x1]
+        pad_l = int(52 * sx) + 2
+        pad_v = int(16 * sy) + 2
+        px0 = max(0, x0 - pad_l)
+        py0 = max(0, y0 - pad_v)
+        px1 = min(w, x1)
+        py1 = min(h, y1 + pad_v)
+        hsv_pad = cv2.cvtColor(screen[py0:py1, px0:px1], cv2.COLOR_BGR2HSV)
+        hsv_roi = hsv_pad[y0 - py0 : y1 - py0, x0 - px0 : x1 - px0]
         red1 = cv2.inRange(hsv_roi, (0, 145, 155), (8, 255, 255))
         red2 = cv2.inRange(hsv_roi, (170, 145, 155), (180, 255, 255))
         mask = red1 | red2
         count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
 
         min_w, max_w = int(32 * sx), int(90 * sx)
-        min_h, max_h = max(3, int(6 * sy)), int(18 * sy)
-        min_area = int(160 * sx * sy)
+        # Port VIS-02 fix (4px height, 130px area) to enemy bars so thin 5px ranged bars aren't missed
+        min_h, max_h = max(3, int(4 * sy)), int(18 * sy)
+        min_area = int(130 * sx * sy)
 
         units = []
         center_y = 890.0 * sy
@@ -963,7 +996,9 @@ class BoardReader:
             gx, gy = x0 + rx, y0 + ry
             cx = gx + rw // 2
             cy = gy + int(HEALTH_BAR_TO_BODY_DY * sy)
-            star = self._classify_star(hsv_full, gx, gy, rh, is_enemy=True)
+            star = self._classify_star(
+                hsv_pad, gx - px0, gy - py0, rh, is_enemy=True, scale=sx
+            )
             col = max(0, min(4, int((cx - grass_x0) / (grass_w / 5.0))))
             dist_from_mid = abs(cy - center_y)
             row = (

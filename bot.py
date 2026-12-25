@@ -843,9 +843,11 @@ class MergeTacticsBot:
             if self.game_logic.phase(f) != "battle":
                 return "phase_changed"
             el_now = self.image_processor.read_elixir(f, list(ELIXIR_RECT), force=True)
-            if el_now is not None and el_now != elixir:
+            # Only treat an elixir DROP as direct proof of a paid buy! An elixir INCREASE
+            # during battle comes from an orb/trait grant and must still confirm shop change.
+            if el_now is not None and eff_cost > 0 and el_now < elixir:
                 return ("elixir", el_now)
-            if eff_cost == 0 or card.is_merge:
+            if eff_cost == 0 or card.is_merge or (el_now is not None and el_now > elixir):
                 now_names = tuple(c.name for c in reader.shop_cards(f))
                 if now_names and now_names != before_names:
                     return ("shop", el_now)

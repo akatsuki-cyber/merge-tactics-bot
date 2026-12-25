@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-25 19:00",
+  "updated_at": "2026-12-25 23:30",
   "bugs": [
     {
       "id": "BRD-01",
@@ -37,8 +37,8 @@
       "symptom": "Le bot croit voir une troupe hors roster sur le plateau (ex. Bourreau à la place d'un Bandit 3★).",
       "occurrences": 6,
       "last_seen": "25/12 18:48",
-      "fix_summary": "Promotion 2-scans hors roster bloquée sur toutes les unités 3★+.",
-      "tech_ref": "core/state_grounding.py, core/yolo_vision.py"
+      "fix_summary": "Promotion 2-scans hors roster bloquée sur 3★+ ET en R4+ (conf < 0.85, allow_unowned_spawn câblé) + YOLO 68ms coupé par défaut + invariant auto_audit ONNX_BOARD_COVERAGE_LOW.",
+      "tech_ref": "core/state_grounding.py, core/yolo_vision.py, utils/auto_audit.py"
     },
     {
       "id": "SHP-01",
@@ -50,8 +50,8 @@
       "symptom": "Une troupe avec flèche verte (ex. Artificière ou Chevalier d'Or) est ignorée au profit d'une carte aléatoire.",
       "occurrences": 5,
       "last_seen": "25/12 18:48",
-      "fix_summary": "Flèche verte jamais bloquée par _is_dead_chase, étendue aux carries banc copies==4 jusqu'au Round 6.",
-      "tech_ref": "core/expectimax_planner.py, core/turn_search.py"
+      "fix_summary": "Flèche verte jamais bloquée par _is_dead_chase (Expectimax + TurnSearch), carries banc copies==4 (R<=6), et plafond MAX_DISTINCT_TROOPS dynamique (cap 7 sur +1 team_size / Elixir Loong).",
+      "tech_ref": "core/expectimax_planner.py, core/turn_search.py, core/strategy.py"
     },
     {
       "id": "SHP-03",
@@ -70,14 +70,14 @@
       "id": "VIS-04",
       "category": "vision",
       "category_label": "Vision & Étoiles",
-      "status": "open",
-      "severity": "P2",
+      "status": "to_test",
+      "severity": "P1",
       "title": "Sur-comptage occasionnel de +1 copie interne",
       "symptom": "Le bot surestime parfois de +1 le nombre de copies possédées (il s'en rend compte et se corrige tout seul ensuite).",
       "occurrences": 5,
       "last_seen": "25/12 18:48",
-      "fix_summary": "Sécurité 3* verify (4->3) fonctionnelle ; double-comptage sur retry shop à nettoyer en amont.",
-      "tech_ref": "core/strategy.py"
+      "fix_summary": "Pack P0 : 4 failles fermées (abort si élixir illisible/phase, garde hausse orbe, Lock B merges payants exacts selon ruler/merge_elixir, retry même slot + battle_shop drop strict).",
+      "tech_ref": "core/strategy.py, bot.py"
     },
     {
       "id": "NET-01",
@@ -115,8 +115,8 @@
       "symptom": "Un swap confond deux troupes (Princesse en première ligne) ou le 1er slot du banc est gêné par l'icône d'équipement.",
       "occurrences": 4,
       "last_seen": "25/12 18:48",
-      "fix_summary": "Garde 0.32s sur _swap_settled + resync 0-tap avant positionnement ; vérifier le 1er slot banc avec item.",
-      "tech_ref": "core/board_manager.py"
+      "fix_summary": "Garde 0.32s _swap_settled + masquage zone ITEM_TRAY_RECT dans occupied_bench_slots(bench[0]) + rafraîchissement frame frais après Step 3b avant resync 0-tap.",
+      "tech_ref": "core/board_manager.py, core/board_state.py"
     },
     {
       "id": "VIS-02",
@@ -258,7 +258,7 @@
       "symptom": "Quand la troupe équipée d'une épée/hache est vendue, l'objet revient en bas à gauche sans être ré-équipé.",
       "occurrences": 1,
       "last_seen": "25/12 18:48",
-      "fix_summary": "RunState.sold() ré-enfile automatiquement l'objet dans pending_items.",
+      "fix_summary": "RunState.sold() ré-enfile l'objet uniquement quand le vrai porteur plateau est vendu (ne ré-enfile plus sur vente d'un doublon 1★ du banc).",
       "tech_ref": "core/strategy.py:270"
     }
   ],

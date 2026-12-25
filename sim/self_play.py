@@ -168,8 +168,16 @@ def entry_to_configs(entry):
 def build_league_pool(hof_entries, max_hof_opponents=3, include_loong=False):
     pool = list(opponent_archetypes(include_loong=include_loong))
     for entry in hof_entries[-max_hof_opponents:]:
-        w, _, _ = entry_to_configs(entry)
-        pool.append(OpponentArchetype(f"hof_{entry['id']}", "royale_king", w))
+        w, s, p = entry_to_configs(entry)
+        pool.append(
+            OpponentArchetype(
+                f"hof_{entry['id']}",
+                "royale_king",
+                w,
+                search_config=s,
+                power_weights=p,
+            )
+        )
     return pool
 
 

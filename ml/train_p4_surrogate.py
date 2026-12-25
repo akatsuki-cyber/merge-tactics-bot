@@ -198,11 +198,18 @@ def _gelu_and_grad(x):
     return y, dy
 
 
-def _kmeans_prototypes(vecs, k=8, seed=42):
-    """Select `k` representative meta opponent prototypes via lightweight k-means++."""
+def _kmeans_prototypes(vecs, k=8, seed=42, return_weights=False):
+    """Select `k` real discrete exemplar opponent boards (k-medoids snapped from k-means++).
+
+    Unlike raw Euclidean k-means centroids (which average sparse discrete boards into
+    non-physical dense fractional vectors off the training manifold), snapping each
+    cluster to its nearest real exemplar guarantees every prototype is a genuine
+    valid board, paired with its empirical cluster frequency weight.
+    """
     n = vecs.shape[0]
     if n <= k:
-        return vecs.copy()
+        w = np.full(n, 1.0 / max(1, n), dtype=np.float32)
+        return (vecs.copy().astype(np.float32), w) if return_weights else vecs.copy().astype(np.float32)
     rng = np.random.default_rng(seed)
     idx = [int(rng.integers(0, n))]
     for _ in range(1, k):
@@ -211,6 +218,7 @@ def _kmeans_prototypes(vecs, k=8, seed=42):
         probs = d2 / max(1e-12, float(d2.sum()))
         idx.append(int(rng.choice(n, p=probs)))
     centers = vecs[idx].copy()
+    assign = np.zeros(n, dtype=np.int64)
     for _ in range(12):
         d2 = ((vecs[:, None, :] - centers[None, :, :]) ** 2).sum(axis=-1)
         assign = np.argmin(d2, axis=1)
@@ -218,7 +226,22 @@ def _kmeans_prototypes(vecs, k=8, seed=42):
             mask = assign == j
             if np.any(mask):
                 centers[j] = vecs[mask].mean(axis=0)
-    return centers.astype(np.float32)
+    # Snap each cluster center to its nearest real discrete exemplar board (on-manifold medoid)
+    medoids = np.empty_like(centers, dtype=np.float32)
+    weights = np.zeros(k, dtype=np.float32)
+    for j in range(k):
+        mask = assign == j
+        if np.any(mask):
+            members = vecs[mask]
+            best_i = int(np.argmin(((members - centers[j]) ** 2).sum(axis=1)))
+            medoids[j] = members[best_i]
+            weights[j] = float(members.shape[0])
+        else:
+            best_i = int(np.argmin(((vecs - centers[j]) ** 2).sum(axis=1)))
+            medoids[j] = vecs[best_i]
+            weights[j] = 1.0
+    weights /= max(1e-12, float(weights.sum()))
+    return (medoids, weights) if return_weights else medoids
 
 
 def train_surrogate(
@@ -262,13 +285,16 @@ def train_surrogate(
     split = int(n_raw * 0.85)
     tr_idx, va_idx = perm[:split], perm[split:]
 
-    # Build round-indexed meta opponent bank from training set (both A and B boards!)
+    # Build round-indexed meta opponent bank from training set (real discrete medoids + weights!)
     meta_bank = {}
+    meta_weights = {}
     for r in range(1, 9):
         mask = rnd[tr_idx] == r
         if np.sum(mask) >= 16:
             pool_r = np.concatenate([ea[tr_idx][mask], eb[tr_idx][mask]], axis=0)
-            meta_bank[r] = _kmeans_prototypes(pool_r, k=8, seed=100 + r)
+            meds, mw = _kmeans_prototypes(pool_r, k=8, seed=100 + r, return_weights=True)
+            meta_bank[r] = meds
+            meta_weights[r] = mw
 
     # Symmetry augmentation on training set: add both (A, B, y) and (B, A, 1-y)
     X_tr = np.concatenate(
@@ -376,6 +402,7 @@ def train_surrogate(
     surr.W1, surr.b1, surr.W2, surr.b2, surr.W3, surr.b3 = best_weights
     surr.x_mean, surr.x_std = x_mean, x_std
     surr.meta_bank = meta_bank
+    surr.meta_weights = meta_weights
     surr.ready = True
     surr.save(out_path)
 

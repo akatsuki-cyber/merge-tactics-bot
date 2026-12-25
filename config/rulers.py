@@ -124,6 +124,26 @@ RULERS = {
         enable_active_selling=True,
         enable_shop_cycling=True,
     ),
+    "elixir_loong": RulerProfile(
+        id="elixir_loong",
+        label="Elixir Loong (Dragon d'Élixir)",
+        # +1 team cap (up to 7) & +1 elixir/round, win-streak quest progression.
+        controlled_loss_rounds=0,
+        target_loss_bonuses=0,
+        loss_phase_max_buys_r1=14,
+        loss_phase_max_buys_r2=14,
+        loss_phase_r1_max_cost=5,
+        loss_phase_elixir_floor=0,
+        pivot_elixir_trigger=0,
+        mid_game_reserve=1,
+        late_game_round=5,
+        all_in_hp_threshold=4,
+        max_cycle_buys_per_round=5,
+        rich_high_cost_cycle_mid=8,
+        rich_high_cost_cycle_late=5,
+        enable_active_selling=True,
+        enable_shop_cycling=True,
+    ),
     "standard": RulerProfile(
         id="standard",
         label="Standard",
@@ -146,11 +166,13 @@ RULERS = {
 }
 
 DEFAULT_RULER = "royale_king"
+_RULER_ALIASES = {"empress": "spirit_empress"}
 
 
 def get_ruler(ruler_id=None):
     """Return the RulerProfile for `ruler_id`, defaulting to DEFAULT_RULER."""
     key = (ruler_id or DEFAULT_RULER).strip().lower()
+    key = _RULER_ALIASES.get(key, key)
     if key not in RULERS:
         valid = ", ".join(sorted(RULERS))
         raise ValueError(f"Unknown ruler '{ruler_id}'. Valid options: {valid}")

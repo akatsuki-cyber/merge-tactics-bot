@@ -107,25 +107,122 @@ class PlacementWeights:
 DEFAULT_PLACEMENT_WEIGHTS = PlacementWeights()
 
 
+_SIDE_BY_COL = ("left", "left", "center", "right", "right")
+_ASSASSIN_NAMES = frozenset(n for n, ts in TROOP_TRAITS.items() if "assassin" in ts)
+_BLASTER_NAMES = frozenset(n for n, ts in TROOP_TRAITS.items() if "blaster" in ts)
+_TANK_NAMES = frozenset(n for n, ts in TROOP_TRAITS.items() if "tank" in ts)
+_ROLE_CACHE = {n: troop_role(n) for n in TROOP_TRAITS}
+_ROLE_CACHE["trait_dummy"] = troop_role("trait_dummy")
+_SPECIAL_MICRO_UNITS = (
+    frozenset({"giant_skeleton", "giant", "boss_bandit", "musketeer", "archer_queen", "trait_dummy"})
+    | SHORT_RANGE_SHOOTERS
+    | ABILITY_BRUISERS
+    | MEAT_SHIELD_TANKS
+)
+
+
+def _fast_role(name):
+    r = _ROLE_CACHE.get(name)
+    if r is None:
+        r = troop_role(name)
+        _ROLE_CACHE[name] = r
+    return r
+
+
 def _is_assassin(name):
-    return "assassin" in TROOP_TRAITS.get(name, ())
+    return name in _ASSASSIN_NAMES
 
 
 def _is_blaster(name):
-    return "blaster" in TROOP_TRAITS.get(name, ())
+    return name in _BLASTER_NAMES
 
 
 def _hex_dist(p1, p2):
     """Chebyshev-adjusted grid distance (1 for immediate neighbors on 4x5 board)."""
-    return max(abs(p1[0] - p2[0]), abs(p1[1] - p2[1]))
+    dr = p1[0] - p2[0]
+    if dr < 0:
+        dr = -dr
+    dc = p1[1] - p2[1]
+    if dc < 0:
+        dc = -dc
+    return dr if dr >= dc else dc
 
 
 def _side_of_col(col):
+    if 0 <= col < COLS:
+        return _SIDE_BY_COL[col]
     if col <= 1:
         return "left"
     if col >= 3:
         return "right"
     return "center"
+
+
+def _compile_intel_ctx(scout_intel):
+    """Pre-extract invariant scouting sets once per `solve_placement()` call."""
+    intel = scout_intel or {}
+    heavy = intel.get("heavy_side")
+    back_side = intel.get("backline_side") or heavy
+    enemy_units = intel.get("enemy_units") or ()
+    has_aoe = False
+    has_pierce = False
+    has_assassin = False
+    enemy_gs_cols = set()
+    enemy_musk_cols = set()
+    enemy_fragile_cols = set()
+    enemy_burst_cols = set()
+    enemy_princess_cols = []
+    enemy_front_count = 0
+    if enemy_units:
+        for u in enemy_units:
+            if not isinstance(u, dict):
+                continue
+            unm = u.get("name")
+            if not unm:
+                continue
+            if unm in AOE_AND_PIERCE_THREATS:
+                has_aoe = True
+            if unm in LINE_PIERCE_THREATS:
+                has_pierce = True
+            if unm in _ASSASSIN_NAMES:
+                has_assassin = True
+            if _fast_role(unm) == "front":
+                enemy_front_count += 1
+            uc = u.get("col")
+            if uc is None:
+                continue
+            if unm == "giant_skeleton":
+                enemy_gs_cols.add(uc)
+            elif unm == "musketeer":
+                enemy_musk_cols.add(uc)
+            elif unm == "princess":
+                enemy_princess_cols.append(uc)
+            if unm in FRAGILE_SNIPE_TARGETS:
+                enemy_fragile_cols.add(uc)
+            if unm in HIGH_BURST_MELEE:
+                enemy_burst_cols.add(uc)
+    else:
+        has_aoe = intel.get("enemy_count", 0) >= 4
+    princess_bait_col = None
+    if enemy_princess_cols:
+        avg_p_col = sum(enemy_princess_cols) / len(enemy_princess_cols)
+        princess_bait_col = 0 if avg_p_col <= 2.0 else (COLS - 1)
+    lance_col = intel.get("enemy_legendary_lance_col")
+    return (
+        heavy,
+        back_side,
+        has_aoe,
+        has_pierce,
+        has_assassin,
+        bool(enemy_units),
+        frozenset(enemy_gs_cols),
+        frozenset(enemy_musk_cols),
+        frozenset(enemy_fragile_cols),
+        frozenset(enemy_burst_cols),
+        enemy_front_count,
+        princess_bait_col,
+        lance_col,
+    )
 
 
 def _detect_enemy_threats(scout_intel):
@@ -159,164 +256,168 @@ def score_layout(
     stars=None,
     scout_intel=None,
     weights=DEFAULT_PLACEMENT_WEIGHTS,
+    _ctx=None,
 ):
     """Score a `{(row, col): name}` board layout with tactical geometry & scouting."""
     if not layout:
         return 0.0
-    intel = scout_intel or {}
     star_map = stars or {}
-    heavy = intel.get("heavy_side")
-    back_side = intel.get("backline_side") or heavy
-    has_aoe, has_pierce, has_assassin = _detect_enemy_threats(intel)
+    (
+        heavy,
+        back_side,
+        has_aoe,
+        has_pierce,
+        has_assassin,
+        has_enemy_units,
+        enemy_gs_cols,
+        enemy_musk_cols,
+        enemy_fragile_cols,
+        enemy_burst_cols,
+        enemy_front_count,
+        princess_bait_col,
+        lance_col,
+    ) = _ctx if _ctx is not None else _compile_intel_ctx(scout_intel)
 
     score = 0.0
     front_positions = []
     back_positions = []
+    row0_meat_cols = []
+    our_tank_count = 0
+    has_any_dummy = False
+    unit_items = []
+    has_heavy_lr = heavy in ("left", "right")
+    opp_heavy = "right" if heavy == "left" else "left"
+    has_back_lr = back_side in ("left", "right")
+
+    w_front_row = weights.w_front_row
+    w_mid_row = weights.w_mid_row
+    w_back_row = weights.w_back_row
+    w_blaster_dist = weights.w_blaster_dist
+    w_mirror_heavy = weights.w_mirror_heavy
+    w_dodge_heavy = weights.w_dodge_heavy
+    w_corner_pocket = weights.w_corner_pocket
+    w_assassin_align = weights.w_assassin_align
+    w_aoe_cluster_pen = weights.w_aoe_cluster_pen
+    w_pierce_col_pen = weights.w_pierce_col_pen
+    w_carry_exposed_pen = weights.w_carry_exposed_pen
+    w_tank_back_pen = weights.w_tank_back_pen
+    w_shield_front = weights.w_shield_front
 
     for (r, c), name in layout.items():
-        role = troop_role(name)
+        role = _fast_role(name)
         st = float(star_map.get(name, 1))
         # Star weight scales tactical importance (3* carry matters far more than 1* filler!)
         imp = 0.75 + 0.55 * st
-        side = _side_of_col(c)
+        side = _SIDE_BY_COL[c] if 0 <= c < COLS else _side_of_col(c)
+        if name in _TANK_NAMES:
+            our_tank_count += 1
+        if r == 0 and name in MEAT_SHIELD_TANKS:
+            row0_meat_cols.append(c)
+        if name == "trait_dummy":
+            has_any_dummy = True
+        if (
+            name in _SPECIAL_MICRO_UNITS
+            or princess_bait_col is not None
+            or lance_col is not None
+        ):
+            unit_items.append((r, c, name, role, st, imp))
 
         if role == "front":
             front_positions.append((r, c, name, imp))
             if r == 0:
-                score += weights.w_front_row * imp
+                score += w_front_row * imp
             elif r == 1:
-                score += weights.w_front_row * 0.45 * imp
+                score += w_front_row * 0.45 * imp
             else:
-                score -= weights.w_tank_back_pen * (r - 1) * imp
+                score -= w_tank_back_pen * (r - 1) * imp
 
-            if heavy in ("left", "right"):
+            if has_heavy_lr:
                 if side == heavy:
-                    score += weights.w_mirror_heavy * imp
+                    score += w_mirror_heavy * imp
                 elif side == "center":
-                    score += weights.w_mirror_heavy * 0.35 * imp
+                    score += w_mirror_heavy * 0.35 * imp
 
         elif role == "mid":
             if r == 1:
-                score += weights.w_mid_row * imp
+                score += w_mid_row * imp
             elif r == 0:
-                score += weights.w_mid_row * 0.65 * imp
+                score += w_mid_row * 0.65 * imp
             elif r == 2:
-                score += weights.w_mid_row * 0.25 * imp
+                score += w_mid_row * 0.25 * imp
             else:
-                score -= weights.w_mid_row * 0.6 * imp
+                score -= w_mid_row * 0.6 * imp
 
         else:  # backline ranged carry / support
             back_positions.append((r, c, name, imp))
             if r == 3:
-                score += weights.w_back_row * imp
+                score += w_back_row * imp
             elif r == 2:
-                score += weights.w_back_row * 0.35 * imp
+                score += w_back_row * 0.35 * imp
             else:
-                score -= weights.w_carry_exposed_pen * (2 - r) * imp
+                score -= w_carry_exposed_pen * (2 - r) * imp
 
-            if _is_blaster(name):
-                score += weights.w_blaster_dist * r * imp
+            if name in _BLASTER_NAMES:
+                score += w_blaster_dist * r * imp
 
-            if c in (0, COLS - 1):
-                score += weights.w_corner_pocket * imp
-            elif has_assassin and r == 3 and c in (1, 3):
+            if c == 0 or c == COLS - 1:
+                score += w_corner_pocket * imp
+            elif has_assassin and r == 3 and (c == 1 or c == 3):
                 # Slight safety if tucked behind frontline against assassins
-                score += weights.w_corner_pocket * 0.5 * imp
+                score += w_corner_pocket * 0.5 * imp
 
-            if heavy in ("left", "right"):
-                opp_side = "right" if heavy == "left" else "left"
-                if side == opp_side:
-                    score += weights.w_dodge_heavy * imp
+            if has_heavy_lr:
+                if side == opp_heavy:
+                    score += w_dodge_heavy * imp
                 elif side == heavy:
-                    score -= weights.w_dodge_heavy * 0.45 * imp
+                    score -= w_dodge_heavy * 0.45 * imp
 
-        if _is_assassin(name):
-            if r in (0, 1):
+        if name in _ASSASSIN_NAMES:
+            if r <= 1:
                 score += 2.5 * imp
-            if back_side in ("left", "right") and side == back_side:
-                score += weights.w_assassin_align * imp
+            if has_back_lr and side == back_side:
+                score += w_assassin_align * imp
 
     # Anti-AoE / anti-splash spacing between ranged carries and between tanks
     aoe_mult = 1.0 if has_aoe else 0.35
-    for i in range(len(back_positions)):
+    aoe_pen = w_aoe_cluster_pen * aoe_mult
+    n_back = len(back_positions)
+    for i in range(n_back):
         r1, c1, _, imp1 = back_positions[i]
-        for j in range(i + 1, len(back_positions)):
+        for j in range(i + 1, n_back):
             r2, c2, _, imp2 = back_positions[j]
-            if _hex_dist((r1, c1), (r2, c2)) <= 1:
-                score -= weights.w_aoe_cluster_pen * aoe_mult * min(imp1, imp2)
+            if -1 <= (r1 - r2) <= 1 and -1 <= (c1 - c2) <= 1:
+                score -= aoe_pen * (imp1 if imp1 < imp2 else imp2)
 
-    for i in range(len(front_positions)):
+    front_aoe_pen = aoe_pen * 0.55
+    n_front = len(front_positions)
+    for i in range(n_front):
         r1, c1, _, imp1 = front_positions[i]
-        for j in range(i + 1, len(front_positions)):
+        for j in range(i + 1, n_front):
             r2, c2, _, imp2 = front_positions[j]
-            if _hex_dist((r1, c1), (r2, c2)) <= 1:
-                score -= weights.w_aoe_cluster_pen * 0.55 * aoe_mult * min(imp1, imp2)
+            if -1 <= (r1 - r2) <= 1 and -1 <= (c1 - c2) <= 1:
+                score -= front_aoe_pen * (imp1 if imp1 < imp2 else imp2)
 
     # Anti-line-pierce: avoid aligning our ranged carry directly behind our tank
-    pierce_mult = 1.2 if has_pierce else (0.45 if has_aoe else 0.15)
+    pierce_pen = w_pierce_col_pen * (1.2 if has_pierce else (0.45 if has_aoe else 0.15))
     for fr, fc, _, _ in front_positions:
         for br, bc, _, bimp in back_positions:
             if fc == bc and br > fr:
-                score -= weights.w_pierce_col_pen * pierce_mult * bimp
-            elif abs(fc - bc) == 1 and fr == 0 and br >= 2:
+                score -= pierce_pen * bimp
+            elif fr == 0 and br >= 2 and (fc - bc == 1 or bc - fc == 1):
                 # Diagonal cover protects carry without eating Magic Archer / Executioner pierce!
-                score += weights.w_shield_front * bimp
+                score += w_shield_front * bimp
 
     # Season 12 unit-specific micro-placement (Lot 1 + Lot 2 evidence)
-    enemy_units = intel.get("enemy_units") or ()
-    enemy_gs_cols = set()
-    enemy_musk_cols = set()
-    enemy_fragile_cols = set()
-    enemy_burst_cols = set()
-    enemy_princess_cols = []
-    enemy_front_count = 0
-    if enemy_units:
-        for u in enemy_units:
-            if not isinstance(u, dict):
-                continue
-            unm = u.get("name")
-            if not unm:
-                continue
-            if troop_role(unm) == "front":
-                enemy_front_count += 1
-            uc = u.get("col")
-            if uc is None:
-                continue
-            if unm == "giant_skeleton":
-                enemy_gs_cols.add(uc)
-            elif unm == "musketeer":
-                enemy_musk_cols.add(uc)
-            elif unm == "princess":
-                enemy_princess_cols.append(uc)
-            if unm in FRAGILE_SNIPE_TARGETS:
-                enemy_fragile_cols.add(uc)
-            if unm in HIGH_BURST_MELEE:
-                enemy_burst_cols.add(uc)
-    lance_col = intel.get("enemy_legendary_lance_col")
-    our_tank_count = sum(1 for nm in layout.values() if "tank" in TROOP_TRAITS.get(nm, ()))
-    row0_meat_cols = {
-        c for (r, c), nm in layout.items()
-        if r == 0 and nm in MEAT_SHIELD_TANKS
-    }
     has_meat_shield = bool(row0_meat_cols)
-    princess_bait_col = None
-    if enemy_princess_cols:
-        # Same-side row 3 corner is the farthest tile WITHIN enemy Princess's range
-        # so she locks onto the isolated bait while our carries stay safe on the opposite flank!
-        avg_p_col = sum(enemy_princess_cols) / len(enemy_princess_cols)
-        princess_bait_col = 0 if avg_p_col <= 2.0 else (COLS - 1)
     has_dummy_at_bait = (
         princess_bait_col is not None
         and layout.get((3, princess_bait_col)) == "trait_dummy"
     )
-    has_any_dummy = any(nm == "trait_dummy" for nm in layout.values()) if princess_bait_col is not None else False
 
-    for (r, c), name in layout.items():
-        st = float(star_map.get(name, 1))
-        imp = 0.75 + 0.55 * st
+    for r, c, name, role, st, imp in unit_items:
         if name == "giant_skeleton" and r == 0:
             # Exposed center point so death bomb detonates first into enemy frontline (Neal 13:32)
-            score += (3.5 if c in (1, 2, 3) else 1.5) * imp
+            score += (3.5 if 1 <= c <= 3 else 1.5) * imp
         elif name == "giant" and r == 0 and c in enemy_gs_cols:
             # Align Giant opposite enemy Giant Skeleton for knockback (Neal 20:37)
             score += 5.0 * imp
@@ -324,30 +425,29 @@ def score_layout(
             if our_tank_count >= 4 and c in enemy_musk_cols and r == 0:
                 # Under 4-Tank shield, soak Musketeer snipe lane at row 0 (Ricky 05:51)
                 score += 6.0 * imp
-            elif r in (1, 2):
+            elif r == 1 or r == 2:
                 # Offset ~2 tiles back to trigger insta-dash onto enemy backline (ReTaik 14:57)
                 score += 4.5 * imp
         elif name == "musketeer" and r == 2 and c in enemy_fragile_cols:
             # Step forward to row 2 to snipe opposite fragile carry directly (ReTaik 13:05)
             score += 5.5 * imp
-        elif name == "archer_queen" and front_positions and not has_assassin and enemy_units:
+        elif name == "archer_queen" and front_positions and not has_assassin and has_enemy_units:
             # Archer Queen multi-arrow range optimization (ReTaik 03:44):
             # When scouting reveals enemy layout (especially <=1 frontline tank or backliners),
             # step forward to row 2 (sheltered behind tanks) so all arrows hit multiple foes!
             if r == 2:
                 thin_front_bonus = 4.0 if enemy_front_count <= 1 else 1.0
-                score += (weights.w_back_row * 0.72 + thin_front_bonus) * imp
-            elif r == 1 and enemy_front_count <= 1 and any(abs(fc - c) <= 1 for _, fc, _, _ in front_positions):
+                score += (w_back_row * 0.72 + thin_front_bonus) * imp
+            elif r == 1 and enemy_front_count <= 1 and any(-1 <= (fc - c) <= 1 for _, fc, _, _ in front_positions):
                 # Compensate exposed penalty when sheltered behind frontline against pure-ranged comp
-                score += (weights.w_carry_exposed_pen * 0.85 + 3.0) * imp
+                score += (w_carry_exposed_pen * 0.85 + 3.0) * imp
         elif name in SHORT_RANGE_SHOOTERS and r == 2 and front_positions and not has_assassin and not has_aoe:
             # Short/medium-range shooters avoid 1-2s walk-up DPS loss from row 3 (ReTaik 05:42)
-            score += weights.w_back_row * 0.55 * imp
+            score += w_back_row * 0.55 * imp
 
         # Lot 2 — Protect Ability Bruisers behind pure meat-shields (ReTaik 00:07-03:42)
         if name in ABILITY_BRUISERS and has_meat_shield:
-            sheltered = any(abs(mc - c) <= 1 for mc in row0_meat_cols)
-            if r == 1 and sheltered:
+            if r == 1 and any(-1 <= (mc - c) <= 1 for mc in row0_meat_cols):
                 # Outweighs row 0 front bonus so Mega Knight / Goblin Machine / Bandit shelter behind tank!
                 score += 8.0 * imp
             elif r == 0 and c in enemy_burst_cols:
@@ -366,15 +466,15 @@ def score_layout(
                         for br, bc, bnm, _ in back_positions
                         if bnm != "trait_dummy"
                     )
-                    score += (weights.w_tank_back_pen * 2.4 + (11.0 if isolated else 3.0)) * imp
-            elif st <= 1.0 and troop_role(name) == "front" and r == 3 and c == princess_bait_col and not has_any_dummy:
+                    score += (w_tank_back_pen * 2.4 + (11.0 if isolated else 3.0)) * imp
+            elif st <= 1.0 and role == "front" and r == 3 and c == princess_bait_col and not has_any_dummy:
                 isolated = all(
                     _hex_dist((r, c), (br, bc)) >= 2
                     for br, bc, _, _ in back_positions
                 )
                 if isolated:
-                    score += (weights.w_tank_back_pen * 2.1 + 6.0) * imp
-            elif has_dummy_at_bait and troop_role(name) == "back" and _hex_dist((r, c), (3, princess_bait_col)) <= 1:
+                    score += (w_tank_back_pen * 2.1 + 6.0) * imp
+            elif has_dummy_at_bait and role == "back" and _hex_dist((r, c), (3, princess_bait_col)) <= 1:
                 score -= 6.0 * imp
 
         if lance_col is not None and c == lance_col:
@@ -590,11 +690,9 @@ def solve_placement(
     if not unit_list and current_map:
         unit_list = list(current_map.values())
 
-    _, _, has_ass = _detect_enemy_threats(scout_intel)
-    has_en_princess = any(
-        isinstance(u, dict) and u.get("name") == "princess"
-        for u in ((scout_intel or {}).get("enemy_units") or ())
-    )
+    intel_ctx = _compile_intel_ctx(scout_intel)
+    has_ass = intel_ctx[4]
+    has_en_princess = intel_ctx[11] is not None
     has_bruiser_and_meat = any(n in ABILITY_BRUISERS for n in unit_list) and any(
         n in MEAT_SHIELD_TANKS for n in unit_list
     )
@@ -613,12 +711,12 @@ def solve_placement(
         if key in seen:
             continue
         seen.add(key)
-        sc = score_layout(lay, stars=star_map, scout_intel=scout_intel, weights=weights)
+        sc = score_layout(lay, stars=star_map, scout_intel=scout_intel, weights=weights, _ctx=intel_ctx)
         candidates.append((sc, strat, lay))
 
     if current_map:
         # Also include current layout so we never force a lateral downgrade
-        cur_sc = score_layout(current_map, stars=star_map, scout_intel=scout_intel, weights=weights)
+        cur_sc = score_layout(current_map, stars=star_map, scout_intel=scout_intel, weights=weights, _ctx=intel_ctx)
         cur_key = tuple(sorted(current_map.items()))
         if cur_key not in seen:
             candidates.append((cur_sc, "keep_current", dict(current_map)))
@@ -629,29 +727,48 @@ def solve_placement(
     best_sc, best_strat, best_lay = candidates[0] if candidates else (0.0, "empty", {})
 
     # 1-ply local hill-climb on top candidate for carry/tank corner refinements
+    all_positions = tuple((r, c) for r in range(ROWS) for c in range(COLS))
     if best_lay and len(best_lay) >= 2:
         improved = True
         iters = 0
+        work_hill = dict(best_lay)
         while improved and iters < 3:
             improved = False
             iters += 1
-            best_local = (best_sc, best_lay)
-            occ_positions = list(best_lay.keys())
-            all_positions = [(r, c) for r in range(ROWS) for c in range(COLS)]
+            best_move = None  # (score, src, dst)
+            best_local_sc = best_sc
+            occ_positions = list(work_hill.keys())
             for src in occ_positions:
+                src_name = work_hill[src]
                 for dst in all_positions:
                     if dst == src:
                         continue
-                    trial = dict(best_lay)
-                    if dst in trial:
-                        trial[src], trial[dst] = trial[dst], trial[src]
+                    dst_name = work_hill.get(dst)
+                    # Avoid scoring identical occupied swap (src, dst) and (dst, src) twice
+                    if dst_name is not None and dst < src:
+                        continue
+                    if dst_name is not None:
+                        work_hill[src], work_hill[dst] = dst_name, src_name
                     else:
-                        trial[dst] = trial.pop(src)
-                    tsc = score_layout(trial, stars=star_map, scout_intel=scout_intel, weights=weights)
-                    if tsc > best_local[0] + 1e-6:
-                        best_local = (tsc, trial)
-            if best_local[0] > best_sc + 1e-6:
-                best_sc, best_lay = best_local
+                        del work_hill[src]
+                        work_hill[dst] = src_name
+                    tsc = score_layout(work_hill, stars=star_map, scout_intel=scout_intel, weights=weights, _ctx=intel_ctx)
+                    if dst_name is not None:
+                        work_hill[src], work_hill[dst] = src_name, dst_name
+                    else:
+                        del work_hill[dst]
+                        work_hill[src] = src_name
+                    if tsc > best_local_sc + 1e-6:
+                        best_local_sc = tsc
+                        best_move = (src, dst)
+            if best_move is not None:
+                src, dst = best_move
+                if dst in work_hill:
+                    work_hill[src], work_hill[dst] = work_hill[dst], work_hill[src]
+                else:
+                    work_hill[dst] = work_hill.pop(src)
+                best_sc = best_local_sc
+                best_lay = dict(work_hill)
                 best_strat = f"{best_strat}+refine"
                 improved = True
 
@@ -662,22 +779,34 @@ def solve_placement(
         best_sw_sc = cur_sc
         for _ in range(max_moves):
             best_step = None
-            all_positions = [(r, c) for r in range(ROWS) for c in range(COLS)]
             for src in list(work.keys()):
+                src_name = work[src]
                 for dst in all_positions:
                     if dst == src:
                         continue
-                    trial = dict(work)
-                    if dst in trial:
-                        trial[src], trial[dst] = trial[dst], trial[src]
+                    dst_name = work.get(dst)
+                    if dst_name is not None and dst < src:
+                        continue
+                    if dst_name is not None:
+                        work[src], work[dst] = dst_name, src_name
                     else:
-                        trial[dst] = trial.pop(src)
-                    tsc = score_layout(trial, stars=star_map, scout_intel=scout_intel, weights=weights)
+                        del work[src]
+                        work[dst] = src_name
+                    tsc = score_layout(work, stars=star_map, scout_intel=scout_intel, weights=weights, _ctx=intel_ctx)
+                    if dst_name is not None:
+                        work[src], work[dst] = src_name, dst_name
+                    else:
+                        del work[dst]
+                        work[src] = src_name
                     if tsc > best_sw_sc + 1.0 and (best_step is None or tsc > best_step[0]):
-                        best_step = (tsc, src, dst, trial)
+                        best_step = (tsc, src, dst)
             if best_step is None:
                 break
-            best_sw_sc, src, dst, work = best_step
+            best_sw_sc, src, dst = best_step
+            if dst in work:
+                work[src], work[dst] = work[dst], work[src]
+            else:
+                work[dst] = work.pop(src)
             swaps.append((src, dst))
 
     return {
@@ -698,6 +827,7 @@ def solve_placement(
 _STAR_HP = (1.0, 1.0, 1.78, 3.20, 5.75)
 _STAR_DMG = (1.0, 1.0, 1.75, 3.10, 5.50)
 
+# Synced with sim/tournament_lab.py TROOP_SPECS (29 Season 12 troops + trait_dummy)
 _UNIT_2D_PROFILE = {
     # 2 Elixir
     "archer":            (610.0,  78.0, 1.15, 4.5, "single"),
@@ -714,26 +844,26 @@ _UNIT_2D_PROFILE = {
     "giant_skeleton":   (1520.0, 115.0, 1.50, 1.4, "single"),
     "goblin_demolisher":(1040.0, 118.0, 1.35, 3.2, "splash"),
     "magic_archer":      (720.0,  92.0, 1.10, 5.0, "pierce"),
-    "musketeer":         (740.0, 116.0, 1.15, 4.6, "single"),
-    "pekka":            (1580.0, 210.0, 1.70, 1.4, "single"),
-    "royal_ghost":       (920.0, 126.0, 1.30, 1.4, "single"),
-    "valkyrie":         (1320.0, 114.0, 1.35, 1.6, "splash"),
+    "musketeer":         (984.0,  98.0, 1.10, 4.6, "single"),
+    "pekka":            (1396.0, 340.0, 2.30, 1.4, "single"),
+    "royal_ghost":       (860.0, 108.0, 1.60, 1.4, "single"),
+    "valkyrie":         (1354.0, 135.0, 1.40, 1.6, "splash"),
     # 4 Elixir
-    "bandit":            (980.0, 148.0, 1.10, 1.4, "single"),
-    "giant":            (1820.0, 108.0, 1.55, 1.4, "single"),
-    "goblin_machine":   (1460.0, 136.0, 1.35, 1.5, "splash"),
-    "mega_knight":      (1880.0, 138.0, 1.55, 1.6, "splash"),
-    "mini_pekka":       (1180.0, 225.0, 1.35, 1.4, "single"),
-    "princess":          (680.0, 112.0, 1.95, 5.6, "splash"),
-    "royal_giant":      (1520.0, 128.0, 1.55, 3.6, "single"),
-    "witch":             (820.0,  98.0, 1.30, 4.2, "splash"),
+    "bandit":           (1080.0, 162.0, 1.10, 1.4, "single"),
+    "giant":            (1820.0, 122.0, 1.65, 1.4, "single"),
+    "goblin_machine":   (1242.0, 112.0, 1.35, 1.5, "splash"),
+    "mega_knight":      (1655.0, 110.0, 1.66, 1.6, "splash"),
+    "mini_pekka":       (1120.0, 245.0, 1.55, 1.4, "single"),
+    "princess":          (661.0, 176.0, 2.10, 5.6, "splash"),
+    "royal_giant":      (1540.0, 148.0, 1.55, 3.6, "single"),
+    "witch":             (840.0,  98.0, 1.30, 4.2, "splash"),
     # 5 Elixir
-    "archer_queen":      (940.0, 152.0, 0.95, 4.8, "multi_arrow"),
-    "boss_bandit":      (1380.0, 178.0, 1.10, 1.5, "single"),
-    "golden_knight":    (1520.0, 156.0, 1.15, 1.4, "single"),
-    "skeleton_king":    (1760.0, 152.0, 1.45, 1.5, "splash"),
+    "archer_queen":      (906.0, 108.0, 1.15, 4.8, "multi_arrow"),
+    "boss_bandit":      (1580.0, 165.0, 1.25, 1.5, "single"),
+    "golden_knight":    (1280.0, 149.0, 1.15, 1.4, "single"),
+    "skeleton_king":    (1620.0, 150.0, 1.45, 1.5, "splash"),
     # Special arena objects
-    "trait_dummy":      (1200.0,   0.0, 2.00, 1.0, "single"),
+    "trait_dummy":       (950.0,   0.0, 2.00, 1.0, "single"),
 }
 
 
@@ -842,7 +972,13 @@ def simulate_layout_2d(our_layout, our_stars, enemy_layout, enemy_stars, dt=0.4,
             break
         frenzy = 1.65 if tick >= 35 else 1.0
 
-        for attackers, defenders in ((alive_o, alive_e), (alive_e, alive_o)):
+        # Alternate tick initiative every tick to eliminate deterministic player-first bias
+        sides = (
+            ((alive_o, alive_e), (alive_e, alive_o))
+            if (tick % 2 == 0)
+            else ((alive_e, alive_o), (alive_o, alive_e))
+        )
+        for attackers, defenders in sides:
             for u in attackers:
                 if u["hp"] <= 0:
                     continue
@@ -1018,15 +1154,20 @@ def solve_placement_sim(
     sim_ranked.sort(key=lambda x: -x[0])
 
     best_score, best_strat, best_lay, best_out = sim_ranked[0]
-    cur_sim_sc = None
+    cur_total_sc = None
     swaps = []
     if current_map:
-        cur_sim_sc = simulate_layout_2d(current_map, stars, enemy_layout, enemy_stars)["score"]
-        # Verify the ACTUAL layout reached after applying <= max_moves swaps so partial
-        # execution of a multi-swap target never degrades the 2D combat score!
-        best_exec = None  # (exec_score, strat, exec_lay, exec_out, exec_swaps)
+        cur_out = simulate_layout_2d(current_map, stars, enemy_layout, enemy_stars)
+        cur_sim_sc = cur_out["score"]
+        cur_total_sc = cur_sim_sc + 0.02 * score_layout(
+            current_map, stars=stars, scout_intel=scout_intel, weights=weights
+        )
+        # Verify the ACTUAL layout reached after applying <= max_moves swaps on the
+        # exact same composite objective (2D sim + geometric tiebreak) so partial
+        # execution never breaks Princess bait or tactical positioning for ~1% noise!
+        best_exec = None  # (exec_total_sc, strat, exec_lay, exec_out, exec_swaps)
         for cand_sc, cand_strat, cand_lay, _ in sim_ranked:
-            if cand_sc <= cur_sim_sc + 0.5:
+            if cand_sc <= cur_total_sc + 0.5:
                 continue
             cand_swaps = _extract_minimal_swaps(current_map, cand_lay, max_moves=max_moves)
             if not cand_swaps:
@@ -1040,18 +1181,30 @@ def solve_placement_sim(
                 else:
                     exec_lay[d_pos] = exec_lay.pop(s_pos)
             exec_out = simulate_layout_2d(exec_lay, stars, enemy_layout, enemy_stars)
-            exec_sc = exec_out["score"]
-            if exec_sc > cur_sim_sc + 0.5 and (best_exec is None or exec_sc > best_exec[0]):
-                best_exec = (exec_sc, cand_strat, exec_lay, exec_out, cand_swaps)
+            exec_total_sc = exec_out["score"] + 0.02 * score_layout(
+                exec_lay, stars=stars, scout_intel=scout_intel, weights=weights
+            )
+            if exec_total_sc > cur_total_sc + 0.5 and (
+                best_exec is None or exec_total_sc > best_exec[0]
+            ):
+                best_exec = (exec_total_sc, cand_strat, exec_lay, exec_out, cand_swaps)
         if best_exec is not None:
             best_score, best_strat, best_lay, best_out, swaps = best_exec
+        else:
+            best_score, best_strat, best_lay, best_out, swaps = (
+                cur_total_sc,
+                "keep_current",
+                dict(current_map),
+                cur_out,
+                [],
+            )
     return {
         "mode": "micro_sim_2d",
         "layout": best_lay,
         "score": best_score,
         "strategy": f"sim2d:{best_strat}",
         "sim_outcome": best_out,
-        "current_score": cur_sim_sc,
+        "current_score": cur_total_sc,
         "swaps": swaps,
         "candidates": [(sc, st, lay) for sc, st, lay, _ in sim_ranked[:5]],
     }

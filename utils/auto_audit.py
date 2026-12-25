@@ -58,6 +58,7 @@ _IMPACT_WEIGHT = {
     "SLOW_SELL_BOTTLENECK": 6.0,
     "DEAD_BENCH_ROTTING": 5.0,
     "BAD_ITEM_BEARER": 5.5,
+    "ONNX_BOARD_COVERAGE_LOW": 7.5,
     "STATE_COPIES_DRIFT": 4.0,
     "NET_OR_IDLE_STALL": 3.5,
 }
@@ -226,6 +227,9 @@ def audit_matches(
         net_or_idle_events = 0
         match_sells = 0
         match_0tap = 0
+        # Deduplication sets so FlightRecorder + rounds.jsonl never double-count the same round event
+        seen_slow_sell_rounds = set()
+        seen_green_arrow_rounds = set()
 
         # 1. Inspect FlightRecorder structured events first
         deploys_by_round_slot = defaultdict(int)
@@ -244,6 +248,7 @@ def audit_matches(
                     match_0tap += 1
                     zero_tap_sells += 1
                 if dur_ms >= 2000.0:
+                    seen_slow_sell_rounds.add(rnd)
                     _add(
                         "P1",
                         "SLOW_SELL_BOTTLENECK",
@@ -279,6 +284,7 @@ def audit_matches(
                         screenshot=shot,
                     )
                 elif code == "skipped_green_arrow":
+                    seen_green_arrow_rounds.add(rnd)
                     _add(
                         "P0",
                         "MISSED_GREEN_ARROW",
@@ -315,19 +321,33 @@ def audit_matches(
                         screenshot=shot,
                     )
                 elif code == "slow_sell":
-                    _add(
-                        "P1",
-                        "SLOW_SELL_BOTTLENECK",
-                        mid,
-                        rnd,
-                        f"Slow sell: {detail}",
-                        screenshot=shot,
-                    )
+                    if rnd not in seen_slow_sell_rounds:
+                        seen_slow_sell_rounds.add(rnd)
+                        _add(
+                            "P1",
+                            "SLOW_SELL_BOTTLENECK",
+                            mid,
+                            rnd,
+                            f"Slow sell: {detail}",
+                            screenshot=shot,
+                        )
 
             elif kind == "snapshot" and pl.get("tag") == "end":
                 bmap = pl.get("board_map") or {}
                 onnx_b = pl.get("onnx_board") or []
                 shot = pl.get("path")
+                # Check ONNX board coverage collapse (e.g. 0-1/6 board units recognized!)
+                real_mapped = [v for v in bmap.values() if v and v != "trait_dummy"]
+                crop_hits = [u for u in onnx_b if u.get("source") != "yolo"]
+                if rnd >= 2 and len(real_mapped) >= 3 and len(crop_hits) < (0.5 * len(real_mapped)):
+                    _add(
+                        "P1",
+                        "ONNX_BOARD_COVERAGE_LOW",
+                        mid,
+                        rnd,
+                        f"ONNX board coverage collapse: {len(crop_hits)}/{len(real_mapped)} mapped troops recognized on end frame",
+                        screenshot=shot,
+                    )
                 # Check ONNX vs board_map drift on final pre-battle frame
                 drifts = []
                 for u in onnx_b:
@@ -357,34 +377,38 @@ def audit_matches(
             end_shot = _pick_frame(fl, rnd, ("end", "start"))
 
             # Invariant 1: MISSED_GREEN_ARROW (affordable green arrow skipped for non-merge!)
-            for step in rec.get("decision_trace") or ():
-                step_elx = step.get("elixir")
-                if step_elx is None:
-                    continue
-                chosen = step.get("choice")
-                tag = str(step.get("tag") or "")
-                shop = step.get("shop") or ()
-                if tag in ("merge", "spear_merge"):
-                    continue
-                for entry in shop:
-                    if not isinstance(entry, (list, tuple)) or len(entry) < 3:
+            if rnd not in seen_green_arrow_rounds:
+                for step in rec.get("decision_trace") or ():
+                    step_elx = step.get("elixir")
+                    if step_elx is None:
                         continue
-                    cname, ccost, cis_merge = entry[0], int(entry[1]), bool(entry[2])
-                    if (
-                        cis_merge
-                        and _TIER_OF.get(cname, "C") != "D"
-                        and cname != "spear_goblin"
-                        and ccost <= int(step_elx)
-                        and chosen != cname
-                    ):
-                        _add(
-                            "P0",
-                            "MISSED_GREEN_ARROW",
-                            mid,
-                            rnd,
-                            f"Affordable green arrow {cname} (cost={ccost}, elx={step_elx}) skipped for {chosen} [{tag}]",
-                            screenshot=_pick_frame(fl, rnd, ("skipped_green_arrow", "start", "end")),
-                        )
+                    chosen = step.get("choice")
+                    tag = str(step.get("tag") or "")
+                    shop = step.get("shop") or ()
+                    if tag in ("merge", "spear_merge"):
+                        continue
+                    for entry in shop:
+                        if not isinstance(entry, (list, tuple)) or len(entry) < 3:
+                            continue
+                        cname, ccost, cis_merge = entry[0], int(entry[1]), bool(entry[2])
+                        if (
+                            cis_merge
+                            and _TIER_OF.get(cname, "C") != "D"
+                            and cname != "spear_goblin"
+                            and ccost <= int(step_elx)
+                            and chosen != cname
+                        ):
+                            seen_green_arrow_rounds.add(rnd)
+                            _add(
+                                "P0",
+                                "MISSED_GREEN_ARROW",
+                                mid,
+                                rnd,
+                                f"Affordable green arrow {cname} (cost={ccost}, elx={step_elx}) skipped for {chosen} [{tag}]",
+                                screenshot=_pick_frame(fl, rnd, ("skipped_green_arrow", "start", "end")),
+                            )
+                            break
+                    if rnd in seen_green_arrow_rounds:
                         break
 
             # Invariant 3: RANGED_ON_FRONTLINE
