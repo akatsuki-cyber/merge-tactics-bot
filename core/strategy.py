@@ -271,10 +271,15 @@ class RunState:
         # If the sold troop was carrying an equipped item (e.g. equipment_sword on
         # boss_bandit in R5), Merge Tactics returns that item to the floating tray
         # -> re-queue it so BoardManager immediately re-equips it on another carry!
+        # Guard: if we only sold a 1* bench spare while a 2*/3* copy of `name`
+        # still sits on the board, the board bearer still holds the item (do NOT re-queue!).
+        still_has_board_bearer = (
+            self.copies.get(name, 0) >= 2 and name in self.board_map.values()
+        )
         if getattr(self, "equipped_items", None):
             remaining_eq = []
             for item_id, bearer in self.equipped_items:
-                if bearer == name and not keep_3star:
+                if bearer == name and not keep_3star and not still_has_board_bearer:
                     if item_id not in self.pending_items:
                         self.pending_items.append(item_id)
                         self.item_equip_attempts.pop(item_id, None)
@@ -528,6 +533,19 @@ class DeployPlanner:
             if m4 != 1.0
             else thresholds_completed(active, card.name)
         )
+        # Barbarian King grants innate +1 Clan -> account for shifted Clan thresholds (1->2, 3->4, 5->6)!
+        if (
+            getattr(self.ruler, "id", "") == "barbarian_king"
+            and card.name not in active
+            and "clan" in TROOP_TRAITS.get(card.name, ())
+        ):
+            clan_now = trait_counts(active).get("clan", 0)
+            # Without +1 innate, odd counts (1, 3, 5) scored a threshold; with +1 innate,
+            # even counts (0, 2, 4) complete the real threshold (2, 4, 6) instead!
+            if clan_now in (0, 2, 4):
+                completed += m4 if clan_now == 2 else (max(m4, 1.5) if clan_now == 4 else 1.0)
+            elif clan_now in (1, 3, 5):
+                completed = max(0.0, completed - (m4 if clan_now == 3 else (max(m4, 1.5) if clan_now == 5 else 1.0)))
         carry_links = shared_traits_with(carries, card.name)
         board_links = shared_traits_with(active, card.name)
         if _TIER_OF.get(card.name) == "D":
@@ -573,6 +591,19 @@ class DeployPlanner:
             + w.w_tier * tier_pts
             + cost_term
         )
+
+    def _team_cap(self, state):
+        """Current arena team size cap respecting `+1 team_size` quest and Elixir Loong."""
+        cap = min(6, state.round_num + 1) + (
+            1 if getattr(state, "has_extra_team_size", False) else 0
+        )
+        if getattr(self.ruler, "id", "") == "elixir_loong":
+            cap += 1
+        return cap
+
+    def _max_distinct_troops(self, state):
+        """Dynamic distinct-troop cap respecting `+1 team_size` quests and Elixir Loong (cap 7)."""
+        return max(MAX_DISTINCT_TROOPS, self._team_cap(state))
 
     def _is_merge_candidate(self, card, state):
         """True if buying `card` merges with a troop on board or bench."""
@@ -788,11 +819,12 @@ class DeployPlanner:
                 )
                 if is_weak_isolated:
                     continue
+                max_distinct = self._max_distinct_troops(state)
                 if (
                     already_2star
                     or state.is_protected(c.name)
                     or c.name in state.plan
-                    or len(active) < MAX_DISTINCT_TROOPS
+                    or len(active) < max_distinct
                     or shared_traits_with(active, c.name) > 0
                     or tier in ("S", "A")
                 ):
@@ -835,7 +867,8 @@ class DeployPlanner:
         #     Allowed even at 6 kinds if we have an isolated 1* we can pivot out,
         #     but in R4+ with a full 6-unit comp skip off-plan Tier C 1* bench clutter
         #     unless it's in `state.plan`, Tier S/A/B, or hits a major synergy spike (`comp >= 2`).
-        late_full_comp = (state.round_num >= 4 and len(active) >= MAX_DISTINCT_TROOPS)
+        max_distinct = self._max_distinct_troops(state)
+        late_full_comp = (state.round_num >= 4 and len(active) >= max_distinct)
         synergy_cards = [
             (sc, comp, c) for sc, comp, c in scored
             if comp > 0
@@ -848,14 +881,14 @@ class DeployPlanner:
             )
         ]
         if synergy_cards and (
-            len(active) < MAX_DISTINCT_TROOPS
+            len(active) < max_distinct
             or any(not state.is_protected(n) for n in active)
         ):
             synergy_cards.sort(key=lambda x: (-x[1], -x[0], x[2].cost))
             return synergy_cards[0][2], "synergy"
 
-        # 3b. Fill open roster slots (< 6 kinds) with the strongest synergistic troop
-        if len(active) < MAX_DISTINCT_TROOPS:
+        # 3b. Fill open roster slots (< max_distinct kinds) with the strongest synergistic troop
+        if len(active) < max_distinct:
             viable = [
                 (sc, c) for sc, _, c in scored
                 if sc >= self.weights.min_new_score and (c.name in TARGET_COMP or sc >= 6.0)
@@ -909,9 +942,7 @@ class DeployPlanner:
 
             # Unblock dead all-4/5-cost shops when rich, All-In, OR under-fielded
             # (empty board slot: never sit on 7 elixir fighting 2v3 on R2/R3!).
-            team_cap_est = min(6, state.round_num + 1) + (
-                1 if getattr(state, "has_extra_team_size", False) else 0
-            )
+            team_cap_est = self._team_cap(state)
             if state.current_hp <= w.all_in_hp_threshold or mod.sell_next_round_elixir > 0:
                 rich_floor = 4
             elif len(active) < team_cap_est:
@@ -1277,7 +1308,10 @@ class DeployPlanner:
         pass_start = time.time()
         cached_cards = None
 
-        for _ in range(max_buys):
+        max_iters = max(max_buys * 2, 32)
+        for _ in range(max_iters):
+            if len(bought) >= max_buys:
+                break
             if screen is None or elixir is None:
                 reason = "no_elixir"
                 break
@@ -1388,9 +1422,7 @@ class DeployPlanner:
                         max_bench_star = max((u.star for u in bench_u), default=0)
                         if max_bench_star >= 2:
                             board_u = self.reader.board_units(screen)
-                            team_cap = min(6, state.round_num + 1) + (
-                                1 if state.has_extra_team_size else 0
-                            )
+                            team_cap = self._team_cap(state)
                             visual_cap = team_cap + getattr(state, "num_dummies", 0)
                             open_slots = (
                                 0
@@ -1655,9 +1687,7 @@ class DeployPlanner:
                             shop_names = {c.name for c in cards}
                             liq_pref = set()
                             if hasattr(self, "choose_bench_liquidation"):
-                                team_cap_now = min(6, state.round_num + 1) + (
-                                    1 if state.has_extra_team_size else 0
-                                )
+                                team_cap_now = self._team_cap(state)
                                 liq_target = self.choose_bench_liquidation(
                                     state.copies, state, cards, elixir, team_cap=team_cap_now
                                 )
@@ -1743,9 +1773,7 @@ class DeployPlanner:
                 and len(occ_before) >= len(BENCH_CELLS)
                 and needs_bench_slot
             ):
-                team_cap_now = min(6, state.round_num + 1) + (
-                    1 if state.has_extra_team_size else 0
-                )
+                team_cap_now = self._team_cap(state)
                 visual_board_cap = team_cap_now + max(
                     0, int(getattr(state, "num_dummies", 0))
                 )
@@ -1961,16 +1989,57 @@ class DeployPlanner:
                 state.modifier = None
                 eff_cost = choice.cost
 
+            # VIS-04 Hole 1: Never credit a phantom buy if combat started mid-tap or
+            # elixir became unreadable on a non-free purchase!
+            if not dry_run and buy_ev and buy_ev[0] == "phase":
+                reason = "battle_started"
+                break
+            if (
+                not dry_run
+                and read is None
+                and not (eff_cost == 0 and buy_ev and buy_ev[0] == "free_ok")
+            ):
+                logger.warning(
+                    f"[SHOP] elixir unreadable after tapping [{tag}] {choice.name}; "
+                    f"aborting unconfirmed buy (VIS-04 guard)"
+                )
+                reason = "no_elixir"
+                break
+
+            # VIS-04 Hole 2: If an orb or Royal Commission increased elixir mid-tap
+            # (`read > elixir_before`), verify the exact card isn't still sitting unbought
+            # in the shop with an unchanged bench before crediting `state.buy()`!
+            if (
+                not dry_run
+                and eff_cost > 0
+                and read is not None
+                and read > elixir_before
+            ):
+                fresh_cards_inc = self.reader.shop_cards(screen)
+                still_same_slot = any(
+                    c.name == choice.name
+                    and c.cost == choice.cost
+                    and (c.center == choice.center or not choice.center)
+                    for c in fresh_cards_inc
+                )
+                if still_same_slot and set(self.reader.occupied_bench_slots(screen)) == occ_before:
+                    logger.info(
+                        f"[SHOP] elixir rose mid-tap ({elixir_before}->{read}) while "
+                        f"{choice.name} stayed in shop; skipping unconfirmed buy"
+                    )
+                    elixir = read
+                    continue
+
             # Check if buy failed due to full bench vs slow UI / ignored tap.
-            # Only check when read == elixir_before (if read > elixir_before,
-            # Royal Commission or an orb just added elixir mid-tap!).
             if (
                 read is not None
                 and read == elixir_before
                 and not (eff_cost == 0 and buy_ev and buy_ev[0] == "free_ok")
             ):
                 still_offered = any(
-                    c.name == choice.name and c.cost == choice.cost
+                    c.name == choice.name
+                    and c.cost == choice.cost
+                    and (c.center == choice.center or not choice.center)
                     for c in self.reader.shop_cards(screen)
                 )
                 if still_offered and not is_fast_transport(self.adb):
@@ -1984,18 +2053,26 @@ class DeployPlanner:
                         if read is not None:
                             state.observe_elixir(read, self.ruler.loss_bonus_delta_min)
                         still_offered = any(
-                            c.name == choice.name and c.cost == choice.cost
+                            c.name == choice.name
+                            and c.cost == choice.cost
+                            and (c.center == choice.center or not choice.center)
                             for c in self.reader.shop_cards(screen)
                         )
                 # Lock B (anti-phantom double-buy guard): if elixir did NOT change on a
-                # paid buy AND the card already vanished from the shop AND bench slots did
-                # not change (and not a merge), the tap landed mid-refresh on a stale shop!
+                # paid buy (including paid merges whose eff_cost strictly exceeds the
+                # merge refund under the active ruler/quest!) AND the card vanished AND
+                # bench slots did not change, the tap landed mid-refresh on a stale shop!
+                merge_refund = (
+                    1
+                    + (1 if getattr(self.ruler, "id", "") == "spirit_empress" else 0)
+                    + (1 if "merge_elixir" in getattr(state, "rewards_taken", ()) else 0)
+                )
                 if (
                     eff_cost > 0
                     and read is not None
                     and read == elixir_before
                     and not still_offered
-                    and not choice.is_merge
+                    and not (choice.is_merge and eff_cost <= merge_refund)
                     and set(self.reader.occupied_bench_slots(screen)) == occ_before
                 ):
                     logger.info(
@@ -2024,6 +2101,9 @@ class DeployPlanner:
                                 min_wait_s=0.08,
                                 after_ts=t_retry,
                             )
+                            if buy_ev and buy_ev[0] == "phase":
+                                reason = "battle_started"
+                                break
                             read = (
                                 buy_ev[1]
                                 if (buy_ev and buy_ev[0] == "elixir")
@@ -2032,13 +2112,16 @@ class DeployPlanner:
                         else:
                             screen = self.adb.tap_and_screenshot(*choice.center, wait_s=0.24)
                             read = self._read_elixir(screen)
-                        if read is not None:
-                            state.observe_elixir(read, self.ruler.loss_bonus_delta_min)
+                        if read is None:
+                            reason = "no_elixir"
+                            break
+                        state.observe_elixir(read, self.ruler.loss_bonus_delta_min)
                         still_offered = (
-                            read is not None
-                            and read == elixir_before
+                            read == elixir_before
                             and any(
-                                c.name == choice.name and c.cost == choice.cost
+                                c.name == choice.name
+                                and c.cost == choice.cost
+                                and (c.center == choice.center or not choice.center)
                                 for c in self.reader.shop_cards(screen)
                             )
                         )
@@ -2054,9 +2137,7 @@ class DeployPlanner:
                                 break
 
                     if read is not None and read == elixir_before and still_offered:
-                        team_cap_now = min(6, state.round_num + 1) + (
-                            1 if state.has_extra_team_size else 0
-                        )
+                        team_cap_now = self._team_cap(state)
                         visual_board_cap = team_cap_now + max(
                             0, int(getattr(state, "num_dummies", 0))
                         )

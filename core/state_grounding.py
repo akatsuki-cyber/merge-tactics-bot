@@ -98,8 +98,8 @@ def reconcile_state_with_perception(
 
     allow_unowned_spawn = (
         is_pandora_pre
-        or getattr(state, "modifier", None) == "orbes_por_doquier"
-        or state.round_num <= 2
+        or getattr(state, "modifier", None) in ("orbes_por_doquier", "youre_mine")
+        or state.round_num <= 3
     )
     for u in raw_board:
         if (
@@ -109,10 +109,14 @@ def reconcile_state_with_perception(
             or u.confidence < 0.60
         ):
             continue
-        # Unowned troops can spawn from gold orbs / Pandora as 1*/2*, NEVER as a 3*+!
-        # Blocking unowned 3*+ prevents misreading a real 3* (e.g. bandit 3* -> executioner 0.75).
-        if known_roster and u.name not in known_roster and not is_pandora_pre and getattr(u, "star", 1) >= 3:
-            continue
+        if known_roster and u.name not in known_roster and not is_pandora_pre:
+            # Unowned troops can spawn from gold orbs / Pandora as 1*/2*, NEVER as a 3*+!
+            if getattr(u, "star", 1) >= 3:
+                continue
+            # Outside R1-R3 or orb/Pandora modifiers, block medium-confidence unowned
+            # hallucinations (e.g. R5/R6 executioner at 0.71) unless confidence >= 0.85.
+            if not allow_unowned_spawn and u.confidence < 0.85:
+                continue
         pos = (u.row, u.col)
         if pos in state.board_map:
             pending_ground.pop(pos, None)

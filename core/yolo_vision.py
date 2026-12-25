@@ -476,8 +476,14 @@ class ZeroTapPerception:
     def enabled(self):
         return bool(self.crop_classifier.ready or self.yolo_detector.ready)
 
-    def perceive_own(self, screen, reader):
-        """Identify all friendly board + bench troops in 0 taps (`< 10 ms`)."""
+    def perceive_own(self, screen, reader, use_yolo=None):
+        """Identify all friendly board + bench troops in 0 taps (`< 2 ms` via crop classifier).
+
+        By default (`use_yolo=None`), skips the ~68 ms full-frame YOLO pass whenever
+        `crop_classifier` is ready because every downstream consumer (grounding,
+        0-tap selling, pre-position resync) filters out `source == "yolo"`.
+        Pass `use_yolo=True` to force YOLO fusion explicitly.
+        """
         if not self.enabled or screen is None or reader is None:
             return {"board": [], "bench": []}
 
@@ -494,7 +500,12 @@ class ZeroTapPerception:
                 if pu.slot_idx is not None:
                     bench_by_slot[pu.slot_idx] = pu
 
-        if self.yolo_detector.ready:
+        run_yolo = (
+            bool(use_yolo)
+            if use_yolo is not None
+            else (not self.crop_classifier.ready)
+        )
+        if run_yolo and self.yolo_detector.ready:
             occ_bench = (
                 set(reader.occupied_bench_slots(screen))
                 if hasattr(reader, "occupied_bench_slots")

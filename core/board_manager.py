@@ -668,7 +668,11 @@ class BoardManager:
         # `board_map` hexes still visually non-empty (protects an occluded 3* Dark
         # Prince while ensuring orbs/shadows on UNMAPPED empty hexes NEVER fake a
         # full board and leave us fighting 4v6 / 5v6!).
-        team_cap = min(6, state.round_num + 1) + (1 if state.has_extra_team_size else 0)
+        team_cap = (
+            min(6, state.round_num + 1)
+            + (1 if state.has_extra_team_size else 0)
+            + (1 if getattr(state, "ruler_id", "") == "elixir_loong" else 0)
+        )
         # Trait Dummies stand on the arena with a friendly health bar WITHOUT
         # consuming a real troop slot -> add `state.num_dummies` to visual cap!
         visual_board_cap = team_cap + getattr(state, "num_dummies", 0)
@@ -1303,12 +1307,24 @@ class BoardManager:
                             for nm in dict.fromkeys(state.board_map.values())
                             if nm != "trait_dummy"
                         ]
-                        embs = [encode_team(cur_team, rounds_lost=state.loss_bonuses)]
+                        raw_rid_b = getattr(state, "ruler_id", "royale_king") or "royale_king"
+                        r_id_b = "empress" if raw_rid_b == "spirit_empress" else (
+                            raw_rid_b if raw_rid_b in ("royale_king", "barbarian_king", "empress") else "royale_king"
+                        )
+                        enc_kw = dict(
+                            ruler_type=r_id_b,
+                            rounds_lost=state.loss_bonuses,
+                            extra_traits=getattr(state, "extra_traits", None),
+                            num_equipments=len(getattr(state, "equipped_items", ()) or ()),
+                            num_dummies=int(getattr(state, "num_dummies", 0)),
+                            undead_kos=int(getattr(state, "undead_kos", 0)),
+                        )
+                        embs = [encode_team(cur_team, **enc_kw)]
                         for idx_rep in range(len(cur_team)):
                             if cur_team[idx_rep][1] <= eff_b_star:
                                 alt = list(cur_team)
                                 alt[idx_rep] = (name, eff_b_star)
-                                embs.append(encode_team(alt, rounds_lost=state.loss_bonuses))
+                                embs.append(encode_team(alt, **enc_kw))
                         if len(embs) > 1:
                             p_arr, _ = self.surrogate.evaluate_boards_vs_meta(
                                 np.stack(embs, axis=0), round_num=state.round_num
@@ -1502,6 +1518,18 @@ class BoardManager:
 
         # --- Step 4: Screen-truth 0-tap resync + Frontline / Mid / Backline positioning audit ---
         if state.pivoted and board_units and time.time() < deadline - 0.4:
+            # Refresh `screen` & `board_units` if Step 3b mutated the board, so Step 4
+            # never resyncs against a stale pre-swap frame and reverts a fresh swap!
+            if actions.get("value_swaps", 0) > 0 and hasattr(self.adb, "screenshot"):
+                fresh_post = self.adb.screenshot()
+                if fresh_post is not None and self.reader.phase(fresh_post) == "deploy":
+                    screen = fresh_post
+                    fresh_bu = self.reader.board_units(screen)
+                    if fresh_bu:
+                        board_units = fresh_bu
+                        occupied_hexes = {
+                            (u.row, u.col) for u in board_units if u.row is not None
+                        }
             self._resync_board_map_before_positioning(
                 screen, state, skip_hexes=used_board_hexes
             )
@@ -1757,9 +1785,34 @@ class BoardManager:
             return False
 
         try:
-            num_dummies = getattr(state, "num_dummies", 0)
-            embs = [encode_team(cur_team, rounds_lost=state.loss_bonuses, num_dummies=num_dummies)] + [
-                encode_team(t, rounds_lost=state.loss_bonuses, num_dummies=num_dummies)
+            num_dummies = int(getattr(state, "num_dummies", 0))
+            ex_traits = getattr(state, "extra_traits", None)
+            num_eq = len(getattr(state, "equipped_items", ()) or ())
+            undead_kos = int(getattr(state, "undead_kos", 0))
+            raw_rid = getattr(state, "ruler_id", "royale_king") or "royale_king"
+            r_id = "empress" if raw_rid == "spirit_empress" else (
+                raw_rid if raw_rid in ("royale_king", "barbarian_king", "empress") else "royale_king"
+            )
+            embs = [
+                encode_team(
+                    cur_team,
+                    ruler_type=r_id,
+                    rounds_lost=state.loss_bonuses,
+                    extra_traits=ex_traits,
+                    num_equipments=num_eq,
+                    num_dummies=num_dummies,
+                    undead_kos=undead_kos,
+                )
+            ] + [
+                encode_team(
+                    t,
+                    ruler_type=r_id,
+                    rounds_lost=state.loss_bonuses,
+                    extra_traits=ex_traits,
+                    num_equipments=num_eq,
+                    num_dummies=num_dummies,
+                    undead_kos=undead_kos,
+                )
                 for _, _, t, _ in valid_subsets
             ]
             p_arr, m_arr = self.surrogate.evaluate_boards_vs_meta(

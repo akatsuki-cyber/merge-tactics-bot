@@ -72,6 +72,8 @@ class OpponentArchetype:
     name: str
     ruler_type: str
     weights: StrategyWeights
+    search_config: object = None
+    power_weights: object = None
 
 
 def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS, include_loong=False):
@@ -1702,18 +1704,31 @@ def play_4player_lobby(
     else:
         legacy_opponents = opponents
 
+    def _make_opp_planner(profile):
+        rid = (
+            profile.ruler_type
+            if profile.ruler_type in ("royale_king", "barbarian_king", "elixir_loong")
+            else ("spirit_empress" if profile.ruler_type == "empress" else "standard")
+        )
+        if profile.search_config is not None:
+            from core.turn_search import TurnSearchPlanner
+            return TurnSearchPlanner(
+                None,
+                None,
+                ruler_id=rid,
+                weights=profile.weights,
+                search_config=profile.search_config,
+            )
+        return DeployPlanner(None, None, ruler_id=rid, weights=profile.weights)
+
     players = [candidate] + [
         SimPlayer(
             seat,
             profile.name,
             profile.ruler_type,
-            DeployPlanner(
-                None,
-                None,
-                ruler_id="standard" if profile.ruler_type in ("barbarian_king", "empress", "elixir_loong") else "royale_king",
-                weights=profile.weights,
-            ),
+            _make_opp_planner(profile),
             elixir=5,
+            power_weights=profile.power_weights,
         )
         for seat, profile in enumerate(legacy_opponents, start=1)
     ]

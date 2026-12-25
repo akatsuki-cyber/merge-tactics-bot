@@ -63,6 +63,11 @@ class GameLogic:
     def on_new_round(self):
         """Advance round state when a battle phase transitions to deploy."""
         self.run_state.next_round()
+        pt = getattr(self.planner, "pool_tracker", None)
+        if pt is not None and hasattr(pt, "prune_stale_opponents"):
+            pruned = pt.prune_stale_opponents(self.run_state.round_num, max_age=2)
+            if pruned:
+                logger.info(f"[POOL] pruned stale opponent snapshots: {pruned}")
         logger.info(
             f"[RUN] round {self.run_state.round_num} "
             f"(loss bonuses={self.run_state.loss_bonuses})"

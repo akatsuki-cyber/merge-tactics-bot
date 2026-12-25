@@ -42,7 +42,7 @@ SURROGATE_TRAITS = (
     "undead",
     "warrior",
 )
-_RULER_IDX = {"royale_king": 0, "barbarian_king": 1, "empress": 2}
+_RULER_IDX = {"royale_king": 0, "barbarian_king": 1, "empress": 2, "spirit_empress": 2}
 _ROLE_IDX = {"front": 0, "mid": 1, "back": 2}
 _STAR_HP_MULT = (1.0, 1.0, 1.78, 3.20, 5.75)
 _STAR_DMG_MULT = (1.0, 1.0, 1.75, 3.10, 5.50)
@@ -245,6 +245,8 @@ class NeuralCombatSurrogate:
         self.x_mean = self.x_std = None
         # Round-indexed meta opponent bank: {round_num: ndarray(K, TEAM_FEAT_DIM)}
         self.meta_bank = {}
+        # Optional cluster mass weights per round: {round_num: ndarray(K,)} summing to 1.0
+        self.meta_weights = {}
 
         if weights_path and os.path.isfile(weights_path):
             self.load(weights_path)
@@ -260,10 +262,17 @@ class NeuralCombatSurrogate:
         self.x_mean = data["x_mean"].astype(np.float32)
         self.x_std = data["x_std"].astype(np.float32)
         self.meta_bank = {}
+        self.meta_weights = {}
         for k in data.files:
             if k.startswith("meta_r"):
                 rnum = int(k[6:])
                 self.meta_bank[rnum] = data[k].astype(np.float32)
+            elif k.startswith("meta_w_r"):
+                rnum = int(k[8:])
+                w_arr = data[k].astype(np.float32)
+                s = float(w_arr.sum())
+                if s > 0.0:
+                    self.meta_weights[rnum] = w_arr / s
         self.ready = True
 
     def save(self, path):
@@ -280,6 +289,8 @@ class NeuralCombatSurrogate:
         }
         for rnum, arr in self.meta_bank.items():
             payload[f"meta_r{rnum}"] = arr.astype(np.float32)
+        for rnum, w_arr in self.meta_weights.items():
+            payload[f"meta_w_r{rnum}"] = w_arr.astype(np.float32)
         np.savez_compressed(path, **payload)
 
     def _forward_raw(self, X):
@@ -346,12 +357,17 @@ class NeuralCombatSurrogate:
 
         if self.meta_bank:
             r_key = min(self.meta_bank.keys(), key=lambda r: abs(r - int(round_num)))
-            bank = self.meta_bank[r_key]  # (K, 40)
+            bank = self.meta_bank[r_key]  # (K, TEAM_FEAT_DIM)
             k = bank.shape[0]
-            a_rep = np.repeat(embs, k, axis=0)      # (N*K, 40)
-            b_tile = np.tile(bank, (n, 1))          # (N*K, 40)
+            a_rep = np.repeat(embs, k, axis=0)      # (N*K, TEAM_FEAT_DIM)
+            b_tile = np.tile(bank, (n, 1))          # (N*K, TEAM_FEAT_DIM)
             p_all, m_all = self.predict_batch(a_rep, b_tile)
-            return p_all.reshape(n, k).mean(axis=1), m_all.reshape(n, k).mean(axis=1)
+            p_mat = p_all.reshape(n, k)
+            m_mat = m_all.reshape(n, k)
+            w = self.meta_weights.get(r_key)
+            if w is not None and len(w) == k:
+                return (p_mat * w[None, :]).sum(axis=1), (m_mat * w[None, :]).sum(axis=1)
+            return p_mat.mean(axis=1), m_mat.mean(axis=1)
 
         # Fallback: evaluate against average self-scaled reference
         ref = np.zeros((n, TEAM_FEAT_DIM), dtype=np.float32)

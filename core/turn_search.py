@@ -328,13 +328,14 @@ class TurnSearchPlanner(DeployPlanner):
                     sell_merges.append(c)
                     continue
                 # Pool-aware dead-copy gate: skip non-merging 3rd copy when no 4th left!
-                if self._is_dead_chase(c.name, state, tracker):
+                if self._is_dead_chase(c.name, state, tracker, is_merge=c.is_merge):
                     continue
+                max_distinct = self._max_distinct_troops(state)
                 if (
                     already_2star
                     or state.is_protected(c.name)
                     or c.name in state.plan
-                    or len(active) < MAX_DISTINCT_TROOPS
+                    or len(active) < max_distinct
                     or shared_traits_with(active, c.name) > 0
                     or tier in ("S", "A")
                 ):
@@ -361,7 +362,8 @@ class TurnSearchPlanner(DeployPlanner):
         # off-plan Tier C 1* units just for a stray single-trait synergy — save elixir to
         # roll for 3* upgrades unless the card is in `state.plan`, Tier S/A/B, or hits
         # a major synergy spike (comp >= 2)!
-        late_full_comp = (state.round_num >= 4 and len(active) >= MAX_DISTINCT_TROOPS)
+        max_distinct = self._max_distinct_troops(state)
+        late_full_comp = (state.round_num >= 4 and len(active) >= max_distinct)
         synergy_cards = [
             (sc, comp, c) for sc, comp, c in scored
             if comp > 0
@@ -374,7 +376,7 @@ class TurnSearchPlanner(DeployPlanner):
             )
         ]
         if synergy_cards and (
-            len(active) < MAX_DISTINCT_TROOPS
+            len(active) < max_distinct
             or any(not state.is_protected(n) for n in active)
         ):
             free_first = self._is_free_first_buy(state)
@@ -383,7 +385,7 @@ class TurnSearchPlanner(DeployPlanner):
             )
             return synergy_cards[0][2], "synergy"
 
-        if len(active) < MAX_DISTINCT_TROOPS:
+        if len(active) < max_distinct:
             viable = [
                 (sc, c) for sc, _, c in scored
                 if sc >= self.weights.min_new_score and (c.name in TARGET_COMP or sc >= 6.0)

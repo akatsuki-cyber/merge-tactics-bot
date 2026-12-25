@@ -190,18 +190,28 @@ class PoolTracker:
     def next_star_odds(self, troop, shop_slots=SHOP_SLOTS, include_shop=True):
         """Return feasibility and next-shop odds for upgrading `troop`.
 
-        `feasible` is False when the remaining shared pool cannot supply enough
-        copies to reach the next star tier (prevents dead chasing of 3*/4*!).
+        `feasible = rem >= needed` intentionally requires at least `needed` UNSEEN
+        copies remaining (after accounting for `current_shop` when `include_shop=True`).
+        OOS ablation on 500+ lobbies (P4.8) proved that relaxing this to `available >= needed`
+        on scarce 4/5-cost troops (`base=4`, `owned=2`, 1 in shop -> 1 unseen) loses
+        `-0.78 troph/m` because buying a 4/5-elixir 3rd copy to chase 1 remaining copy
+        in a 4-player lobby ties up bench + elixir for negative EV.
+        `available` (`rem + shop_copies`) is also exposed for exact diagnostics.
         """
         cur = self.own_copies.get(troop, 0)
         needed = _copies_needed_for_next_star(cur)
         rem = self.remaining(troop, include_shop=include_shop)
+        shop_copies = (
+            sum(1 for n in self.current_shop if n == troop) if include_shop else 0
+        )
+        available = rem + shop_copies
         if needed == 0:
             return {
                 "troop": troop,
                 "owned": cur,
                 "needed": 0,
                 "remaining": rem,
+                "available": available,
                 "feasible": False,
                 "prob_one_copy": 0.0,
             }
@@ -211,6 +221,7 @@ class PoolTracker:
             "owned": cur,
             "needed": needed,
             "remaining": rem,
+            "available": available,
             "feasible": feasible,
             "prob_one_copy": self.draw_prob(
                 troop, shop_slots=shop_slots, include_shop=include_shop

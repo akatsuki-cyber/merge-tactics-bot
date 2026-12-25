@@ -324,8 +324,17 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                 return opp_embs[0] if len(opp_embs) == 1 else np.stack(opp_embs, axis=0)
         return None
 
+    def _surrogate_ruler_id(self):
+        rid = getattr(self.ruler, "id", "royale_king")
+        if rid == "spirit_empress":
+            return "empress"
+        return rid if rid in ("royale_king", "barbarian_king", "empress") else "royale_king"
+
     def _team_cap(self, state):
-        return min(6, state.round_num + 1) + (1 if getattr(state, "has_extra_team_size", False) else 0)
+        cap = min(6, state.round_num + 1) + (1 if getattr(state, "has_extra_team_size", False) else 0)
+        if getattr(self.ruler, "id", "") == "elixir_loong":
+            cap += 1
+        return cap
 
     def _encode_state_board(self, copies_dict, state, force_unit=None):
         cap = self._team_cap(state)
@@ -346,8 +355,12 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                 field = field[:-1] + [forced_pair]
         return encode_team(
             field,
-            ruler_type=self.ruler.id if self.ruler.id in ("royale_king", "barbarian_king", "empress") else "royale_king",
+            ruler_type=self._surrogate_ruler_id(),
             rounds_lost=state.loss_bonuses,
+            extra_traits=getattr(state, "extra_traits", None),
+            num_equipments=len(getattr(state, "equipped_items", ()) or ()),
+            num_dummies=int(getattr(state, "num_dummies", 0)),
+            undead_kos=int(getattr(state, "undead_kos", 0)),
         )
 
     def _batch_card_deltas(self, cards, state):
@@ -865,11 +878,12 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                     continue
                 if self._is_dead_chase(c.name, state, tracker, is_merge=c.is_merge):
                     continue
+                max_distinct = self._max_distinct_troops(state)
                 if (
                     already_2star
                     or state.is_protected(c.name)
                     or c.name in state.plan
-                    or len(active) < MAX_DISTINCT_TROOPS
+                    or len(active) < max_distinct
                     or shared_traits_with(active, c.name) > 0
                     or tier in ("S", "A")
                 ):
@@ -908,7 +922,8 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             scored.append((base_sc + eff_bonus, base_sc, comp, c))
 
         free_first = self._is_free_first_buy(state)
-        late_full_comp = (state.round_num >= 4 and len(active) >= MAX_DISTINCT_TROOPS)
+        max_distinct = self._max_distinct_troops(state)
+        late_full_comp = (state.round_num >= 4 and len(active) >= max_distinct)
         synergy_cards = [
             (sc, comp, c) for sc, _, comp, c in scored
             if comp > 0
@@ -921,7 +936,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             )
         ]
         if synergy_cards and (
-            len(active) < MAX_DISTINCT_TROOPS
+            len(active) < max_distinct
             or any(not state.is_protected(n) for n in active)
         ):
             synergy_cards.sort(
@@ -929,7 +944,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             )
             return synergy_cards[0][2], "synergy"
 
-        if len(active) < MAX_DISTINCT_TROOPS:
+        if len(active) < max_distinct:
             viable = [
                 (sc, c) for sc, base_sc, _, c in scored
                 if base_sc >= self.weights.min_new_score and (c.name in TARGET_COMP or base_sc >= 6.0)
@@ -969,7 +984,11 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             if self.surrogate is not None and self.surrogate.ready:
                 # Always evaluate tempo strength `base_p` against the calibrated post-deploy
                 # `meta_bank[round_num]` (`opp_emb=None`), never pre-deploy enemy boards!
-                r_id = self.ruler.id if self.ruler.id in ("royale_king", "barbarian_king", "empress") else "royale_king"
+                r_id = self._surrogate_ruler_id()
+                ex_traits = getattr(state, "extra_traits", None)
+                n_eq = len(getattr(state, "equipped_items", ()) or ())
+                n_dum = int(getattr(state, "num_dummies", 0))
+                u_kos = int(getattr(state, "undead_kos", 0))
                 if ecfg.enable_surrogate_lineup:
                     best_field = select_optimal_field(
                         state.copies,
@@ -979,12 +998,24 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                         round_num=state.round_num,
                         ruler_type=r_id,
                         rounds_lost=state.loss_bonuses,
+                        extra_traits=ex_traits,
+                        num_equipments=n_eq,
+                        num_dummies=n_dum,
+                        undead_kos=u_kos,
                         opp_emb=None,
                         two_pass=False,
                         exact_subset_limit=28,
                         margin_weight=ecfg.lineup_margin_w,
                     )
-                    base_emb = encode_team(best_field, ruler_type=r_id, rounds_lost=state.loss_bonuses)
+                    base_emb = encode_team(
+                        best_field,
+                        ruler_type=r_id,
+                        rounds_lost=state.loss_bonuses,
+                        extra_traits=ex_traits,
+                        num_equipments=n_eq,
+                        num_dummies=n_dum,
+                        undead_kos=u_kos,
+                    )
                 else:
                     base_emb = self._encode_state_board(state.copies, state)
                 p_arr, _ = self.surrogate.evaluate_boards_vs_meta(
