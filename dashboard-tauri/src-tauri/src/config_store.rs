@@ -15,6 +15,8 @@ pub struct BotConfig {
     pub start_minimized: bool,
     pub notify_on_error: bool,
     pub high_contrast: bool,
+    #[serde(default)]
+    pub dev_mode: bool,
 }
 
 impl Default for BotConfig {
@@ -31,6 +33,7 @@ impl Default for BotConfig {
             start_minimized: false,
             notify_on_error: true,
             high_contrast: false,
+            dev_mode: false,
         }
     }
 }

@@ -1,8 +1,13 @@
-import { Minus, Square, X, Shield } from "lucide-react";
+import { Minus, Square, X, Shield, Code2, User } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../lib/tauri";
 
-export function Titlebar() {
+interface TitlebarProps {
+  devMode: boolean;
+  onToggleDevMode: () => void;
+}
+
+export function Titlebar({ devMode, onToggleDevMode }: TitlebarProps) {
   const onMinimize = () => {
     if (isTauriRuntime()) getCurrentWindow().minimize().catch(() => {});
   };
@@ -20,13 +25,36 @@ export function Titlebar() {
     >
       <div data-tauri-drag-region className="flex items-center gap-2 text-xs text-inkMuted">
         <Shield className="h-3.5 w-3.5 text-accent" />
-        <span className="font-semibold text-ink tracking-tight">Merge Tactics Control</span>
+        <span className="font-semibold text-ink tracking-tight">Merge Tactics Bot</span>
         <span className="rounded border border-borderSubtle bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-inkMuted">
-          Prototype S12
+          {devMode ? "Mode Développeur" : "Saison 12"}
         </span>
       </div>
 
-      <div className="flex items-center">
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={onToggleDevMode}
+          title="Basculer Mode Joueur / Mode Développeur (Ctrl+Shift+D)"
+          className={`mr-1.5 inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            devMode
+              ? "border-accent/45 bg-accent/15 text-accent hover:bg-accent/25"
+              : "border-borderSubtle bg-surface text-inkMuted hover:text-ink hover:bg-surfaceHover"
+          }`}
+        >
+          {devMode ? (
+            <>
+              <User className="h-3 w-3" />
+              Mode Joueur
+            </>
+          ) : (
+            <>
+              <Code2 className="h-3 w-3" />
+              Mode Dev
+            </>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={onMinimize}

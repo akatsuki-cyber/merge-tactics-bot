@@ -491,7 +491,7 @@ def _assign_role_order(units, stars, scout_intel, strategy):
     # Pick the lowest-star front/mid off-tank as back protector ONLY when >=2 front/mid exist
     # so row 0 always keeps our strongest tank/bruiser!
     back_protector_name = (
-        min(front_mid_units, key=lambda n: (star_map.get(n, 1), 0 if troop_role(n) == "mid" else 1))
+        min(front_mid_units, key=lambda n: (stars.get(n, 1), 0 if troop_role(n) == "mid" else 1))
         if (strategy == "anti_assassin" and len(front_mid_units) >= 2 and len(ordered_units) >= 3)
         else None
     )

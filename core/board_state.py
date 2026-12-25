@@ -581,20 +581,38 @@ class BoardReader:
             return 1
 
         area_scale = scale * scale
-        gold_min = 32 if is_enemy else 40
-        gold = int((cv2.inRange(sp, STAR_GOLD_LOW, STAR_GOLD_HIGH) > 0).sum())
-        if gold >= int(gold_min * area_scale):
-            return 3
+        tx0 = max(0, int(bar_x - 26 * scale))
+        ty0 = max(0, int(bar_y - 5 * scale))
+        ty1 = min(h_img, int(bar_y + bar_h + 2 * scale))
+        sp_tight = hsv_full[ty0:ty1, tx0:sx1]
+
         bronze = int((cv2.inRange(sp, (6, 110, 130), (17, 255, 255)) > 0).sum())
+        bronze_tight = (
+            int((cv2.inRange(sp_tight, (6, 110, 130), (17, 255, 255)) > 0).sum())
+            if sp_tight.size > 0
+            else bronze
+        )
+        gold_min = 32 if is_enemy else 40
+        gold_tight = (
+            int((cv2.inRange(sp_tight, STAR_GOLD_LOW, STAR_GOLD_HIGH) > 0).sum())
+            if sp_tight.size > 0
+            else 0
+        )
+        # Check bronze_tight BEFORE 3* gold so golden spawn/merge halos around
+        # a 1* bronze badge (e.g. bench royal_ghost: gold_tight=75, bronze_tight=60
+        # vs real 3*: gold_tight=89..123, bronze_tight=2..18) never spoof a 3*,
+        # while a real 3* with amber rim pixels (bt=18, gt=103) still classifies as 3*!
+        if (
+            bronze_tight < int(25 * area_scale)
+            and gold_tight >= int(gold_min * area_scale)
+            and gold_tight >= 2 * bronze_tight
+        ):
+            return 3
         silver = int((cv2.inRange(sp, STAR_SILVER_LOW, STAR_SILVER_HIGH) > 0).sum())
 
         # 4* prismatic/pearl-ivory badge check in tight star box (excludes neighbor level box
         # and equipped item glow to the left of the badge): live Season 12 Goblin 4* reads
         # ~46-50 pearl px vs 0px on 2* silver badges.
-        tx0 = max(0, int(bar_x - 26 * scale))
-        ty0 = max(0, int(bar_y - 5 * scale))
-        ty1 = min(h_img, int(bar_y + bar_h + 2 * scale))
-        sp_tight = hsv_full[ty0:ty1, tx0:sx1]
         if sp_tight.size > 0 and bronze < int(18 * area_scale):
             pearl = int(
                 (
@@ -638,8 +656,8 @@ class BoardReader:
         mask = cv2.inRange(hsv_roi, (95, 140, 160), (112, 255, 255))
         count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
         scale = screen.shape[1] / 900.0
-        min_w, max_w = int(28 * scale), int(95 * scale)
-        min_h, max_h = max(3, int(6 * scale)), int(24 * scale)
+        min_w, max_w = int(32 * scale), int(95 * scale)
+        min_h, max_h = max(3, int(4 * scale)), int(24 * scale)
         min_area = int(130 * scale * scale)
         bars = []
         for i in range(1, count):

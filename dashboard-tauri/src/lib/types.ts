@@ -51,6 +51,7 @@ export interface BotConfig {
   start_minimized: boolean;
   notify_on_error: boolean;
   high_contrast: boolean;
+  dev_mode: boolean;
 }
 
 export interface AuditReport {

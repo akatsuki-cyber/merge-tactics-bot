@@ -268,6 +268,22 @@ class RunState:
             self.denial_holds.discard(name)
             self.excess_sell_bench.discard(name)
         self.total_sells += 1
+        # If the sold troop was carrying an equipped item (e.g. equipment_sword on
+        # boss_bandit in R5), Merge Tactics returns that item to the floating tray
+        # -> re-queue it so BoardManager immediately re-equips it on another carry!
+        if getattr(self, "equipped_items", None):
+            remaining_eq = []
+            for item_id, bearer in self.equipped_items:
+                if bearer == name and not keep_3star:
+                    if item_id not in self.pending_items:
+                        self.pending_items.append(item_id)
+                        self.item_equip_attempts.pop(item_id, None)
+                        logger.info(
+                            f"[ITEM] bearer {name} sold -> re-queued {item_id} for live re-equip"
+                        )
+                else:
+                    remaining_eq.append((item_id, bearer))
+            self.equipped_items = remaining_eq
 
     def active_troops(self):
         """Distinct troops we intend to keep (excludes pending_sell and Tier D traps)."""
@@ -1363,21 +1379,44 @@ class DeployPlanner:
                             f"{t_ratio*100:.0f}% timer left to preserve board-swap time"
                         )
                         break
-                    # If a 2*+ carry sits idle on the bench, reserve the last 13%
-                    # (~3s) so BoardManager ALWAYS swaps it onto the board before
-                    # battle starts (NEVER abort an instant 3*/4* merge!).
+                    # Only cut the shop at t_ratio < 0.13 when a REAL board gain exists
+                    # (open_slots > 0 or max(bench_star) > min(board_star)), and NEVER cut
+                    # at 0.13 when the board is already full of 2*/3* with >= 8 elixir left!
                     is_instant_3s = (state.copies.get(choice.name, 0) in (3, 7))
-                    if (
-                        t_ratio < 0.13
-                        and not is_instant_3s
-                        and any(u.star >= 2 for u in self.reader.bench_units_detected(screen))
-                    ):
-                        reason = "time_budget_for_board"
-                        logger.info(
-                            f"[SHOP] R{state.round_num} stopping buys at {t_ratio*100:.0f}% "
-                            f"timer left to swap 2*+ bench carry onto board!"
-                        )
-                        break
+                    if t_ratio < 0.13 and not is_instant_3s:
+                        bench_u = self.reader.bench_units_detected(screen)
+                        max_bench_star = max((u.star for u in bench_u), default=0)
+                        if max_bench_star >= 2:
+                            board_u = self.reader.board_units(screen)
+                            team_cap = min(6, state.round_num + 1) + (
+                                1 if state.has_extra_team_size else 0
+                            )
+                            visual_cap = team_cap + getattr(state, "num_dummies", 0)
+                            open_slots = (
+                                0
+                                if getattr(state, "_board_deploy_full_round", 0) == state.round_num
+                                else max(0, visual_cap - len(board_u))
+                            )
+                            min_board_star = min((u.star for u in board_u), default=0)
+                            has_real_board_gain = (
+                                open_slots > 0 or max_bench_star > min_board_star
+                            )
+                            board_full_strong_rich = (
+                                open_slots == 0
+                                and min_board_star >= 2
+                                and elixir >= 8
+                            )
+                            should_cut = has_real_board_gain and (
+                                not board_full_strong_rich
+                                or (max_bench_star >= 3 and t_ratio < 0.06)
+                            )
+                            if should_cut:
+                                reason = "time_budget_for_board"
+                                logger.info(
+                                    f"[SHOP] R{state.round_num} stopping buys at {t_ratio*100:.0f}% "
+                                    f"timer left to swap {max_bench_star}* bench carry onto board!"
+                                )
+                                break
                     # Never abandon an instant 3* merge even in the final 3%!
                     if t_ratio < 0.03 and not is_instant_3s:
                         reason = "time_budget_for_board"
@@ -3013,8 +3052,8 @@ class DeployPlanner:
                 _, z_idx, z_name, z_star, z_excess = best_z
                 sx, sy = BENCH_CELLS[z_idx]
                 t_sw = time.monotonic()
-                is_1v1_z = getattr(state, "_alive_count", None) == 2
-                self.adb.swipe(sx, sy - 20, *SELL_DROP_POINT, duration_ms=(240 if is_1v1_z else 300))
+                self.adb.swipe(sx, sy - 20, *SELL_DROP_POINT, duration_ms=300)
+                t_after_sw = time.monotonic()
 
                 def _z_sold(f):
                     if f is None:
@@ -3024,23 +3063,49 @@ class DeployPlanner:
                     e = self._read_elixir(f)
                     if e is not None and e > elixir_before:
                         return ("sold", e)
+                    if (
+                        hasattr(self.reader, "occupied_bench_slots")
+                        and (time.monotonic() - t_after_sw) >= 0.32
+                        and z_idx not in self.reader.occupied_bench_slots(f)
+                    ):
+                        return ("sold_slot", e)
                     return False
 
                 _, z_ev = wait_for_frame(
                     self.adb,
                     _z_sold,
-                    timeout_s=0.68,
+                    timeout_s=0.85,
                     poll_s=0.04,
                     min_wait_s=0.10,
                     after_ts=t_sw,
                 )
+                if not z_ev and hasattr(self.adb, "screenshot"):
+                    # Re-check on a fresh frame before entering SIFT / returning None
+                    # so a slightly delayed sell confirmation never deadlocks the shop!
+                    fresh_z = self.adb.screenshot()
+                    if fresh_z is not None:
+                        if self.reader.phase(fresh_z) != "deploy":
+                            return None
+                        e_fresh = self._read_elixir(fresh_z)
+                        if e_fresh is not None and e_fresh > elixir_before:
+                            z_ev = ("sold", e_fresh)
+                        elif (
+                            hasattr(self.reader, "occupied_bench_slots")
+                            and z_idx not in self.reader.occupied_bench_slots(fresh_z)
+                        ):
+                            z_ev = ("sold_slot", e_fresh)
                 if z_ev and z_ev[0] == "phase":
                     return None
-                if z_ev and z_ev[0] == "sold":
+                if z_ev and z_ev[0] in ("sold", "sold_slot"):
                     tag_lbl = "excess 3* duplicate " if z_excess else ""
+                    via_lbl = (
+                        f"{elixir_before}->{z_ev[1]} elixir"
+                        if z_ev[0] == "sold"
+                        else f"bench[{z_idx}] vacated, elx={z_ev[1]}"
+                    )
                     logger.info(
                         f"[SELL] 0-tap fast-swipe sold {tag_lbl}{z_name} from bench[{z_idx}] "
-                        f"({elixir_before}->{z_ev[1]} elixir)"
+                        f"({via_lbl})"
                     )
                     state.sold(z_name, keep_3star=z_excess, sold_star=z_star)
                     empty_slots.add(z_idx)

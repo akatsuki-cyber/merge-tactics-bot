@@ -416,7 +416,7 @@ class TestP49Top1Fixes(unittest.TestCase):
         acts = bm.optimize("empty_flash", state, allow_deploy=True, budget=3.0)
         self.assertGreaterEqual(shots[0], 1)
         self.assertEqual(acts["deploys"], 1)
-        self.assertEqual(drags[0], 280)
+        self.assertEqual(drags[0], 340)
 
     def test_surrogate_multi_swap_rewards_star_and_synergy_gain_on_modest_dp(self):
         """Structural star/synergy upgrade executes even when surrogate dp is +0.8% (< 2.5%)."""

@@ -1374,6 +1374,11 @@ def main():
         action="store_true",
         help="Disable visual FlightRecorder snapshots under logs/flight_recorder/",
     )
+    parser.add_argument(
+        "--record-video",
+        action="store_true",
+        help="Record continuous MP4 video of the live scrcpy stream into logs/recordings/",
+    )
     args = parser.parse_args()
 
     bot = MergeTacticsBot(
@@ -1383,6 +1388,9 @@ def main():
         collect_dataset=args.collect_dataset,
         record_flight=not args.no_record,
     )
+    if args.record_video and hasattr(bot.adb, "start_recording"):
+        vid_path = os.path.join("logs", "recordings", f"session_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
+        bot.adb.start_recording(vid_path, fps=4.0, size=(450, 800))
     try:
         bot.run(
             auto_search=not args.no_search,
