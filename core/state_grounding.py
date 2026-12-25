@@ -44,20 +44,20 @@ def reconcile_state_with_perception(
       reconciliation so untracked troops are discovered without deleting an
       unrecognized unit.
     """
-    board_units = [
-        u for u in (perceived_own or {}).get("board", ()) if u.confidence >= min_conf
-    ]
+    raw_board = list((perceived_own or {}).get("board", ()))
+    board_units = [u for u in raw_board if u.confidence >= min_conf]
     bench_units = [
         u for u in (perceived_own or {}).get("bench", ()) if u.confidence >= min_conf
     ]
-    if not board_units and not bench_units:
-        return {
-            "mode": "none",
-            "coverage": 0.0,
-            "board_named": 0,
-            "bench_named": 0,
-            "changes": [],
-        }
+
+    # Track 2-scan consistent crop detections (conf >= 0.60) on unmapped hexes
+    # so orb-spawned troops (e.g. archer at 0.66-0.71) get grounded into
+    # `state.board_map` without 1-frame noise pollution or SIFT board taps.
+    pending_ground = getattr(state, "_pending_board_ground", None)
+    if pending_ground is None:
+        pending_ground = {}
+        state._pending_board_ground = pending_ground
+    seen_pending_hexes = set()
 
     # 1. Populate persistent board map in 0 taps (accept high-conf crop or >=0.80 yolo),
     #    strictly preserving already-confirmed `trait_dummy` hexes and guarding against
@@ -94,6 +94,57 @@ def reconcile_state_with_perception(
                 ):
                     continue
             state.board_map[pos] = u.name
+            pending_ground.pop(pos, None)
+
+    allow_unowned_spawn = (
+        is_pandora_pre
+        or getattr(state, "modifier", None) == "orbes_por_doquier"
+        or state.round_num <= 2
+    )
+    for u in raw_board:
+        if (
+            u.row is None
+            or u.col is None
+            or getattr(u, "source", "crop") == "yolo"
+            or u.confidence < 0.60
+        ):
+            continue
+        # Unowned troops can spawn from gold orbs / Pandora as 1*/2*, NEVER as a 3*+!
+        # Blocking unowned 3*+ prevents misreading a real 3* (e.g. bandit 3* -> executioner 0.75).
+        if known_roster and u.name not in known_roster and not is_pandora_pre and getattr(u, "star", 1) >= 3:
+            continue
+        pos = (u.row, u.col)
+        if pos in state.board_map:
+            pending_ground.pop(pos, None)
+            continue
+        seen_pending_hexes.add(pos)
+        prev_entry = pending_ground.get(pos)
+        if prev_entry is not None and prev_entry[0] == u.name:
+            cnt = prev_entry[1] + 1
+            if cnt >= 2:
+                state.board_map[pos] = u.name
+                pending_ground.pop(pos, None)
+                logger.info(
+                    f"[GROUND] promoted 2-scan stable crop on unmapped hex{pos} -> "
+                    f"{u.name} (conf={u.confidence:.2f})"
+                )
+            else:
+                pending_ground[pos] = (u.name, cnt)
+        else:
+            pending_ground[pos] = (u.name, 1)
+
+    for pos in list(pending_ground):
+        if pos in state.board_map or pos not in seen_pending_hexes:
+            pending_ground.pop(pos, None)
+
+    if not board_units and not bench_units:
+        return {
+            "mode": "none",
+            "coverage": 0.0,
+            "board_named": 0,
+            "bench_named": 0,
+            "changes": [],
+        }
 
     # 2. Aggregate ground-truth copies strictly from bar-anchored `UnitCropClassifier`
     #    (98.1% precision) excluding `trait_dummy` hexes so raw YOLO false positives or

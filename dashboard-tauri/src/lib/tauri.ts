@@ -25,6 +25,7 @@ export const DEFAULT_CONFIG: BotConfig = {
   start_minimized: false,
   notify_on_error: true,
   high_contrast: false,
+  dev_mode: false,
 };
 
 export const MOCK_PREREQS: PrereqItem[] = [

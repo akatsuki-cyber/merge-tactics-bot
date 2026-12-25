@@ -175,6 +175,9 @@ class ScrcpyController(ADBController):
         self._latest_seq = 0
         self._stream_alive = False
         self._target_size = None  # optional (w, h) sanity resize if stream differs
+        self._rec_stop = None
+        self._rec_thread = None
+        self._rec_path = None
 
         # Persistent shell pipe fallback for fast tap/swipe if binary control is unavailable
         self._use_persistent_shell = bool(persistent_shell)
@@ -486,8 +489,57 @@ class ScrcpyController(ADBController):
             except Exception:
                 pass
 
+    def start_recording(self, out_path, fps=4.0, size=(450, 800)):
+        """Record the live scrcpy stream to an MP4 file on a low-overhead daemon thread."""
+        self.stop_recording()
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        stop_evt = threading.Event()
+        self._rec_stop = stop_evt
+        self._rec_path = out_path
+        interval = 1.0 / max(1.0, float(fps))
+        target_w, target_h = int(size[0]), int(size[1])
+
+        def _rec_loop():
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(out_path, fourcc, float(fps), (target_w, target_h))
+            if not writer.isOpened():
+                logger.warning(f"[REC] failed to open VideoWriter at {out_path}")
+                return
+            logger.info(f"[REC] recording live screen to {out_path} ({target_w}x{target_h} @ {fps:.0f}fps)")
+            frames_written = 0
+            try:
+                while not stop_evt.is_set():
+                    t0 = time.monotonic()
+                    with self._cond:
+                        frame = self._latest_frame
+                    if frame is not None and frame.size > 0:
+                        small = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
+                        writer.write(small)
+                        frames_written += 1
+                    dt = time.monotonic() - t0
+                    if dt < interval:
+                        stop_evt.wait(interval - dt)
+            finally:
+                writer.release()
+                logger.info(f"[REC] saved {frames_written} frames to {out_path}")
+
+        th = threading.Thread(target=_rec_loop, name="scrcpy-video-rec", daemon=True)
+        self._rec_thread = th
+        th.start()
+        return out_path
+
+    def stop_recording(self):
+        """Stop active MP4 screen recording cleanly and finalize the file."""
+        if self._rec_stop is not None:
+            self._rec_stop.set()
+        if self._rec_thread is not None and self._rec_thread.is_alive():
+            self._rec_thread.join(timeout=3.0)
+        self._rec_stop = None
+        self._rec_thread = None
+
     def stop_scrcpy(self):
         """Shut down H.264 stream, control socket, server process, and port forward."""
+        self.stop_recording()
         self._stop_event.set()
         with self._cond:
             self._stream_alive = False

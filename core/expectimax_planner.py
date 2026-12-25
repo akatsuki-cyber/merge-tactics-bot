@@ -817,7 +817,14 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                     c.is_merge
                     and _TIER_OF.get(c.name, "C") != "D"
                     and not is_free_cycle_troop(c.name)
-                    and c.name in board_names
+                    and (
+                        c.name in board_names
+                        or (
+                            state.round_num <= 6
+                            and state.copies.get(c.name, 0) == 4
+                            and c.name in eff_plan
+                        )
+                    )
                 )
                 or (
                     state.copies.get(c.name, 0) >= 6
