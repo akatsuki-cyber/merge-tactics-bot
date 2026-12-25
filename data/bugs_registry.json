@@ -1,0 +1,315 @@
+{
+  "updated_at": "2026-12-25 19:00",
+  "bugs": [
+    {
+      "id": "BRD-01",
+      "category": "board",
+      "category_label": "Plateau & Swaps",
+      "status": "fixed",
+      "severity": "P0",
+      "title": "Boucle de déploiement sur plateau déjà plein",
+      "symptom": "Le bot essaie en boucle de poser une troupe alors que le plateau est déjà plein (jusqu'à 11 essais d'affilée qui mangent tout le chrono).",
+      "occurrences": 6,
+      "last_seen": "25/12 18:05",
+      "fix_summary": "Attente anti-rebond 0.32s + verrou tour plein confirmé (0 rebond sur le run vidéo 18:48).",
+      "tech_ref": "core/board_manager.py, core/strategy.py"
+    },
+    {
+      "id": "SHP-02",
+      "category": "shop",
+      "category_label": "Shop & Économie",
+      "status": "fixed",
+      "severity": "P0",
+      "title": "Blocage banc plein avec 7 à 14 élixirs non dépensés",
+      "symptom": "Le bot bloque avec le banc plein et termine la manche sans dépenser un gros surplus d'élixir.",
+      "occurrences": 6,
+      "last_seen": "25/12 18:05",
+      "fix_summary": "Re-vérification élixir/slot après vente + arrêt shop uniquement si vrai gain plateau.",
+      "tech_ref": "core/strategy.py"
+    },
+    {
+      "id": "VIS-01",
+      "category": "vision",
+      "category_label": "Vision & Étoiles",
+      "status": "to_test",
+      "severity": "P0",
+      "title": "Hallucination d'une troupe jamais achetée",
+      "symptom": "Le bot croit voir une troupe hors roster sur le plateau (ex. Bourreau à la place d'un Bandit 3★).",
+      "occurrences": 6,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "Promotion 2-scans hors roster bloquée sur toutes les unités 3★+.",
+      "tech_ref": "core/state_grounding.py, core/yolo_vision.py"
+    },
+    {
+      "id": "SHP-01",
+      "category": "shop",
+      "category_label": "Shop & Économie",
+      "status": "to_test",
+      "severity": "P1",
+      "title": "Flèche verte (fusion immédiate) ignorée dans le shop",
+      "symptom": "Une troupe avec flèche verte (ex. Artificière ou Chevalier d'Or) est ignorée au profit d'une carte aléatoire.",
+      "occurrences": 5,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "Flèche verte jamais bloquée par _is_dead_chase, étendue aux carries banc copies==4 jusqu'au Round 6.",
+      "tech_ref": "core/expectimax_planner.py, core/turn_search.py"
+    },
+    {
+      "id": "SHP-03",
+      "category": "shop",
+      "category_label": "Shop & Économie",
+      "status": "fixed",
+      "severity": "P1",
+      "title": "Ventes du banc trop lentes (4 à 11 s par vente)",
+      "symptom": "Le bot ouvre la fiche de chaque unité du banc au lieu d'utiliser le glisser-vendre instantané.",
+      "occurrences": 5,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "Vente rapide 0-tap passée de 10 % à 88 % (7/8 sur le run 18:48).",
+      "tech_ref": "core/strategy.py (_sell_bench_unit)"
+    },
+    {
+      "id": "VIS-04",
+      "category": "vision",
+      "category_label": "Vision & Étoiles",
+      "status": "open",
+      "severity": "P2",
+      "title": "Sur-comptage occasionnel de +1 copie interne",
+      "symptom": "Le bot surestime parfois de +1 le nombre de copies possédées (il s'en rend compte et se corrige tout seul ensuite).",
+      "occurrences": 5,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "Sécurité 3* verify (4->3) fonctionnelle ; double-comptage sur retry shop à nettoyer en amont.",
+      "tech_ref": "core/strategy.py"
+    },
+    {
+      "id": "NET-01",
+      "category": "equip_net",
+      "category_label": "Équipements & Réseau",
+      "status": "fixed",
+      "severity": "P2",
+      "title": "Coupure Wi-Fi (« Conexión perdida »)",
+      "symptom": "Une micro-coupure Wi-Fi de la tablette interrompait la partie en cours.",
+      "occurrences": 5,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "Détection popup et clic automatique Reintentar + reprise de manche.",
+      "tech_ref": "bot.py (handle_disconnect_popup)"
+    },
+    {
+      "id": "BRD-03",
+      "category": "board",
+      "category_label": "Plateau & Swaps",
+      "status": "fixed",
+      "severity": "P1",
+      "title": "Clics parasites sur les troupes du plateau",
+      "symptom": "Le bot clique sur nos troupes posées (ex. Archère), ouvrant leur fiche et masquant la vision.",
+      "occurrences": 4,
+      "last_seen": "25/12 18:05",
+      "fix_summary": "Clics SIFT plateau désactivés sous ONNX (0 clic parasite sur le run 18:48).",
+      "tech_ref": "core/board_manager.py"
+    },
+    {
+      "id": "BRD-04",
+      "category": "board",
+      "category_label": "Plateau & Swaps",
+      "status": "to_test",
+      "severity": "P1",
+      "title": "Échec ou inversion lors d'un swap banc ↔ plateau",
+      "symptom": "Un swap confond deux troupes (Princesse en première ligne) ou le 1er slot du banc est gêné par l'icône d'équipement.",
+      "occurrences": 4,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "Garde 0.32s sur _swap_settled + resync 0-tap avant positionnement ; vérifier le 1er slot banc avec item.",
+      "tech_ref": "core/board_manager.py"
+    },
+    {
+      "id": "VIS-02",
+      "category": "vision",
+      "category_label": "Vision & Étoiles",
+      "status": "fixed",
+      "severity": "P0",
+      "title": "Troupe sur le plateau devenue « invisible »",
+      "symptom": "La barre de vie fine de l'Archère (5 px) n'était pas détectée, laissant son hexagone cru vide.",
+      "occurrences": 4,
+      "last_seen": "25/12 18:05",
+      "fix_summary": "min_h abaissé 6 -> 4 px (validé 100 % sur 22 JPEG et run 18:48).",
+      "tech_ref": "core/board_state.py:638"
+    },
+    {
+      "id": "BRD-02",
+      "category": "board",
+      "category_label": "Plateau & Swaps",
+      "status": "fixed",
+      "severity": "P0",
+      "title": "Troupe 3★ coincée sur le banc",
+      "symptom": "Une grosse troupe 3★ (ex. Mousquetaire 3★) reste sur le banc au lieu de remplacer une troupe 1★.",
+      "occurrences": 3,
+      "last_seen": "25/12 18:05",
+      "fix_summary": "used_bench_slots n'est plus empoisonné après rebond + sortie anticipée vers l'Étape 2.",
+      "tech_ref": "core/board_manager.py:844"
+    },
+    {
+      "id": "VIS-03",
+      "category": "vision",
+      "category_label": "Vision & Étoiles",
+      "status": "fixed",
+      "severity": "P1",
+      "title": "Faux 3★ causé par un halo lumineux doré",
+      "symptom": "Une troupe 1★ ou 2★ (ex. Fantôme Royal) est classée 3★ à cause d'un effet lumineux à côté.",
+      "occurrences": 3,
+      "last_seen": "25/12 18:05",
+      "fix_summary": "Classifieur étoile durci : exige bronze_tight < 25 et gold >= 2x bronze.",
+      "tech_ref": "core/board_state.py:586"
+    },
+    {
+      "id": "BRD-05",
+      "category": "board",
+      "category_label": "Plateau & Swaps",
+      "status": "fixed",
+      "severity": "P1",
+      "title": "Swaps aléatoires qui cassent les synergies en fin de partie",
+      "symptom": "Le bot sort une unité clé (ex. Archer Magique 2★) et casse Ranger 4/6 pour un micro-gain incertain.",
+      "occurrences": 2,
+      "last_seen": "25/12 18:05",
+      "fix_summary": "Seuil 1v1 relevé +1% -> +3.5% + protection copies==3 et paliers de synergie actifs.",
+      "tech_ref": "core/board_manager.py:1185"
+    },
+    {
+      "id": "BRD-06",
+      "category": "board",
+      "category_label": "Plateau & Swaps",
+      "status": "fixed",
+      "severity": "P1",
+      "title": "Copie 1★ banc prise pour une 2★",
+      "symptom": "Un Sapeur 1★ sur le banc est sur-évalué en 2★ et remplace un Artificier 2★ sur le plateau.",
+      "occurrences": 2,
+      "last_seen": "25/12 16:10",
+      "fix_summary": "Ne gonfle plus l'étoile visuelle banc lorsque copies est dans (3, 5, 6).",
+      "tech_ref": "core/board_manager.py"
+    },
+    {
+      "id": "BRD-07",
+      "category": "board",
+      "category_label": "Plateau & Swaps",
+      "status": "to_test",
+      "severity": "P0",
+      "title": "Crash complet contre une compo Assassin / Gobelin",
+      "symptom": "Le bot plantait au Round 4 face à un adversaire Assassin (et avant cela, vidait la frontline).",
+      "occurrences": 2,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "NameError: star_map corrigé en stars.get(n, 1) + protection frontline anti_assassin.",
+      "tech_ref": "core/placement_solver.py:494"
+    },
+    {
+      "id": "SHP-04",
+      "category": "shop",
+      "category_label": "Shop & Économie",
+      "status": "fixed",
+      "severity": "P1",
+      "title": "Sacrifice d'une bonne troupe pour un achat trop cher",
+      "symptom": "Le bot vend un Prince Ténébreux utile alors que le remboursement ne suffit même pas à acheter la carte visée.",
+      "occurrences": 2,
+      "last_seen": "25/12 16:10",
+      "fix_summary": "Vérification stricte du remboursement vendable réel (max_refund) avant vente.",
+      "tech_ref": "core/strategy.py"
+    },
+    {
+      "id": "SHP-05",
+      "category": "shop",
+      "category_label": "Shop & Économie",
+      "status": "fixed",
+      "severity": "P2",
+      "title": "Économie Fantôme inactive & Lance-Gobelins 3★ masqué",
+      "symptom": "Cycles payants déclenchés contre un adversaire éliminé et Lance-Gobelins 3★ exclu du bilan.",
+      "occurrences": 2,
+      "last_seen": "25/12 16:10",
+      "fix_summary": "ghost_econ_hold débloqué en R5-R6 + purge pending_sell dès 3★.",
+      "tech_ref": "core/expectimax_planner.py, core/strategy.py"
+    },
+    {
+      "id": "VIS-05",
+      "category": "vision",
+      "category_label": "Vision & Étoiles",
+      "status": "fixed",
+      "severity": "P2",
+      "title": "Porteur d'équipement 2★ lu comme 4★",
+      "symptom": "Une Mousquetaire 2★ équipée d'une hache était lue 4★ à cause de la lueur de l'objet.",
+      "occurrences": 1,
+      "last_seen": "25/12 16:10",
+      "fix_summary": "Zone de lecture perle-platine 4★ resserrée.",
+      "tech_ref": "core/board_state.py"
+    },
+    {
+      "id": "EQP-01",
+      "category": "equip_net",
+      "category_label": "Équipements & Réseau",
+      "status": "fixed",
+      "severity": "P2",
+      "title": "Objet mêlée posé sur une troupe distance",
+      "symptom": "La Hache de Valkyrie était équipée sur une Mousquetaire backline en début de partie.",
+      "occurrences": 1,
+      "last_seen": "25/12 16:10",
+      "fix_summary": "Diffère 1 passe si un combattant mêlée attend sur le banc (2/2 parfaits sur run 18:48).",
+      "tech_ref": "core/board_manager.py"
+    },
+    {
+      "id": "EQP-02",
+      "category": "equip_net",
+      "category_label": "Équipements & Réseau",
+      "status": "to_test",
+      "severity": "P1",
+      "title": "Objet oublié dans la case après vente du porteur",
+      "symptom": "Quand la troupe équipée d'une épée/hache est vendue, l'objet revient en bas à gauche sans être ré-équipé.",
+      "occurrences": 1,
+      "last_seen": "25/12 18:48",
+      "fix_summary": "RunState.sold() ré-enfile automatiquement l'objet dans pending_items.",
+      "tech_ref": "core/strategy.py:270"
+    }
+  ],
+  "sessions": [
+    {
+      "timestamp": "25/12 18:48",
+      "label": "Test vidéo MP4 (2 matchs)",
+      "result": "#3 + crash M2 R4",
+      "notes": "0 bounce, 0 clic SIFT, 88 % ventes rapides ; crash anti_assassin corrigé dans la foulée"
+    },
+    {
+      "timestamp": "25/12 18:05",
+      "label": "Dashboard 2 matchs",
+      "result": "0 Top 1 · 0 Top 2",
+      "notes": "1er run avec boîte noire JPEG -> refonte exécution & vision P4.12"
+    },
+    {
+      "timestamp": "25/12 16:10",
+      "label": "Test 5 matchs",
+      "result": "1 Top 1 · 2 Top 2 (40 %)",
+      "notes": "1er équipement auto OK, boucle deploy M5 coûte le Top 1"
+    },
+    {
+      "timestamp": "25/12 15:56",
+      "label": "Test 2 matchs",
+      "result": "0 Top 1 · 1 Top 2 (#3, #2)",
+      "notes": "Quêtes OK, encore des boucles de déploiement"
+    },
+    {
+      "timestamp": "25/12 14:46",
+      "label": "Test 3 matchs",
+      "result": "0 Top 1 · 0 Top 2 (3× #3)",
+      "notes": "Frontline vidée contre Assassin + Ghost Round détecté"
+    },
+    {
+      "timestamp": "22/12 15:45",
+      "label": "Test 5 matchs",
+      "result": "0 Top 1 · 0 Top 2 (4× #3, 1× #4)",
+      "notes": "Ventes banc qui effaçaient des troupes 2★"
+    },
+    {
+      "timestamp": "22/12 15:14",
+      "label": "Test 3 matchs",
+      "result": "0 Top 1 · 0 Top 2 (3× #3)",
+      "notes": "Hallucinations vision pendant l'écran de chargement"
+    },
+    {
+      "timestamp": "22/12 01:46",
+      "label": "Nocturne 30 matchs",
+      "result": "0 Top 1 · 8 Top 2 (27 %)",
+      "notes": "Coupures Wi-Fi répétées + blocages banc plein"
+    }
+  ]
+}

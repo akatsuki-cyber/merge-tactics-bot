@@ -7,10 +7,14 @@ import {
 import {
   DEFAULT_CONFIG,
   MOCK_LOGS,
+  apiChangeDevPassword,
   apiCheckPrereqs,
   apiExportLogs,
   apiGetBotStatus,
+  apiGetBugRegistry,
+  apiGetDevAuthStatus,
   apiGetMatchHistory,
+  apiLockDevMode,
   apiOpenLogsFolder,
   apiPauseBot,
   apiReadConfig,
@@ -19,6 +23,7 @@ import {
   apiSaveConfig,
   apiStartBot,
   apiStopBot,
+  apiVerifyDevPassword,
   isTauriRuntime,
   subscribeBotEvents,
 } from "./lib/tauri";
@@ -26,6 +31,8 @@ import type {
   AuditReport,
   BotConfig,
   BotStatusPayload,
+  BugRegistryPayload,
+  DevAuthStatus,
   LogEntry,
   MatchRecord,
   NavTab,
@@ -33,15 +40,20 @@ import type {
 } from "./lib/types";
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
+import { DevAuthModal } from "./components/DevAuthModal";
 import { PlayerView } from "./views/PlayerView";
 import { OverviewView } from "./views/OverviewView";
 import { ConsoleView } from "./views/ConsoleView";
 import { HistoryView } from "./views/HistoryView";
+import { BugsView } from "./views/BugsView";
 import { SettingsView } from "./views/SettingsView";
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
+  // Always start in public Player Mode; Developer Mode requires password unlock per session
   const [devMode, setDevMode] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authStatus, setAuthStatus] = useState<DevAuthStatus | null>(null);
   const [status, setStatus] = useState<BotStatusPayload>({
     state: "stopped",
     pid: null,
@@ -51,6 +63,11 @@ export function App() {
   const [config, setConfig] = useState<BotConfig>(DEFAULT_CONFIG);
   const [prereqs, setPrereqs] = useState<PrereqItem[]>([]);
   const [history, setHistory] = useState<MatchRecord[]>([]);
+  const [bugRegistry, setBugRegistry] = useState<BugRegistryPayload>({
+    updated_at: "",
+    bugs: [],
+    sessions: [],
+  });
   const [logs, setLogs] = useState<LogEntry[]>(() => (isTauriRuntime() ? [] : MOCK_LOGS));
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
   const [busy, setBusy] = useState(false);
@@ -88,50 +105,69 @@ export function App() {
     }
   }, []);
 
+  const refreshBugRegistry = useCallback(async () => {
+    try {
+      setBugRegistry(await apiGetBugRegistry());
+    } catch {
+      // Keep current registry
+    }
+  }, []);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      setAuthStatus(await apiGetDevAuthStatus());
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
-      const [st, cfg, pr, hist] = await Promise.all([
+      const [st, cfg, pr, hist, bugs, auth] = await Promise.all([
         apiGetBotStatus(),
         apiReadConfig(),
         apiCheckPrereqs(),
         apiGetMatchHistory(30),
+        apiGetBugRegistry(),
+        apiGetDevAuthStatus(),
       ]);
       if (!active) return;
       setStatus(st);
       setConfig(cfg);
-      setDevMode(Boolean(cfg.dev_mode));
       setPrereqs(pr);
       setHistory(hist);
+      setBugRegistry(bugs);
+      setAuthStatus(auth);
+      setDevMode(Boolean(auth.unlocked));
     })();
     return () => {
       active = false;
     };
   }, []);
 
-  const toggleDevMode = useCallback(() => {
-    setDevMode((prev) => {
-      const next = !prev;
-      setConfig((cur) => {
-        const updated = { ...cur, dev_mode: next };
-        apiSaveConfig(updated).catch(() => {});
-        return updated;
-      });
-      return next;
-    });
-  }, []);
+  const handleToggleDevMode = useCallback(() => {
+    if (devMode) {
+      setDevMode(false);
+      apiLockDevMode()
+        .then(refreshAuthStatus)
+        .catch(() => {});
+    } else {
+      setAuthModalOpen(true);
+    }
+  }, [devMode, refreshAuthStatus]);
 
-  // Global keyboard command: Ctrl+Shift+D toggles Developer Mode from anywhere
+  // Global keyboard command: Ctrl+Shift+D opens Dev Auth modal or locks Dev Mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
         e.preventDefault();
-        toggleDevMode();
+        handleToggleDevMode();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleDevMode]);
+  }, [handleToggleDevMode]);
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
@@ -220,24 +256,43 @@ export function App() {
   };
 
   const handleSaveConfig = async (next: BotConfig) => {
-    const path = await apiSaveConfig(next);
-    setConfig(next);
-    setDevMode(Boolean(next.dev_mode));
+    const sanitized = { ...next, dev_mode: false };
+    const path = await apiSaveConfig(sanitized);
+    setConfig(sanitized);
     await refreshPrereqs();
     return path;
   };
 
   const handlePlayerMatchesChange = (n: number) => {
-    const next = { ...config, default_matches: n };
+    const clamped = Math.max(0, Math.min(999, Math.trunc(n)));
+    const next = { ...config, default_matches: clamped };
     setConfig(next);
     apiSaveConfig(next).catch(() => {});
   };
 
+  const handleChangeDevPassword = async (curPw: string, newPw: string) => {
+    const msg = await apiChangeDevPassword(curPw, newPw);
+    await refreshAuthStatus();
+    return msg;
+  };
+
   const errorCount = logs.filter((l) => l.level === "ERROR").length;
+  const pendingBugCount = bugRegistry.bugs.filter((b) => b.status !== "fixed").length;
 
   return (
     <div className={`flex h-screen flex-col bg-canvas text-ink ${config.high_contrast ? "high-contrast" : ""}`}>
-      <Titlebar devMode={devMode} onToggleDevMode={toggleDevMode} />
+      <Titlebar devMode={devMode} onToggleDevMode={handleToggleDevMode} />
+
+      <DevAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onVerify={apiVerifyDevPassword}
+        onSuccess={() => {
+          setAuthModalOpen(false);
+          setDevMode(true);
+          refreshAuthStatus();
+        }}
+      />
 
       {!devMode ? (
         <main className="flex-1 overflow-y-auto p-6">
@@ -254,7 +309,7 @@ export function App() {
             onResume={handleResume}
             onStop={handleStop}
             onRefreshPrereqs={refreshPrereqs}
-            onOpenDevMode={toggleDevMode}
+            onOpenDevMode={handleToggleDevMode}
           />
         </main>
       ) : (
@@ -264,6 +319,7 @@ export function App() {
             onSelect={setTab}
             botState={status.state}
             errorCount={errorCount}
+            pendingBugCount={pendingBugCount}
             onOpenLogs={() => apiOpenLogsFolder().catch(() => {})}
           />
           <main className="flex-1 overflow-y-auto p-5">
@@ -289,7 +345,15 @@ export function App() {
               <ConsoleView logs={logs} onClear={() => setLogs([])} onExport={apiExportLogs} />
             )}
             {tab === "history" && <HistoryView history={history} onRefresh={refreshHistory} />}
-            {tab === "settings" && <SettingsView config={config} onSave={handleSaveConfig} />}
+            {tab === "bugs" && <BugsView registry={bugRegistry} onRefresh={refreshBugRegistry} />}
+            {tab === "settings" && (
+              <SettingsView
+                config={config}
+                authStatus={authStatus}
+                onSave={handleSaveConfig}
+                onChangePassword={handleChangeDevPassword}
+              />
+            )}
           </main>
         </div>
       )}

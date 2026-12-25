@@ -85,8 +85,8 @@ pub fn validate_config(cfg: &BotConfig) -> Result<(), String> {
     if cfg.ruler != "royale_king" {
         return Err(format!("Ruler non supporté : {}", cfg.ruler));
     }
-    if cfg.default_matches > 100 {
-        return Err("Le nombre de matchs doit être compris entre 0 (infini) et 100.".to_string());
+    if cfg.default_matches > 999 {
+        return Err("Le nombre de matchs doit être compris entre 0 (infini) et 999.".to_string());
     }
     if cfg.bot_root.trim().is_empty() {
         return Err("Le chemin racine du bot ne peut pas être vide.".to_string());
