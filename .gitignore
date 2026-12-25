@@ -32,3 +32,9 @@ AGENTS.md
 PROMPT_GEMINI_*.md
 .agents/
 .github/agents/
+
+# Tauri dashboard build outputs
+dashboard-tauri/node_modules/
+dashboard-tauri/dist/
+dashboard-tauri/src-tauri/target/
+config/dashboard_config.json

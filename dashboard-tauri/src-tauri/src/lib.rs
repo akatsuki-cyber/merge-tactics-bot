@@ -1,0 +1,231 @@
+mod bot_process;
+mod config_store;
+mod prereqs;
+mod stats_reader;
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, State};
+
+use bot_process::{BotRunState, BotRuntime, BotStatusPayload};
+use config_store::BotConfig;
+use prereqs::PrereqItem;
+use stats_reader::MatchRecord;
+
+struct AppState {
+    runtime: Arc<Mutex<BotRuntime>>,
+    config: Mutex<BotConfig>,
+}
+
+#[tauri::command]
+fn get_bot_status(state: State<'_, AppState>) -> Result<BotStatusPayload, String> {
+    let rt = state.runtime.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
+    Ok(rt.status.clone())
+}
+
+#[tauri::command]
+fn start_bot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    override_config: Option<BotConfig>,
+) -> Result<BotStatusPayload, String> {
+    let cfg = match override_config {
+        Some(c) => {
+            config_store::validate_config(&c)?;
+            if let Ok(mut g) = state.config.lock() {
+                *g = c.clone();
+            }
+            c
+        }
+        None => state
+            .config
+            .lock()
+            .map_err(|_| "Verrou config corrompu".to_string())?
+            .clone(),
+    };
+    bot_process::spawn_bot(app, state.runtime.clone(), &cfg)
+}
+
+#[tauri::command]
+fn stop_bot(app: AppHandle, state: State<'_, AppState>) -> Result<BotStatusPayload, String> {
+    bot_process::stop_bot(&app, &state.runtime)
+}
+
+#[tauri::command]
+fn pause_bot(app: AppHandle, state: State<'_, AppState>) -> Result<BotStatusPayload, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let pause_flag = Path::new(&cfg.bot_root).join("logs").join(".pause");
+    if let Some(parent) = pause_flag.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&pause_flag, "paused");
+
+    let status = {
+        let mut rt = state.runtime.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
+        if rt.status.state == BotRunState::Running {
+            rt.status.state = BotRunState::Paused;
+            rt.status.message = "En pause (fin de manche / recherche suspendue)".into();
+        }
+        rt.status.clone()
+    };
+    let _ = app.emit("bot:status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn resume_bot(app: AppHandle, state: State<'_, AppState>) -> Result<BotStatusPayload, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let pause_flag = Path::new(&cfg.bot_root).join("logs").join(".pause");
+    let _ = fs::remove_file(&pause_flag);
+
+    let status = {
+        let mut rt = state.runtime.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
+        if rt.status.state == BotRunState::Paused {
+            rt.status.state = BotRunState::Running;
+            rt.status.message = format!(
+                "Actif (PID {}) · reprise",
+                rt.status.pid.unwrap_or_default()
+            );
+        }
+        rt.status.clone()
+    };
+    let _ = app.emit("bot:status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn check_prerequisites(state: State<'_, AppState>) -> Result<Vec<PrereqItem>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    Ok(prereqs::check_all(Path::new(&cfg.bot_root)))
+}
+
+#[tauri::command]
+fn get_match_history(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<MatchRecord>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    Ok(stats_reader::read_match_history(
+        Path::new(&cfg.bot_root),
+        limit.unwrap_or(25),
+    ))
+}
+
+#[tauri::command]
+fn run_auto_audit(
+    state: State<'_, AppState>,
+    last_matches: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    stats_reader::run_auto_audit_json(Path::new(&cfg.bot_root), last_matches.unwrap_or(5))
+}
+
+#[tauri::command]
+fn read_config(state: State<'_, AppState>) -> Result<BotConfig, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn save_config(state: State<'_, AppState>, config: BotConfig) -> Result<String, String> {
+    let path = config_store::write_config(&config)?;
+    if let Ok(mut g) = state.config.lock() {
+        *g = config;
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+fn export_logs(state: State<'_, AppState>, content: String) -> Result<String, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let logs_dir = Path::new(&cfg.bot_root).join("logs");
+    fs::create_dir_all(&logs_dir).map_err(|e| format!("Création dossier logs impossible : {e}"))?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let out_path = logs_dir.join(format!("dashboard_export_{ts}.log"));
+    fs::write(&out_path, content).map_err(|e| format!("Écriture export impossible : {e}"))?;
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_logs_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let flight = Path::new(&cfg.bot_root).join("logs").join("flight_recorder");
+    let target = if flight.is_dir() {
+        flight
+    } else {
+        Path::new(&cfg.bot_root).join("logs")
+    };
+    let _ = fs::create_dir_all(&target);
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Ouverture explorateur impossible : {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let initial_cfg = config_store::load_config();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState {
+            runtime: Arc::new(Mutex::new(BotRuntime::default())),
+            config: Mutex::new(initial_cfg),
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bot_status,
+            start_bot,
+            stop_bot,
+            pause_bot,
+            resume_bot,
+            check_prerequisites,
+            get_match_history,
+            run_auto_audit,
+            read_config,
+            save_config,
+            export_logs,
+            open_logs_folder,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Merge Tactics Control");
+}
