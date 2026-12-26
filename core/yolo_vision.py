@@ -32,6 +32,7 @@ import numpy as np
 from config.board_layout import (
     BENCH_CELLS,
     PLAYER_HEX_ROWS,
+    SHOP_TILES,
 )
 from config.unit_costs import unit_costs
 
@@ -42,6 +43,10 @@ DEFAULT_MODELS_DIR = "models"
 DEFAULT_YOLO_MODEL = os.path.join(DEFAULT_MODELS_DIR, "board_yolo.onnx")
 DEFAULT_CROP_MODEL = os.path.join(DEFAULT_MODELS_DIR, "unit_crop_clf.onnx")
 DEFAULT_CLASSES_JSON = os.path.join(DEFAULT_MODELS_DIR, "classes.json")
+DEFAULT_CROP_CLASSES_JSON = os.path.join(DEFAULT_MODELS_DIR, "crop_classes.json")
+DEFAULT_SHOP_MODEL = os.path.join(DEFAULT_MODELS_DIR, "shop_card_clf.onnx")
+DEFAULT_SHOP_CLASSES_JSON = os.path.join(DEFAULT_MODELS_DIR, "shop_classes.json")
+OOD_CLASS_NAMES = frozenset({"_empty", "_background", "_unknown"})
 
 
 @dataclass(frozen=True)
@@ -169,7 +174,7 @@ class UnitCropClassifier:
     def __init__(
         self,
         model_path=DEFAULT_CROP_MODEL,
-        classes_path=DEFAULT_CLASSES_JSON,
+        classes_path=None,
         input_size=96,
         min_conf=0.65,
         min_margin=0.10,
@@ -177,6 +182,15 @@ class UnitCropClassifier:
         self.input_size = int(input_size)
         self.min_conf = float(min_conf)
         self.min_margin = float(min_margin)
+        if classes_path is None:
+            if (
+                model_path
+                and os.path.isfile(DEFAULT_CROP_CLASSES_JSON)
+                and os.path.abspath(model_path) == os.path.abspath(DEFAULT_CROP_MODEL)
+            ):
+                classes_path = DEFAULT_CROP_CLASSES_JSON
+            else:
+                classes_path = DEFAULT_CLASSES_JSON
         self.classes = load_class_names(classes_path)
         self.runner = _OnnxRunner(model_path)
         if self.runner.ready:
@@ -229,9 +243,12 @@ class UnitCropClassifier:
             best_p, second_p = float(prob_vec[best_i]), float(prob_vec[second_i])
             if best_i >= n_cls or best_p < self.min_conf or (best_p - second_p) < self.min_margin:
                 continue
+            cls_name = self.classes[best_i]
+            if cls_name in OOD_CLASS_NAMES:
+                continue
             results.append(
                 PerceivedUnit(
-                    name=self.classes[best_i],
+                    name=cls_name,
                     star=int(u.star),
                     confidence=best_p,
                     zone=zone,
@@ -243,6 +260,90 @@ class UnitCropClassifier:
                 )
             )
         return results
+
+
+class ShopCardClassifier:
+    """Ultra-fast batched 64x64 ONNX classifier for all 3 shop slots (`< 1.5 ms`)."""
+
+    def __init__(
+        self,
+        model_path=DEFAULT_SHOP_MODEL,
+        classes_path=DEFAULT_SHOP_CLASSES_JSON,
+        input_size=64,
+        min_conf=0.86,
+        min_margin=0.20,
+        empty_skip_conf=0.90,
+    ):
+        self.input_size = int(input_size)
+        self.min_conf = float(min_conf)
+        self.min_margin = float(min_margin)
+        self.empty_skip_conf = float(empty_skip_conf)
+        self.classes = load_class_names(classes_path)
+        self.runner = _OnnxRunner(model_path)
+        if self.runner.ready:
+            logger.info(
+                f"[YOLO] ShopCardClassifier ready ({self.runner.backend}, "
+                f"{len(self.classes)} classes, {self.input_size}x{self.input_size})"
+            )
+
+    @property
+    def ready(self):
+        return self.runner.ready
+
+    def classify_tiles(self, screen, tiles=SHOP_TILES):
+        """Classify all shop tiles in ONE batched ONNX pass.
+
+        Returns a list of length `len(tiles)` where each entry is either
+        `(name, conf, margin)` or `None` if the tile could not be cropped.
+        """
+        if not self.ready or not isinstance(screen, np.ndarray) or screen.size == 0:
+            return [None] * len(tiles)
+
+        h, w = screen.shape[:2]
+        sx, sy = w / 900.0, h / 1600.0
+        crops = []
+        valid_idx = []
+        for i, (y0, y1, x0, x1) in enumerate(tiles):
+            ry0 = int(round(y0 * sy)) if h != 1600 else y0
+            ry1 = int(round(y1 * sy)) if h != 1600 else y1
+            rx0 = int(round(x0 * sx)) if w != 900 else x0
+            rx1 = int(round(x1 * sx)) if w != 900 else x1
+            if ry0 < 0 or rx0 < 0 or ry1 > h or rx1 > w or ry1 <= ry0 or rx1 <= rx0:
+                continue
+            tile = screen[ry0:ry1, rx0:rx1]
+            if tile.size == 0:
+                continue
+            resized = cv2.resize(tile, (self.input_size, self.input_size), interpolation=cv2.INTER_AREA)
+            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+            crops.append(np.transpose(rgb, (2, 0, 1)))
+            valid_idx.append(i)
+
+        out = [None] * len(tiles)
+        if not crops:
+            return out
+
+        batch = np.stack(crops, axis=0)
+        logits = self.runner.run(batch)
+        if logits.ndim == 1:
+            logits = logits[None, :]
+        row_sums = logits.sum(axis=-1)
+        if np.all((logits >= 0.0) & (logits <= 1.0)) and np.allclose(row_sums, 1.0, atol=1e-2):
+            probs = logits
+        else:
+            probs = _softmax(logits)
+
+        n_cls = len(self.classes)
+        for slot_i, prob_vec in zip(valid_idx, probs):
+            if prob_vec.shape[0] < 2:
+                continue
+            top2 = np.argpartition(prob_vec, -2)[-2:]
+            top2 = top2[np.argsort(-prob_vec[top2])]
+            bi, si = int(top2[0]), int(top2[1])
+            if bi >= n_cls:
+                continue
+            bp, sp = float(prob_vec[bi]), float(prob_vec[si])
+            out[slot_i] = (self.classes[bi], bp, bp - sp)
+        return out
 
 
 class YoloBoardDetector:
@@ -463,13 +564,13 @@ class ZeroTapPerception:
         self,
         yolo_path=DEFAULT_YOLO_MODEL,
         crop_path=DEFAULT_CROP_MODEL,
-        classes_path=DEFAULT_CLASSES_JSON,
+        classes_path=None,
     ):
         self.crop_classifier = UnitCropClassifier(
             model_path=crop_path, classes_path=classes_path
         )
         self.yolo_detector = YoloBoardDetector(
-            model_path=yolo_path, classes_path=classes_path
+            model_path=yolo_path, classes_path=(classes_path or DEFAULT_CLASSES_JSON)
         )
 
     @property

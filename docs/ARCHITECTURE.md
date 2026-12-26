@@ -18,27 +18,31 @@ merge-tactics-bot/
 ├── docs/                   # Guides utilisateur & architecture
 ├── config/                 # Données Saison 12 : unités, traits, quêtes, modificateurs, géométrie 900×1600
 ├── core/                   # Cœur IA, vision & transport
-│   ├── expectimax_planner.py   # Décision tour par tour (surrogate + ICM 4 joueurs + tempo)
+│   ├── expectimax_planner.py   # Décision tour par tour (Bellman Stopping + ICM Markovien + surrogate)
+│   ├── bellman_search.py       # Recherche Expectimax profondeur 2–3 + arrêt optimal sur V_phi(s)
 │   ├── turn_search.py          # Recherche combinatoire + PoolTracker hypergéométrique
 │   ├── strategy.py             # RunState, DeployPlanner (achats, financement, ventes 0-tap)
-│   ├── combat_surrogate.py     # Réseau MLP NumPy (91,46 % W/L holdout)
-│   ├── icm.py                  # Équité tournoi 4 joueurs (Malmuth-Harville)
-│   ├── pool_tracker.py         # Probabilités exactes du pool partagé
-│   ├── board_manager.py        # Déploiement, swaps banc↔plateau, équipements, resync 0-tap
-│   ├── placement_solver.py     # Micro-simulation 2D & contre-placement
+│   ├── spatial_surrogate.py    # Set-Transformer 2D ONNX P3 (0,48 ms, dist. dégâts 15 classes)
+│   ├── tournament_value_net.py # Réseau de valeur tournoi V_phi(s) P3 (NumPy 2 µs, E[Trophées])
+│   ├── combat_surrogate.py     # Réseau MLP NumPy legacy (91,46 % W/L holdout)
+│   ├── icm.py                  # ICM Markovien 4J P4 (Ghost Rounds + overflow PV négatif + PMF 15 classes)
+│   ├── pool_tracker.py         # Probabilités exactes du pool partagé + prior bayésien & buckets exacts
+│   ├── board_manager.py        # Déploiement, swaps vérifiés (_verified_drag), équipements, resync 0-tap
+│   ├── placement_solver.py     # Micro-simulation 2D + Nash 1v1 Regret-Matching+ sur FastFight P4
 │   ├── board_state.py          # Vision OpenCV (shop, élixir, barres PV, étoiles 1★-4★, Ghost Round)
-│   ├── yolo_vision.py          # Inférence ONNX 0-tap (UnitCropClassifier + YoloBoardDetector)
+│   ├── yolo_vision.py          # Inférence ONNX 0-tap (UnitCropClassifier 3 zones + ShopCardClassifier)
 │   ├── state_grounding.py      # Réconciliation écran ↔ mémoire interne
 │   ├── flight_recorder.py      # Boîte noire visuelle async (JPEG annotés + events.jsonl)
-│   ├── scrcpy_controller.py    # Flux vidéo H.264 + contrôle binaire (+ enregistrement MP4)
+│   ├── scrcpy_controller.py    # Flux vidéo H.264 + contrôle binaire (+ auto-reconnexion & MP4)
 │   └── adb_controller.py       # Transport ADB de secours
 ├── data/                   # Registre structuré des bugs (`bugs_registry.json`) & méta-recherches
-├── sim/                    # Simulateur 4 joueurs (`tournament_lab.py`, `self_play.py`)
-├── ml/                     # Entraînement surrogate & classifieurs ONNX
-├── models/                 # Poids compilés (`combat_surrogate.npz`, modèles ONNX)
+├── sim/                    # Simulateur 4J (`tournament_lab.py`), 2D Hex (`combat_2d.py`), pont Rust (`fastfight_bridge.py`)
+├── sim_fastfight/          # Moteur natif Rust 2D Hex (`dt=0,1s`, 12 traits, 12 objets liés, daemon NDJSON)
+├── ml/                     # Entraînement surrogate, Set-Transformer 2D, V_phi(s) & classifieurs ONNX
+├── models/                 # Poids compilés (`spatial_surrogate.onnx`, `tournament_value_net.npz`, `shop_card_clf.onnx`, `unit_crop_clf.onnx`, `combat_surrogate.npz`)
 ├── templates/              # Templates OpenCV (unités, récompenses, modificateurs, rulers, boutons)
-├── utils/                  # Auto-audit (`auto_audit.py`), rapports (`stats_report.py`), calibration
-└── tests/                  # Suites unitaires complètes (`unittest`)
+├── utils/                  # Auto-audit (`auto_audit.py`), replay MP4 (`audit_video.py`), calibration (`calibrate_lab.py`), stats (`stats_report.py`)
+└── tests/                  # 40+ suites unitaires complètes (`unittest`)
 ```
 
 ---

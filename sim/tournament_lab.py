@@ -1649,6 +1649,8 @@ def play_4player_lobby(
     candidate_knows_modifier=True,
     candidate_granular_quests=None,
     r4_scout_miscount_prob=0.0,
+    round_callback=None,
+    pre_deploy_callback=None,
 ):
     """Simulate a full Season 12 4-player lobby until 1 winner remains."""
     if opponent_mode not in ("mixed", "legacy"):
@@ -1769,6 +1771,11 @@ def play_4player_lobby(
             p.state.alive_opp_rulers = tuple(
                 pl.ruler_type for pl in alive_players if pl.seat != p.seat
             )
+
+        if pre_deploy_callback is not None:
+            pre_deploy_callback(round_num, players, match_modifier)
+
+        for p in alive_players:
             if (
                 p.seat == 0
                 and scout_pool_from_round is not None
@@ -1785,6 +1792,9 @@ def play_4player_lobby(
                     if not dead_p.alive and dead_p.seat != 0:
                         pt.eliminate_opponent(dead_p.seat)
             _run_deploy_turn(p, pool, q_rngs[p.seat], match_modifier=match_modifier)
+
+        if round_callback is not None:
+            round_callback(round_num, players, match_modifier)
 
         for pairing_index, (pa, pb, pb_is_ghost) in enumerate(pairings):
             eff_pb_size = pb.team_cap()
@@ -1868,6 +1878,7 @@ def play_4player_lobby(
     return {
         "place": place,
         "trophies": TROPHY_BY_PLACE[place],
+        "seat_places": {p.seat: ordered.index(p) + 1 for p in players},
         "rounds": cand.state.round_num,
         "quests": cand.quests_claimed,
         "rewards": list(cand.state.rewards_taken),

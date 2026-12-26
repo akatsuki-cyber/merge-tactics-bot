@@ -1,0 +1,59 @@
+name: Build FastFight Rust Engine
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sim_fastfight/**"
+      - "sim/combat_2d.py"
+      - "sim/fastfight_bridge.py"
+      - "tests/test_stockfish_p2_fastfight.py"
+      - ".github/workflows/build-fastfight.yml"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sim_fastfight/target
+          key: ${{ runner.os }}-fastfight-${{ hashFiles('sim_fastfight/Cargo.toml', 'sim_fastfight/src/**') }}
+
+      - name: Cargo test (release)
+        working-directory: sim_fastfight
+        run: cargo test --release
+
+      - name: Cargo build (release)
+        working-directory: sim_fastfight
+        run: cargo build --release
+
+      - name: Native Rust throughput benchmark (5,000 6v6 2D Hex battles)
+        run: .\sim_fastfight\target\release\fastfight.exe --bench 5000
+
+      - name: Setup Python for cross-language parity check
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip; pip install numpy opencv-python-headless
+
+      - name: Run Python <-> Rust parity & P2 tests
+        run: python -m unittest -v tests.test_stockfish_p2_fastfight
+
+      - name: Upload fastfight.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastfight-windows-x64
+          path: sim_fastfight/target/release/fastfight.exe
+          retention-days: 30

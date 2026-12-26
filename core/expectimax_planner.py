@@ -30,12 +30,13 @@ from config.target_comp import TARGET_COMP, _TIER_OF
 from config.traits import shared_traits_with, thresholds_completed
 from config.unit_costs import is_free_cycle_troop, sell_value, unit_costs
 from config.unit_roles import combat_power
+from core.bellman_search import BellmanExpectimaxEngine, get_shared_value_net
 from core.combat_surrogate import (
     DEFAULT_SURROGATE_PATH,
     NeuralCombatSurrogate,
     encode_team,
 )
-from core.icm import analyze_icm
+from core.icm import analyze_icm, analyze_icm_markov
 from core.strategy import MAX_DISTINCT_TROOPS
 from core.turn_search import DEFAULT_SEARCH_CONFIG, TurnSearchPlanner
 
@@ -97,6 +98,16 @@ class ExpectimaxConfig:
     enable_ghost_econ_hold: bool = True
     ghost_hold_min_p: float = 0.50
     enable_ruler_macro_tempo: bool = True
+    # Stockfish P4: Markovian ICM (Ghost + negative HP overflow) & Bellman Expectimax Stopping
+    enable_markov_icm: bool = True
+    enable_bellman_stopping: bool = True
+    bellman_depth: int = 2
+    bellman_hold_margin: float = 0.0
+    bellman_extra_roll_ev: float = 0.25
+    bellman_min_round: int = 3
+    bellman_max_round: int = 6
+    enable_bellman_shop_rerank: bool = False
+    bellman_rerank_weight: float = 2.0
 
 
 DEFAULT_EXPECTIMAX_CONFIG = ExpectimaxConfig()
@@ -284,6 +295,10 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         self.surrogate = (
             surrogate if surrogate is not None else get_shared_surrogate(surrogate_path)
         )
+        self.bellman = BellmanExpectimaxEngine(
+            value_net=get_shared_value_net(),
+            surrogate=self.surrogate,
+        )
         if self.board_manager is not None:
             self.board_manager.surrogate = self.surrogate
 
@@ -296,6 +311,13 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             avg_opp = max(2, min(10, 11 - state.round_num))
             all_hps = [state.current_hp] + [avg_opp] * (alive_cnt - 1) + [0] * (4 - alive_cnt)
             self_slot = 0
+        if self.expectimax_config.enable_markov_icm:
+            return analyze_icm_markov(
+                all_hps,
+                self_idx=self_slot,
+                round_num=state.round_num,
+                next_opp_is_ghost=bool(getattr(state, "next_opp_is_ghost", False)),
+            )
         return analyze_icm(all_hps, self_idx=self_slot, round_num=state.round_num)
 
     def _scouted_opp_emb(self, state, tracker=None):
@@ -892,13 +914,39 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                     sell_merges.append(c)
 
             if keep_merges:
+                bell_merge_q = {}
+                if (
+                    ecfg.enable_bellman_shop_rerank
+                    and len(keep_merges) >= 2
+                    and self.bellman is not None
+                    and self.bellman.ready
+                ):
+                    ranked_m = self.bellman.rank_shop_candidates(
+                        [(c, "merge") for c in keep_merges],
+                        state.copies,
+                        elixir,
+                        state,
+                        tracker,
+                        team_cap=self._team_cap(state),
+                        ruler_id=getattr(self.ruler, "id", "royale_king"),
+                        base_p=base_p,
+                        free_first=self._is_free_first_buy(state),
+                        include_refresh_backup=True,
+                    )
+                    for r in ranked_m:
+                        bell_merge_q[r["card"].name] = r["q_val"]
+
                 def _surr_merge_key(c):
                     base_k = self._merge_sort_key(c, state, tracker)
-                    if not use_surr_shop or ecfg.w_surr_merge == 0.0:
+                    bonus = 0.0
+                    if use_surr_shop and ecfg.w_surr_merge != 0.0:
+                        dp, dm = deltas.get(c.name, (0.0, 0.0))
+                        bonus += urg * (ecfg.w_surr_merge * dp + ecfg.w_margin_new * dm)
+                    if c.name in bell_merge_q:
+                        bonus += ecfg.bellman_rerank_weight * bell_merge_q[c.name]
+                    if bonus == 0.0:
                         return base_k
-                    dp, dm = deltas.get(c.name, (0.0, 0.0))
-                    surr_bonus = urg * (ecfg.w_surr_merge * dp + ecfg.w_margin_new * dm)
-                    return (base_k[0], base_k[1] - surr_bonus, base_k[2])
+                    return (base_k[0], base_k[1] - bonus, base_k[2])
 
                 keep_merges.sort(key=_surr_merge_key)
                 return keep_merges[0], "merge"
@@ -1085,14 +1133,53 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             ):
                 return None, f"expectimax_low_odds_hold(p={base_p:.2f})"
 
-        # Weak board or ICM bubble -> grant extra rolls to stabilize immediately!
+        # Stockfish P4: Exact Depth 2-3 Bellman Optimal Stopping (ROLL vs HOLD) via V_phi(s)
+        bellman_roll_boost = False
+        if (
+            ecfg.enable_bellman_stopping
+            and self.bellman is not None
+            and self.bellman.ready
+            and tracker is not None
+            and mod.sell_next_round_elixir == 0
+            and ecfg.bellman_min_round <= state.round_num <= ecfg.bellman_max_round
+            and elixir >= 3
+        ):
+            bell = self.bellman.evaluate_stop_vs_roll(
+                state.copies,
+                elixir=elixir,
+                state=state,
+                tracker=tracker,
+                team_cap=self._team_cap(state),
+                ruler_id=getattr(self.ruler, "id", "royale_king"),
+                base_p=base_p,
+                depth=ecfg.bellman_depth,
+                roll_cost=1,
+                hold_margin=ecfg.bellman_hold_margin,
+            )
+            if (
+                not bell["should_roll"]
+                and not all_in
+                and not getattr(state, "scout_threat_high", False)
+                and state.current_hp >= ecfg.strong_board_min_hp
+                and elixir < 14
+                and stars_2plus_count >= min_2stars_to_hold
+            ):
+                return None, f"bellman_hold(ev={bell['roll_ev']:+.2f},hit={bell['hit_prob']:.2f})"
+            if bell["should_roll"] and bell["roll_ev"] >= ecfg.bellman_extra_roll_ev:
+                bellman_roll_boost = True
+
+        # Weak board, ICM bubble, or positive Bellman roll EV -> grant extra rolls!
         weak_bonus = (
             ecfg.extra_weak_cycles
             if (
                 ecfg.enable_icm_tempo
                 and ecfg.extra_weak_cycles > 0
                 and state.round_num >= 3
-                and (base_p <= eff_weak_roll_p or (icm is not None and icm.bubble_survival))
+                and (
+                    base_p <= eff_weak_roll_p
+                    or (icm is not None and icm.bubble_survival)
+                    or bellman_roll_boost
+                )
             )
             else 0
         )

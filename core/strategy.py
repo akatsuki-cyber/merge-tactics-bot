@@ -2458,9 +2458,15 @@ class DeployPlanner:
                     def _do_fast_swipe():
                         if is_fast_transport(self.adb):
                             t_sw = time.monotonic()
-                            self.adb.swipe(
-                                sx, sy - 20, *SELL_DROP_POINT, duration_ms=(240 if is_1v1 else 300)
-                            )
+                            dur = 190 if is_1v1 else 210
+                            if hasattr(self.adb, "_ctrl_swipe"):
+                                self.adb.swipe(
+                                    sx, sy - 20, *SELL_DROP_POINT, duration_ms=dur, profile="fast_sell"
+                                )
+                            else:
+                                self.adb.swipe(
+                                    sx, sy - 20, *SELL_DROP_POINT, duration_ms=(240 if is_1v1 else 300)
+                                )
 
                             def _swipe_sold(f):
                                 if f is None:
@@ -3133,7 +3139,10 @@ class DeployPlanner:
                 _, z_idx, z_name, z_star, z_excess = best_z
                 sx, sy = BENCH_CELLS[z_idx]
                 t_sw = time.monotonic()
-                self.adb.swipe(sx, sy - 20, *SELL_DROP_POINT, duration_ms=300)
+                if hasattr(self.adb, "_ctrl_swipe"):
+                    self.adb.swipe(sx, sy - 20, *SELL_DROP_POINT, duration_ms=210, profile="fast_sell")
+                else:
+                    self.adb.swipe(sx, sy - 20, *SELL_DROP_POINT, duration_ms=300)
                 t_after_sw = time.monotonic()
 
                 def _z_sold(f):
