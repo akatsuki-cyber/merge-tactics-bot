@@ -24,7 +24,6 @@ import {
   Info,
   Battery,
   ShieldAlert,
-  Crown,
   Moon,
   Wifi,
   LifeBuoy,
@@ -43,7 +42,7 @@ import type {
   RulerId,
 } from "../lib/types";
 import type { UIStrings } from "../lib/i18n";
-import { RULER_CATALOG } from "../lib/rulers";
+import { RulerVisualPicker } from "../components/VisualAssetPickers";
 import { SPRING_FLUID } from "../lib/motion";
 import {
   Button,
@@ -662,24 +661,16 @@ export function PlayerView({
 
           {/* Session Controls: Ruler + Mode Nuit + Exact Match Stepper & Presets */}
           <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.06] pt-3">
-            {/* Left: Ruler Selector + Night Mode Toggle */}
+            {/* Left: Visual Ruler Portrait Picker + Night Mode Toggle */}
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1.5 rounded-inner border border-white/10 bg-canvas/85 pl-2.5 pr-1.5 h-8">
-                <Crown className="h-3.5 w-3.5 text-gold shrink-0" />
-                <select
-                  aria-label={t.rulerLabel}
-                  disabled={isActive}
-                  value={config.ruler}
-                  onChange={(e) => onRulerChange(e.target.value as RulerId)}
-                  className="bg-transparent text-xs font-medium text-ink focus:outline-none disabled:opacity-50"
-                >
-                  {RULER_CATALOG.map((r) => (
-                    <option key={r.id} value={r.id} className="bg-surface text-ink">
-                      {r.name} ({r.badge})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <RulerVisualPicker
+                selectedRulerId={config.ruler}
+                language={config.language}
+                variant="pill"
+                includeGeneric
+                disabled={isActive}
+                onSelectRuler={onRulerChange}
+              />
 
               <button
                 type="button"

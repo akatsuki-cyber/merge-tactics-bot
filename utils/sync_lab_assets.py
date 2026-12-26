@@ -24,7 +24,7 @@ from config.unit_roles import troop_role
 
 BASE_URL = "https://mergetacticsbuild.com"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PUBLIC_WIKI_DIR = os.path.join(REPO_ROOT, "dashboard-tauri", "public", "wiki")
+PUBLIC_WIKI_DIR = os.path.join(REPO_ROOT, "dashboard-tauri", "src", "assets", "wiki")
 CATALOG_OUT = os.path.join(REPO_ROOT, "dashboard-tauri", "src", "data", "wikiCatalog.json")
 TEMPLATES_DIR = os.path.join(REPO_ROOT, "templates")
 

@@ -25,26 +25,26 @@ Plug in your Android phone or tablet over USB, pick how many matches you want to
 ## Dashboard & Laboratory Preview
 
 ### 1. Player Mode — Ready in One Click
-Clean home screen with automatic Android USB/Wi-Fi detection, Ruler selector, match-count presets, Night Mode, 0-click Coach HUD, live Top-2 KPIs, and recent matches with real trophy deltas (`+16`, `-1`).
+Clean home screen with automatic Android USB/Wi-Fi detection, visual Leader portrait selector, match-count presets, Night Mode, 0-click Coach HUD, live Top-2 KPIs, and recent matches with real trophy deltas (`+16`, `-1`).
 
 ![Player Mode — Ready](docs/screenshots/01-player-ready.png)
 
-### 2. Hexagonal 2D Combat Lab (Full Card Portraits, Synergies & Equipment)
-Interactive Season 12 hexagonal arena with real troop portraits, star tiers (`1★–4★`), trait synergy badges, equipment pickers, ruler bonuses, and instant 200-duel win-rate simulation powered by the native Rust engine (`~4 ms`).
+### 2. Interactive 2D Hexagonal Combat Lab
+Enlarged Season 12 hexagonal arena with crisp troop portraits, visual Leader portrait pickers, trait synergy icons, star tiers (`1★–4★`), and zero-friction direct manipulation (**left-click `+` to add**, **drag & drop to move/swap or drop cards & equipment**, **right-click to remove**), backed by the native Rust 2D engine (`~4 ms` for 200 duels).
 
 ![2D Hex Combat Laboratory](docs/screenshots/02-combat-lab-hex.png)
 
-### 3. Replay Your Last Lost Round & Apply AI Counter-Placement
-Click **Dernière défaite** right inside the hexagonal lab to load your real lost round from match logs, inspect tactical move & item recommendations, and apply the AI counter-placement in one click.
+### 3. Replay Your Last Lost Round, Apply AI Counter-Placement & Equipment
+Click **Dernière défaite** right inside the hexagonal lab to load your real lost round with localized combat modifiers, inspect tactical move & item recommendations, apply the AI counter-placement in one click, or equip any Season 12 combat / legendary item.
 
-| Last Lost Round Replay (`Dernière défaite · R4`) | One-Click AI Counter-Placement (`Contre-placement IA`) |
+| Last Lost Round Replay (`Round 4 · Boisson Monstrueuse`) | AI Counter-Placement & Visual Equipment Grid |
 | :---: | :---: |
-| ![Combat Lab — Last Lost Round](docs/screenshots/03-combat-lab-last-loss.png) | ![Combat Lab — Counter-Placement Applied](docs/screenshots/04-combat-lab-optimized.png) |
+| ![Combat Lab — Last Lost Round](docs/screenshots/03-combat-lab-last-loss.png) | ![Combat Lab — Counter-Placement & Equipment](docs/screenshots/04-combat-lab-optimized.png) |
 
-### 4. Decision Autopsy & Replay Studio
-Inspect every recorded match round-by-round (HP, elixir peak, active synergies, shop decision trace), send any lost round straight into the 2D Hex Lab, or export a shareable Victory Card PNG.
+### 4. Visual Decision Autopsy
+Review every recorded match round-by-round with visual team portraits, trait synergy icons, and a full **Shop Decision Trace** using real card portraits (bought merges, synergies, and economy holds), send any round straight into the 2D Hex Lab, or export a shareable Victory Card PNG.
 
-![Decision Autopsy & Replay Studio](docs/screenshots/05-autopsy-timeline.png)
+![Visual Decision Autopsy](docs/screenshots/05-autopsy-timeline.png)
 
 ---
 

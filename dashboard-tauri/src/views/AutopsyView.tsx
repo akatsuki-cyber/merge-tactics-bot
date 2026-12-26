@@ -1,19 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   FileSearch,
-  Film,
   Swords,
   Share2,
-  Eye,
-  EyeOff,
   RefreshCw,
   Heart,
   Zap,
   AlertTriangle,
   CheckCircle2,
   ArrowRight,
+  ArrowUp,
+  PauseCircle,
 } from "lucide-react";
 import type {
+  AppLanguage,
   AutopsyMatchDetail,
   AutopsyMatchSummary,
   AutopsyRoundRecord,
@@ -21,27 +21,108 @@ import type {
 } from "../lib/types";
 import type { CombatLabSeed } from "./CombatLabView";
 import type { VictoryCardInput } from "../lib/victoryCard";
-import { TROOP_MAP } from "../lib/season12";
 import {
-  apiGetAutopsyMatch,
-  apiListAutopsyMatches,
-  apiReadFlightFrame,
-} from "../lib/tauri";
-import { Button, Card, SegmentedControl } from "../components/ui/Primitives";
+  TROOP_MAP,
+  WIKI_MOD_MAP,
+  WIKI_RULER_MAP,
+  WIKI_TRAIT_MAP,
+  WIKI_TROOP_MAP,
+  localizeModifierName,
+  localizedWikiName,
+} from "../lib/season12";
+import { apiGetAutopsyMatch, apiListAutopsyMatches } from "../lib/tauri";
+import { Button, Card } from "../components/ui/Primitives";
 
 interface AutopsyViewProps {
+  language?: AppLanguage;
   onSendToLab: (seed: CombatLabSeed) => void;
   onShareCard: (card: VictoryCardInput) => void;
   onNotify: (tone: "ok" | "info" | "error", text: string) => void;
 }
 
-type SubTab = "rounds" | "replay";
+const SIMULATABLE_COMBAT_MODS = new Set([
+  "bebida_monstruosa",
+  "ultimo_esfuerzo",
+  "cursed_tile",
+  "invisibility_tile",
+  "trait_dummy",
+  "tile_training",
+]);
 
 function copiesToStar(cnt: number): number {
   if (cnt >= 8) return 4;
   if (cnt >= 4) return 3;
   if (cnt >= 2) return 2;
   return 1;
+}
+
+function costBadgeCls(cost: number): string {
+  if (cost >= 5) return "bg-amber-400 text-slate-950";
+  if (cost === 4) return "bg-purple-500 text-white";
+  if (cost === 3) return "bg-sky-500 text-white";
+  if (cost === 2) return "bg-emerald-500 text-slate-950";
+  return "bg-slate-600 text-white";
+}
+
+function starBadgeCls(star: number): string {
+  if (star >= 4) return "bg-sky-100 text-slate-900 border-white/80";
+  if (star === 3) return "bg-amber-400 text-slate-950 border-amber-200";
+  if (star === 2) return "bg-slate-200 text-slate-900 border-white/60";
+  return "bg-amber-800/95 text-amber-100 border-amber-600/70";
+}
+
+function parseSynergyToken(raw: string): { trait: string; count: number } {
+  const m = raw.trim().match(/^([a-zA-Z0-9_ -]+?)\s*\((\d+)\)$/);
+  if (m) {
+    return { trait: m[1].trim().toLowerCase().replace(/\s+/g, "_"), count: Number(m[2]) };
+  }
+  return { trait: raw.trim().toLowerCase().replace(/\s+/g, "_"), count: 2 };
+}
+
+function localizeDecisionTag(tag: string | undefined, lang: AppLanguage): string {
+  const k = (tag || "").trim().toLowerCase();
+  const frMap: Record<string, string> = {
+    merge: "Fusion",
+    merge_3star: "Fusion 3★",
+    merge_4star: "Fusion 4★",
+    unconditional_3star: "Fusion 3★",
+    synergy: "Synergie",
+    plan_new: "Recrutement",
+    buy: "Achat",
+    cycle: "Cycle",
+    pair: "Paire",
+    carry: "Carry",
+    deny: "Blocage",
+    bellman_hold: "Éco / Attente",
+    hold: "Attente",
+    save: "Économie",
+    eco: "Économie",
+  };
+  const enMap: Record<string, string> = {
+    merge: "Merge",
+    merge_3star: "3★ Merge",
+    merge_4star: "4★ Merge",
+    unconditional_3star: "3★ Merge",
+    synergy: "Synergy",
+    plan_new: "Recruit",
+    buy: "Buy",
+    cycle: "Cycle",
+    pair: "Pair",
+    carry: "Carry",
+    deny: "Deny",
+    bellman_hold: "Eco / Hold",
+    hold: "Hold",
+    save: "Save",
+    eco: "Eco",
+  };
+  const dict = lang === "fr" ? frMap : enMap;
+  if (dict[k]) return dict[k];
+  if (k.includes("merge")) return lang === "fr" ? "Fusion" : "Merge";
+  if (k.includes("hold") || k.includes("save") || k.includes("eco")) {
+    return lang === "fr" ? "Éco / Attente" : "Eco / Hold";
+  }
+  if (k.includes("syn")) return lang === "fr" ? "Synergie" : "Synergy";
+  return k ? k.replace(/_/g, " ") : lang === "fr" ? "Action" : "Action";
 }
 
 function buildLabSeedFromRound(
@@ -74,7 +155,6 @@ function buildLabSeedFromRound(
     }
   }
 
-  // Extract scouted opponent units if available, else realistic mirror-strength opponent
   const namedOpp: string[] = Array.isArray(round.scout_intel?.named_units)
     ? (round.scout_intel?.named_units as unknown[])
         .map((x) => (typeof x === "string" ? x : ""))
@@ -103,10 +183,7 @@ function buildLabSeedFromRound(
     );
   }
 
-  const combatMod =
-    round.modifier === "bebida_monstruosa" || round.modifier === "ultimo_esfuerzo"
-      ? round.modifier
-      : "none";
+  const combatMod = SIMULATABLE_COMBAT_MODS.has(round.modifier) ? round.modifier : "none";
 
   return {
     label: `Match ${detail.match_id.slice(-6)} · Round ${round.round}`,
@@ -126,15 +203,16 @@ function buildLabSeedFromRound(
   };
 }
 
-export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewProps) {
+export function AutopsyView({
+  language = "fr",
+  onSendToLab,
+  onShareCard,
+  onNotify,
+}: AutopsyViewProps) {
   const [matches, setMatches] = useState<AutopsyMatchSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AutopsyMatchDetail | null>(null);
-  const [subTab, setSubTab] = useState<SubTab>("rounds");
   const [roundIdx, setRoundIdx] = useState<number>(0);
-  const [frameIdx, setFrameIdx] = useState<number>(0);
-  const [frameSrc, setFrameSrc] = useState<string | null>(null);
-  const [showSvgOverlay, setShowSvgOverlay] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(false);
 
   const loadList = async () => {
@@ -166,8 +244,6 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
         if (!alive) return;
         setDetail(d);
         setRoundIdx(Math.max(0, d.rounds.length - 1));
-        setFrameIdx(0);
-        setFrameSrc(null);
       })
       .catch((e) => alive && onNotify("error", String(e)))
       .finally(() => alive && setLoading(false));
@@ -175,19 +251,6 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
       alive = false;
     };
   }, [selectedId, onNotify]);
-
-  const activeFrame = detail?.frames[frameIdx] ?? null;
-
-  useEffect(() => {
-    if (subTab !== "replay" || !detail || !activeFrame) return;
-    let alive = true;
-    apiReadFlightFrame(detail.match_id, activeFrame.filename)
-      .then((src) => alive && setFrameSrc(src))
-      .catch((e) => alive && onNotify("info", String(e)));
-    return () => {
-      alive = false;
-    };
-  }, [subTab, detail, activeFrame, onNotify]);
 
   const activeRound = detail?.rounds[roundIdx] ?? null;
 
@@ -210,50 +273,30 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
     });
   };
 
-  const overlayNodes = useMemo(() => {
-    if (!activeFrame) return [];
-    if (activeFrame.onnx_board && activeFrame.onnx_board.length > 0) {
-      return activeFrame.onnx_board
-        .filter((u) => typeof u.row === "number" && typeof u.col === "number")
-        .map((u) => ({
-          row: u.row as number,
-          col: u.col as number,
-          name: u.name || "unit",
-          star: u.star || 1,
-          conf: u.conf,
-        }));
-    }
-    return Object.entries(activeFrame.board_map || {})
-      .map(([k, name]) => {
-        const [r, c] = k.split(",").map(Number);
-        return { row: r, col: c, name, star: 1, conf: undefined };
-      })
-      .filter((x) => Number.isFinite(x.row) && Number.isFinite(x.col));
-  }, [activeFrame]);
+  const deployedUnits: Array<{ name: string; star: number }> = activeRound
+    ? Object.values(activeRound.board_map || {}).length > 0
+      ? Object.values(activeRound.board_map || {}).map((name) => ({
+          name,
+          star: copiesToStar(activeRound.copies?.[name] ?? 1),
+        }))
+      : Object.entries(activeRound.copies || {})
+          .slice(0, 7)
+          .map(([name, cnt]) => ({ name, star: copiesToStar(cnt) }))
+    : [];
 
   return (
     <div className="mx-auto max-w-6xl space-y-3">
-      {/* Header Toolbar */}
+      {/* Clean Header Toolbar */}
       <Card className="p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FileSearch className="h-4 w-4 text-accent" />
             <span className="text-sm font-semibold text-ink">
-              Autopsie des Décisions & Replay Studio
+              {language === "fr" ? "Autopsie des Décisions" : "Decision Autopsy"}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <SegmentedControl
-              options={[
-                { value: "rounds" as SubTab, label: "Autopsie par Round" },
-                { value: "replay" as SubTab, label: `Replay Visuel (${detail?.frames.length ?? 0})` },
-              ]}
-              value={subTab}
-              onChange={setSubTab}
-              layoutId="autopsy-subtab"
-              tone="accent"
-            />
             <Button variant="secondary" size="sm" disabled={!detail} onClick={handleOpenVictoryCard}>
               <Share2 className="h-3.5 w-3.5 text-gold" />
               Carte PNG
@@ -266,20 +309,23 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
       </Card>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-        {/* Left: Match List */}
-        <Card className="p-3 lg:col-span-4 space-y-2 max-h-[580px] overflow-y-auto">
+        {/* Left: Recorded Match List with Visual Ruler & Modifier */}
+        <Card className="p-3 lg:col-span-4 space-y-2 max-h-[600px] overflow-y-auto">
           <div className="type-overline text-inkMuted px-1">
-            Matchs enregistrés ({matches.length})
+            {language === "fr"
+              ? `Matchs enregistrés (${matches.length})`
+              : `Recorded Matches (${matches.length})`}
           </div>
           {matches.length === 0 ? (
             <div className="rounded-inner border border-dashed border-white/10 p-6 text-center text-xs text-inkMuted">
-              Aucune donnée dans <span className="font-mono">logs/rounds.jsonl</span> ou{" "}
-              <span className="font-mono">logs/flight_recorder/</span> pour le moment.
+              Aucune donnée dans <span className="font-mono">logs/rounds.jsonl</span> pour le moment.
             </div>
           ) : (
             <div className="space-y-1.5">
               {matches.map((m) => {
                 const isSel = m.match_id === selectedId;
+                const rulerMeta = WIKI_RULER_MAP[m.ruler];
+                const modMeta = WIKI_MOD_MAP[m.modifier];
                 const pCls =
                   m.final_place === 1
                     ? "border-gold/40 bg-gold/15 text-gold"
@@ -295,31 +341,44 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
                     key={m.match_id}
                     type="button"
                     onClick={() => setSelectedId(m.match_id)}
-                    className={`press-tactile w-full rounded-inner border p-2.5 text-left transition-colors ${
+                    className={`press-tactile flex w-full items-center gap-2.5 rounded-inner border p-2.5 text-left transition-colors ${
                       isSel
                         ? "border-accent/55 bg-accent/10"
                         : "border-white/[0.06] bg-canvas/55 hover:bg-white/5"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${pCls}`}>
-                        {m.final_place ? `#${m.final_place}` : `${m.rounds_count} rounds`}
-                      </span>
-                      <span className="font-mono text-[10px] text-inkMuted">{m.timestamp}</span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between text-xs">
-                      <span className="font-medium text-ink truncate">
-                        {m.modifier.replace(/_/g, " ")}
-                      </span>
-                      <div className="flex items-center gap-1.5 text-[10px] font-mono text-inkMuted shrink-0">
-                        {m.has_flight_frames && (
-                          <span className="inline-flex items-center gap-0.5 text-accent">
-                            <Film className="h-3 w-3" />
-                            {m.frame_count}
+                    {rulerMeta?.image && (
+                      <img
+                        src={rulerMeta.image}
+                        alt=""
+                        decoding="sync"
+                        title={localizedWikiName(rulerMeta, language, m.ruler)}
+                        className="h-9 w-9 shrink-0 rounded-lg border border-white/15 object-cover"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${pCls}`}>
+                          {m.final_place ? `#${m.final_place}` : `${m.rounds_count} rounds`}
+                        </span>
+                        <span className="font-mono text-[10px] text-inkMuted">{m.timestamp}</span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-ink truncate">
+                          {modMeta?.image && (
+                            <img
+                              src={modMeta.image}
+                              alt=""
+                              decoding="sync"
+                              className="h-4 w-4 shrink-0 rounded object-contain"
+                            />
+                          )}
+                          <span className="truncate">
+                            {localizeModifierName(m.modifier, language)}
                           </span>
-                        )}
+                        </span>
                         {m.anomaly_total > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-statusWarn">
+                          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-statusWarn">
                             <AlertTriangle className="h-3 w-3" />
                             {m.anomaly_total}
                           </span>
@@ -333,15 +392,15 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
           )}
         </Card>
 
-        {/* Right: Round Autopsy OR Visual Replay Studio */}
+        {/* Right: Visual Round Autopsy */}
         <Card className="p-4 lg:col-span-8 space-y-3">
           {!detail ? (
             <div className="flex h-64 items-center justify-center text-xs text-inkMuted">
-              Sélectionne un match à gauche pour inspecter ses décisions et captures.
+              Sélectionne un match à gauche pour inspecter ses décisions.
             </div>
-          ) : subTab === "rounds" ? (
+          ) : (
             <>
-              {/* Round Stepper Pills */}
+              {/* Round Stepper Pills + Send to Lab */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {detail.rounds.map((r, idx) => {
@@ -389,7 +448,7 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
               </div>
 
               {activeRound ? (
-                <div className="space-y-3">
+                <div className="space-y-3.5">
                   {/* Round KPIs */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                     <div className="rounded-inner border border-white/10 bg-canvas/70 p-2.5">
@@ -420,78 +479,218 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
                     </div>
                   </div>
 
-                  {/* Synergies & Deployed Units */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="text-inkMuted">Synergies :</span>
-                    {activeRound.active_synergies.map((s) => (
-                      <span
-                        key={s}
-                        className="rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 font-mono text-[10px] text-accent"
-                      >
-                        {s}
+                  {/* Visual Team Roster + Visual Trait Synergy Icons */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-inner border border-white/[0.07] bg-canvas/55 px-3 py-2">
+                    {/* Deployed Units Portraits */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-inkMuted mr-0.5">
+                        {language === "fr" ? "Équipe :" : "Board:"}
                       </span>
-                    ))}
-                    {activeRound.active_synergies.length === 0 && (
-                      <span className="text-inkMuted">Aucune</span>
-                    )}
+                      {deployedUnits.length > 0 ? (
+                        deployedUnits.map((u, idx) => {
+                          const meta = WIKI_TROOP_MAP[u.name];
+                          const label = localizedWikiName(meta, language, u.name);
+                          return (
+                            <div
+                              key={`${u.name}-${idx}`}
+                              title={`${label} ${u.star}★`}
+                              className="relative h-9 w-9 overflow-visible rounded-lg border border-white/15 bg-surface"
+                            >
+                              {meta?.image ? (
+                                <img
+                                  src={meta.image}
+                                  alt=""
+                                  decoding="sync"
+                                  className="h-full w-full rounded-lg object-cover"
+                                />
+                              ) : (
+                                <span className="flex h-full w-full items-center justify-center font-mono text-[9px] text-inkMuted">
+                                  {u.name.slice(0, 3).toUpperCase()}
+                                </span>
+                              )}
+                              <span
+                                className={`pointer-events-none absolute -top-1.5 left-1/2 -translate-x-1/2 rounded-full border px-1 py-[0.5px] font-mono text-[7px] font-bold leading-none ${starBadgeCls(
+                                  u.star
+                                )}`}
+                              >
+                                {"★".repeat(u.star)}
+                              </span>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <span className="text-[11px] text-inkMuted">—</span>
+                      )}
+                    </div>
+
+                    {/* Visual Synergy Icon Pills */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-inkMuted">
+                        {language === "fr" ? "Synergies :" : "Synergies:"}
+                      </span>
+                      {activeRound.active_synergies.length === 0 ? (
+                        <span className="text-[11px] text-inkMuted">
+                          {language === "fr" ? "Aucune" : "None"}
+                        </span>
+                      ) : (
+                        activeRound.active_synergies.map((raw) => {
+                          const { trait, count } = parseSynergyToken(raw);
+                          const tr = WIKI_TRAIT_MAP[trait];
+                          const trName = localizedWikiName(tr, language, trait);
+                          const tierCls =
+                            count >= 6
+                              ? "border-gold/60 bg-gold/20 text-gold"
+                              : count >= 4
+                              ? "border-accent/55 bg-accent/15 text-accent"
+                              : "border-statusOk/45 bg-statusOk/15 text-statusOk";
+                          return (
+                            <span
+                              key={raw}
+                              title={`${trName} (${count})`}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${tierCls}`}
+                            >
+                              {tr?.image ? (
+                                <img
+                                  src={tr.image}
+                                  alt=""
+                                  decoding="sync"
+                                  className="h-4 w-4 object-contain"
+                                />
+                              ) : (
+                                <span className="text-[10px] font-medium">{trName}</span>
+                              )}
+                              <span className="font-mono text-[11px] font-bold leading-none tabular-nums">
+                                {count}
+                              </span>
+                            </span>
+                          );
+                        })
+                      )}
+                    </div>
                   </div>
 
-                  {/* Decision Trace Table */}
+                  {/* Visual Shop Decision Trace (Card Portraits instead of English names) */}
                   <div className="space-y-1.5">
                     <div className="type-overline text-inkMuted">
-                      Trace des décisions Shop ({activeRound.decision_trace.length} étapes)
+                      {language === "fr"
+                        ? `Trace des décisions Shop (${activeRound.decision_trace.length} étapes)`
+                        : `Shop Decision Trace (${activeRound.decision_trace.length} steps)`}
                     </div>
-                    <div className="max-h-64 overflow-y-auto divide-y divide-white/[0.06] rounded-inner border border-white/10 bg-canvas/65">
+                    <div className="max-h-[300px] overflow-y-auto divide-y divide-white/[0.06] rounded-inner border border-white/10 bg-canvas/65">
                       {activeRound.decision_trace.length === 0 ? (
                         <div className="p-4 text-center text-xs text-inkMuted">
                           Aucune trace détaillée pour ce round.
                         </div>
                       ) : (
-                        activeRound.decision_trace.map((st, idx) => (
-                          <div
-                            key={idx}
-                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-gold">
-                                {st.elixir}⚡
-                              </span>
-                              {st.shop.map(([nm, cost, isM], ci) => {
-                                const picked = st.choice === nm;
-                                return (
-                                  <span
-                                    key={ci}
-                                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
-                                      picked
-                                        ? "border-statusOk/50 bg-statusOk/15 text-statusOk font-semibold"
-                                        : isM
-                                        ? "border-gold/40 bg-gold/10 text-gold"
-                                        : "border-white/10 bg-surface text-inkMuted"
-                                    }`}
-                                  >
-                                    {nm}({cost}){isM ? "↑" : ""}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
-                                st.choice
-                                  ? "bg-accent/15 text-accent"
-                                  : "bg-white/5 text-inkMuted"
-                              }`}
+                        activeRound.decision_trace.map((st, idx) => {
+                          const chosenMeta = st.choice ? WIKI_TROOP_MAP[st.choice] : undefined;
+                          const chosenName = st.choice
+                            ? localizedWikiName(chosenMeta, language, st.choice)
+                            : "";
+                          const actionLabel = localizeDecisionTag(st.tag, language);
+
+                          return (
+                            <div
+                              key={idx}
+                              className="flex flex-wrap items-center justify-between gap-3 px-3 py-2"
                             >
+                              <div className="flex items-center gap-2.5">
+                                <span className="inline-flex w-11 shrink-0 items-center justify-center rounded-md border border-gold/25 bg-gold/10 py-1 font-mono text-[11px] font-semibold text-gold tabular-nums">
+                                  {st.elixir}⚡
+                                </span>
+
+                                {/* Shop Cards as Real Portraits */}
+                                <div className="flex items-center gap-2">
+                                  {st.shop.map(([nm, cost, isM], ci) => {
+                                    const picked = st.choice === nm;
+                                    const meta = WIKI_TROOP_MAP[nm];
+                                    const label = localizedWikiName(meta, language, nm);
+                                    return (
+                                      <div
+                                        key={ci}
+                                        title={`${label} (${cost}⚡)${
+                                          isM
+                                            ? language === "fr"
+                                              ? " · Fusion disponible"
+                                              : " · Merge available"
+                                            : ""
+                                        }${
+                                          picked
+                                            ? language === "fr"
+                                              ? " · Achetée"
+                                              : " · Bought"
+                                            : ""
+                                        }`}
+                                        className={`relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border-2 transition-all ${
+                                          picked
+                                            ? "border-statusOk ring-2 ring-statusOk/45 scale-[1.04] z-10"
+                                            : isM
+                                            ? "border-gold/70 opacity-90"
+                                            : "border-white/15 opacity-60 hover:opacity-95"
+                                        }`}
+                                      >
+                                        {meta?.image ? (
+                                          <img
+                                            src={meta.image}
+                                            alt=""
+                                            decoding="sync"
+                                            className="h-full w-full object-cover"
+                                          />
+                                        ) : (
+                                          <span className="flex h-full w-full items-center justify-center bg-surface font-mono text-[9px] text-inkMuted">
+                                            {nm.slice(0, 3).toUpperCase()}
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`absolute left-0.5 top-0.5 flex h-3.5 min-w-[13px] items-center justify-center rounded px-0.5 font-mono text-[8px] font-bold leading-none ${costBadgeCls(
+                                            cost
+                                          )}`}
+                                        >
+                                          {cost}
+                                        </span>
+                                        {isM && (
+                                          <span className="absolute right-0.5 top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-gold text-slate-950 shadow">
+                                            <ArrowUp className="h-2.5 w-2.5 stroke-[3]" />
+                                          </span>
+                                        )}
+                                        {picked && (
+                                          <span className="absolute bottom-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-statusOk text-slate-950 shadow">
+                                            <CheckCircle2 className="h-3 w-3 stroke-[2.5]" />
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* Chosen Action Visual Pill */}
                               {st.choice ? (
-                                <>
-                                  <CheckCircle2 className="h-3 w-3" />
-                                  {st.choice} · {st.tag}
-                                </>
+                                <div
+                                  title={`${chosenName} · ${actionLabel}`}
+                                  className="inline-flex items-center gap-2 rounded-full border border-statusOk/35 bg-statusOk/10 py-1 pl-1.5 pr-3 text-[11px] font-medium text-statusOk"
+                                >
+                                  {chosenMeta?.image ? (
+                                    <img
+                                      src={chosenMeta.image}
+                                      alt=""
+                                      decoding="sync"
+                                      className="h-6 w-6 rounded-full border border-statusOk/50 object-cover"
+                                    />
+                                  ) : (
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  )}
+                                  <span>{actionLabel}</span>
+                                </div>
                               ) : (
-                                `HOLD · ${st.tag}`
+                                <div className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-inkMuted">
+                                  <PauseCircle className="h-3.5 w-3.5" />
+                                  <span>{actionLabel}</span>
+                                </div>
                               )}
-                            </span>
-                          </div>
-                        ))
+                            </div>
+                          );
+                        })
                       )}
                     </div>
                   </div>
@@ -499,160 +698,10 @@ export function AutopsyView({ onSendToLab, onShareCard, onNotify }: AutopsyViewP
               ) : (
                 <div className="py-8 text-center text-xs text-inkMuted">
                   Aucun round enregistré dans <span className="font-mono">rounds.jsonl</span> pour
-                  ce match (consulte l'onglet Replay Visuel).
+                  ce match.
                 </div>
               )}
             </>
-          ) : (
-            /* Replay Studio Visuel (JPEG FlightRecorder intact + Calque SVG interactif) */
-            <div className="space-y-3">
-              {detail.frames.length === 0 ? (
-                <div className="py-12 text-center text-xs text-inkMuted">
-                  Aucune capture <span className="font-mono">FlightRecorder</span> disponible pour
-                  ce match.
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1">
-                      {detail.frames.map((f, idx) => (
-                        <button
-                          key={f.filename}
-                          type="button"
-                          onClick={() => setFrameIdx(idx)}
-                          className={`press-tactile rounded-md border px-2 py-1 font-mono text-[10px] ${
-                            idx === frameIdx
-                              ? "border-accent/55 bg-accent/15 text-accent font-semibold"
-                              : f.tag !== "start" && f.tag !== "end"
-                              ? "border-statusWarn/35 bg-statusWarn/10 text-statusWarn"
-                              : "border-white/10 bg-canvas text-inkMuted hover:text-ink"
-                          }`}
-                        >
-                          R{f.round} · {f.tag}
-                        </button>
-                      ))}
-                    </div>
-
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setShowSvgOverlay((v) => !v)}
-                    >
-                      {showSvgOverlay ? <Eye className="h-3.5 w-3.5 text-accent" /> : <EyeOff className="h-3.5 w-3.5" />}
-                      Calque SVG {showSvgOverlay ? "ON" : "OFF"}
-                    </Button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-                    <div className="md:col-span-6 flex justify-center">
-                      <div className="relative w-[252px] aspect-[9/16] overflow-hidden rounded-2xl border border-white/15 bg-canvas">
-                        {frameSrc ? (
-                          <img
-                            src={frameSrc}
-                            alt={activeFrame?.filename || "Frame"}
-                            className="h-full w-full object-contain"
-                          />
-                        ) : (
-                          <div className="flex h-full items-center justify-center text-xs text-inkMuted">
-                            Chargement capture...
-                          </div>
-                        )}
-
-                        {/* Interactive SVG Tactical Overlay from events.jsonl */}
-                        {showSvgOverlay && overlayNodes.length > 0 && (
-                          <svg
-                            viewBox="0 0 900 1600"
-                            className="pointer-events-none absolute inset-0 h-full w-full"
-                          >
-                            {overlayNodes.map((n, i) => {
-                              const cx = 180 + n.col * 135 + ((n.row & 1) === 1 ? 32 : 0);
-                              const cy = 690 + n.row * 105;
-                              const role = TROOP_MAP[n.name]?.role ?? "mid";
-                              const badBack = role === "back" && n.row <= 1;
-                              const stroke = badBack
-                                ? "#FF453A"
-                                : role === "front"
-                                ? "#30D158"
-                                : role === "back"
-                                ? "#32ADE6"
-                                : "#F5C249";
-                              return (
-                                <g key={i}>
-                                  <circle
-                                    cx={cx}
-                                    cy={cy}
-                                    r={38}
-                                    fill={stroke}
-                                    fillOpacity="0.16"
-                                    stroke={stroke}
-                                    strokeWidth="5"
-                                  />
-                                  <rect
-                                    x={cx - 64}
-                                    y={cy + 36}
-                                    width="128"
-                                    height="32"
-                                    rx="8"
-                                    fill="#090B0E"
-                                    fillOpacity="0.82"
-                                  />
-                                  <text
-                                    x={cx}
-                                    y={cy + 58}
-                                    fill="#F5F7FA"
-                                    fontSize="20"
-                                    fontWeight="700"
-                                    textAnchor="middle"
-                                    fontFamily="Segoe UI, sans-serif"
-                                  >
-                                    {n.name.slice(0, 8)} {n.star}★
-                                  </text>
-                                </g>
-                              );
-                            })}
-                          </svg>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="md:col-span-6 space-y-2.5 text-xs">
-                      <div className="rounded-inner border border-white/10 bg-canvas/70 p-3 space-y-1.5">
-                        <div className="font-mono font-semibold text-ink">
-                          {activeFrame?.filename}
-                        </div>
-                        <div className="text-inkMuted">
-                          Round {activeFrame?.round} · Tag :{" "}
-                          <span className="text-accent font-medium">{activeFrame?.tag}</span>
-                          {activeFrame?.elixir != null ? ` · Élixir ${activeFrame.elixir}` : ""}
-                        </div>
-                        {activeFrame?.note && (
-                          <div className="rounded-md border border-accent/25 bg-accent/10 px-2 py-1 text-[11px] text-ink">
-                            {activeFrame.note}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="rounded-inner border border-white/10 bg-canvas/70 p-3 space-y-1.5">
-                        <div className="type-overline text-inkMuted">
-                          Unités détectées ({overlayNodes.length})
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {overlayNodes.map((n, i) => (
-                            <span
-                              key={i}
-                              className="rounded-md border border-white/10 bg-surface px-2 py-0.5 font-mono text-[10px] text-ink"
-                            >
-                              {n.name} {n.star}★ ({n.row},{n.col})
-                              {n.conf ? ` · ${Math.round(n.conf * 100)}%` : ""}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
           )}
         </Card>
       </div>

@@ -1,15 +1,15 @@
 import { useState } from "react";
 import { motion } from "motion/react";
+import { Plus } from "lucide-react";
 import type { AppLanguage, LabTeam } from "../lib/types";
 import {
   WIKI_EQUIP_MAP,
-  WIKI_RULER_MAP,
   WIKI_TRAIT_MAP,
   WIKI_TROOP_MAP,
   computeActiveSynergies,
   localizedWikiName,
 } from "../lib/season12";
-import { RULER_CATALOG } from "../lib/rulers";
+import { RulerVisualPicker } from "./VisualAssetPickers";
 import { SPRING_FLUID } from "../lib/motion";
 
 export type ArenaSide = "A" | "B";
@@ -33,6 +33,9 @@ interface HexArenaBoardProps {
     toRow: number,
     toCol: number
   ) => void;
+  onRemoveUnit: (side: ArenaSide, row: number, col: number) => void;
+  onDropTroop: (side: ArenaSide, row: number, col: number, troopId: string) => void;
+  onDropEquipment: (side: ArenaSide, row: number, col: number, itemId: string) => void;
   onChangeRuler: (side: ArenaSide, rulerId: string) => void;
 }
 
@@ -58,6 +61,9 @@ export function HexArenaBoard({
   language,
   onHexClick,
   onMoveUnit,
+  onRemoveUnit,
+  onDropTroop,
+  onDropEquipment,
   onChangeRuler,
 }: HexArenaBoardProps) {
   const [dragging, setDragging] = useState<ArenaSlot | null>(null);
@@ -66,64 +72,38 @@ export function HexArenaBoard({
   const synsA = computeActiveSynergies(teamA.units).filter((s) => s.tier >= 2);
   const synsB = computeActiveSynergies(teamB.units).filter((s) => s.tier >= 2);
 
-  const rulerA = WIKI_RULER_MAP[teamA.ruler];
-  const rulerB = WIKI_RULER_MAP[teamB.ruler];
-
-  const renderRulerBar = (side: ArenaSide, team: LabTeam, rulerImg?: string) => {
+  const renderRulerBar = (side: ArenaSide, team: LabTeam) => {
     const isEnemy = side === "B";
     const syns = isEnemy ? synsB : synsA;
     return (
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-2 min-w-0">
-          {rulerImg ? (
-            <img
-              src={rulerImg}
-              alt={team.ruler}
-              className={`h-8 w-8 rounded-lg border object-cover shrink-0 ${
-                isEnemy ? "border-statusErr/50" : "border-accent/50"
+        <div className="flex items-center gap-2.5 min-w-0">
+          <RulerVisualPicker
+            selectedRulerId={team.ruler}
+            language={language}
+            variant="avatar"
+            tone={isEnemy ? "enemy" : "accent"}
+            placement={isEnemy ? "bottom" : "top"}
+            onSelectRuler={(rid) => onChangeRuler(side, rid)}
+          />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                isEnemy ? "bg-statusErr" : "bg-accent"
               }`}
             />
-          ) : (
-            <div
-              className={`h-8 w-8 rounded-lg border shrink-0 ${
-                isEnemy
-                  ? "border-statusErr/50 bg-statusErr/15"
-                  : "border-accent/50 bg-accent/15"
-              }`}
-            />
-          )}
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span
-                className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                  isEnemy ? "bg-statusErr" : "bg-accent"
-                }`}
-              />
-              <span className="text-xs font-semibold text-ink">
-                {isEnemy
-                  ? language === "fr"
-                    ? "Adversaire"
-                    : "Opponent"
-                  : language === "fr"
-                  ? "Ton plateau"
-                  : "Your Board"}
-              </span>
-              <span className="font-mono text-[10px] text-inkMuted tabular-nums">
-                {team.units.length}/7
-              </span>
-            </div>
-            <select
-              aria-label={`Ruler ${side}`}
-              value={team.ruler}
-              onChange={(e) => onChangeRuler(side, e.target.value)}
-              className="mt-0.5 h-5 max-w-[155px] rounded border border-white/10 bg-canvas/90 px-1.5 text-[10px] text-inkMuted hover:text-ink focus:border-accent focus:outline-none"
-            >
-              {RULER_CATALOG.map((r) => (
-                <option key={r.id} value={r.id} className="bg-surface text-ink">
-                  {r.name}
-                </option>
-              ))}
-            </select>
+            <span className="text-xs font-semibold text-ink">
+              {isEnemy
+                ? language === "fr"
+                  ? "Adversaire"
+                  : "Opponent"
+                : language === "fr"
+                ? "Ton plateau"
+                : "Your Board"}
+            </span>
+            <span className="font-mono text-[10px] text-inkMuted tabular-nums">
+              {team.units.length}/7
+            </span>
           </div>
         </div>
 
@@ -160,7 +140,7 @@ export function HexArenaBoard({
                   {tr?.image && (
                     <img
                       src={tr.image}
-                      alt={trName}
+                      alt=""
                       decoding="sync"
                       className="h-3.5 w-3.5 object-contain"
                     />
@@ -193,12 +173,12 @@ export function HexArenaBoard({
   return (
     <div className="space-y-2">
       {/* Top Enemy Ruler & Active Synergies */}
-      {renderRulerBar("B", teamB, rulerB?.image)}
+      {renderRulerBar("B", teamB)}
 
-      {/* Merge Tactics Stone Frame + Interlocking Hex Grass Turf */}
-      <div className="relative rounded-2xl border-2 border-[#6e6b62]/55 bg-gradient-to-b from-[#2f3528] via-[#2b3124] to-[#262d21] p-2 shadow-card">
-        {/* Top wooden bench accent (visual cue matching Merge Tactics arena) */}
-        <div className="mx-auto mb-1.5 flex w-[72%] items-center justify-center gap-1 rounded-md border border-[#d6a938]/55 bg-[#7a5228]/80 px-1.5 py-0.5 shadow-inner">
+      {/* Merge Tactics Stone Frame + Interlocking Hex Grass Turf (tightly fitted, zero wasted side borders) */}
+      <div className="relative mx-auto w-fit max-w-full rounded-2xl border-2 border-[#6e6b62]/60 bg-gradient-to-b from-[#2f3528] via-[#2b3124] to-[#262d21] p-2 shadow-card">
+        {/* Top wooden bench accent */}
+        <div className="mx-auto mb-1.5 flex w-[76%] items-center justify-center gap-1 rounded-md border border-[#d6a938]/55 bg-[#7a5228]/80 px-1.5 py-0.5 shadow-inner">
           {[0, 1, 2, 3, 4].map((slot) => (
             <div
               key={`top-bench-${slot}`}
@@ -207,23 +187,32 @@ export function HexArenaBoard({
           ))}
         </div>
 
-        {/* Continuous 8x5 Interlocking Pointy-Top Hex Grid */}
-        <div className="relative mx-auto flex flex-col items-center rounded-xl border border-[#4d6e26]/70 bg-[#527d22] px-2 py-2 shadow-inner">
+        {/* Continuous 8x5 Interlocking Pointy-Top Hex Grid — enlarged 70x78 hexes */}
+        <div className="relative mx-auto flex flex-col items-center overflow-visible rounded-xl border border-[#4d6e26]/75 bg-[#4d751f] px-6 py-2.5 shadow-inner">
           {arenaRows.map(({ side, row, globalRow }, rIdx) => {
             const team = side === "A" ? teamA : teamB;
             const isEnemy = side === "B";
             const stagger = (globalRow & 1) === 1;
+            const canAddHere = team.units.length < 8;
 
             return (
               <div
                 key={`${side}-${row}`}
                 className={`relative flex items-center justify-center ${
-                  rIdx > 0 ? "-mt-[13px]" : ""
+                  rIdx > 0 ? "-mt-[18px]" : ""
                 }`}
                 style={{
-                  transform: stagger ? "translateX(14px)" : "translateX(-14px)",
+                  transform: stagger ? "translateX(18.5px)" : "translateX(-18.5px)",
                 }}
               >
+                {/* Subtle midline boundary separating Enemy side (top 4) and Your side (bottom 4) */}
+                {globalRow === 4 && (
+                  <div
+                    className="pointer-events-none absolute -top-[1px] left-[-14px] right-[-14px] z-20 h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/30 to-transparent"
+                    style={{ transform: "translateX(18.5px)" }}
+                  />
+                )}
+
                 <div className="flex items-center gap-[4px]">
                   {COLS.map((col) => {
                     const uIdx = team.units.findIndex(
@@ -247,25 +236,31 @@ export function HexArenaBoard({
                       dragOver.row === row &&
                       dragOver.col === col;
 
-                    // Alternating Merge Tactics grass turf checker tones
+                    // Alternating Merge Tactics grass turf checker tones (subtle contrast between Enemy vs Yours)
                     const altGrass = (globalRow + col) % 2 === 0;
-                    const emptyFill = isEnemy
+                    const emptyFill = isSel
+                      ? isEnemy
+                        ? "bg-[#6f3330]"
+                        : "bg-[#1e4964]"
+                      : isEnemy
                       ? altGrass
-                        ? "bg-[#72a632] hover:bg-[#82b83e]"
-                        : "bg-[#65962a] hover:bg-[#77ab36]"
+                        ? "bg-[#68982c] hover:bg-[#79ad38]"
+                        : "bg-[#5d8925] hover:bg-[#6fa031]"
                       : altGrass
-                      ? "bg-[#7cb536] hover:bg-[#8dc743]"
-                      : "bg-[#6da32d] hover:bg-[#7eb739]";
+                      ? "bg-[#7cb536] hover:bg-[#8ec945]"
+                      : "bg-[#6ea32e] hover:bg-[#80ba3a]";
 
                     const borderFill = isSel
-                      ? "bg-accent shadow-[0_0_16px_rgba(50,173,230,0.85)]"
+                      ? isEnemy
+                        ? "bg-statusErr shadow-[0_0_16px_rgba(255,69,58,0.8)]"
+                        : "bg-accent shadow-[0_0_16px_rgba(50,173,230,0.85)]"
                       : isDropTarget
-                      ? "bg-gold shadow-[0_0_14px_rgba(245,194,73,0.8)]"
+                      ? "bg-gold shadow-[0_0_16px_rgba(245,194,73,0.85)]"
                       : unit
                       ? isEnemy
                         ? "bg-statusErr/90"
                         : "bg-accent/90"
-                      : "bg-[#4d751f]/80";
+                      : "bg-[#43681a]/85";
 
                     const titleText = unit
                       ? `${localizedWikiName(troop ?? undefined, language, unit.name)} ${unit.star}★${
@@ -274,19 +269,23 @@ export function HexArenaBoard({
                             : ""
                         } — ${
                           language === "fr"
-                            ? "glisse ou clique pour déplacer"
-                            : "drag or click to move"
+                            ? "glisser pour déplacer/swap · clic droit pour supprimer"
+                            : "drag to move/swap · right-click to remove"
                         }`
                       : language === "fr"
-                      ? `Case libre (${row + 1},${col + 1}) — clique pour placer`
-                      : `Empty hex (${row + 1},${col + 1}) — click to place`;
+                      ? `Case libre — clic gauche (+) pour ajouter une carte`
+                      : `Empty hex — left-click (+) to add a troop`;
 
                     return (
                       <div
                         key={`${side}-${row}-${col}`}
-                        className="relative h-[58px] w-[52px] shrink-0"
+                        className="relative h-[78px] w-[70px] shrink-0"
                         onDragOver={(e) => {
-                          if (dragging && dragging.side === side) {
+                          const types = Array.from(e.dataTransfer.types || []);
+                          const isInternalSameSide = Boolean(dragging && dragging.side === side);
+                          const isTroopDrop = types.includes("application/x-mt-troop");
+                          const isEquipDrop = Boolean(unit && types.includes("application/x-mt-equip"));
+                          if (isInternalSameSide || isTroopDrop || isEquipDrop) {
                             e.preventDefault();
                             if (
                               !dragOver ||
@@ -309,7 +308,13 @@ export function HexArenaBoard({
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          if (dragging && dragging.side === side) {
+                          const troopId = e.dataTransfer.getData("application/x-mt-troop");
+                          const equipId = e.dataTransfer.getData("application/x-mt-equip");
+                          if (troopId) {
+                            onDropTroop(side, row, col, troopId);
+                          } else if (equipId && unit) {
+                            onDropEquipment(side, row, col, equipId);
+                          } else if (dragging && dragging.side === side) {
                             if (dragging.row !== row || dragging.col !== col) {
                               onMoveUnit(
                                 side,
@@ -334,10 +339,17 @@ export function HexArenaBoard({
                             setDragging(null);
                             setDragOver(null);
                           }}
-                          whileHover={{ scale: unit ? 1.06 : 1.02 }}
+                          onContextMenu={(e) => {
+                            if (unit) {
+                              e.preventDefault();
+                              onRemoveUnit(side, row, col);
+                            }
+                          }}
+                          whileHover={{ scale: unit ? 1.05 : 1.03 }}
                           whileTap={{ scale: 0.94 }}
                           transition={SPRING_FLUID}
                           onClick={() => onHexClick(side, row, col)}
+                          aria-label={titleText}
                           title={titleText}
                           className={`group relative flex h-full w-full items-center justify-center p-[2.5px] transition-colors ${borderFill} ${
                             isSel ? "z-20" : unit ? "z-10" : "z-0"
@@ -353,7 +365,7 @@ export function HexArenaBoard({
                             {unit && troop?.image ? (
                               <img
                                 src={troop.image}
-                                alt={localizedWikiName(troop, language, unit.name)}
+                                alt=""
                                 decoding="sync"
                                 draggable={false}
                                 className="h-full w-full object-cover scale-105 transition-transform duration-200 group-hover:scale-110"
@@ -362,16 +374,26 @@ export function HexArenaBoard({
                               <span className="text-[10px] font-bold text-white">
                                 {unit.name.slice(0, 3).toUpperCase()}
                               </span>
-                            ) : (
-                              <span className="h-1.5 w-1.5 rounded-full bg-white/15 opacity-0 transition-opacity group-hover:opacity-100" />
-                            )}
+                            ) : canAddHere ? (
+                              <span
+                                className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-150 ${
+                                  isSel
+                                    ? isEnemy
+                                      ? "bg-statusErr/30 text-white scale-110"
+                                      : "bg-accent/35 text-white scale-110"
+                                    : "bg-black/15 text-white/45 group-hover:bg-black/30 group-hover:text-white group-hover:scale-110"
+                                }`}
+                              >
+                                <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+                              </span>
+                            ) : null}
                           </div>
                         </motion.button>
 
                         {/* Floating Star Badge (perched cleanly above hex clip) */}
                         {unit && (
                           <div
-                            className={`pointer-events-none absolute -top-1 left-1/2 z-30 -translate-x-1/2 rounded-full border px-1.5 py-[1px] font-mono text-[8px] font-bold leading-none tracking-tighter ${starBadgeStyle(
+                            className={`pointer-events-none absolute -top-1 left-1/2 z-30 -translate-x-1/2 rounded-full border px-1.5 py-[1px] font-mono text-[9px] font-bold leading-none tracking-tighter ${starBadgeStyle(
                               unit.star
                             )}`}
                           >
@@ -383,11 +405,12 @@ export function HexArenaBoard({
                         {unit && itemMeta?.image && (
                           <div
                             title={localizedWikiName(itemMeta, language, itemMeta.id)}
-                            className="pointer-events-none absolute -bottom-0.5 -right-0.5 z-30 flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border border-gold/80 bg-[#12161e] p-0.5 shadow-md"
+                            className="pointer-events-none absolute -bottom-0.5 -right-0.5 z-30 flex h-6 w-6 items-center justify-center overflow-hidden rounded-full border border-gold/85 bg-[#12161e] p-0.5 shadow-md"
                           >
                             <img
                               src={itemMeta.image}
-                              alt={localizedWikiName(itemMeta, language, itemMeta.id)}
+                              alt=""
+                              decoding="sync"
                               className="h-full w-full object-contain"
                             />
                           </div>
@@ -402,7 +425,7 @@ export function HexArenaBoard({
         </div>
 
         {/* Bottom wooden bench accent */}
-        <div className="mx-auto mt-1.5 flex w-[72%] items-center justify-center gap-1 rounded-md border border-[#d6a938]/55 bg-[#7a5228]/80 px-1.5 py-0.5 shadow-inner">
+        <div className="mx-auto mt-1.5 flex w-[76%] items-center justify-center gap-1 rounded-md border border-[#d6a938]/55 bg-[#7a5228]/80 px-1.5 py-0.5 shadow-inner">
           {[0, 1, 2, 3, 4].map((slot) => (
             <div
               key={`bot-bench-${slot}`}
@@ -413,7 +436,23 @@ export function HexArenaBoard({
       </div>
 
       {/* Bottom Player Ruler & Active Synergies */}
-      {renderRulerBar("A", teamA, rulerA?.image)}
+      {renderRulerBar("A", teamA)}
+
+      {/* Compact Gesture Legend */}
+      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 pt-0.5 text-[10px] text-inkMuted/85">
+        <span>
+          <strong className="text-ink/90">+</strong>{" "}
+          {language === "fr" ? "Clic gauche : ajouter" : "Left-click: add"}
+        </span>
+        <span className="text-white/20">·</span>
+        <span>
+          {language === "fr" ? "Glisser : déplacer / swap" : "Drag: move / swap"}
+        </span>
+        <span className="text-white/20">·</span>
+        <span>
+          {language === "fr" ? "Clic droit : supprimer" : "Right-click: delete"}
+        </span>
+      </div>
     </div>
   );
 }

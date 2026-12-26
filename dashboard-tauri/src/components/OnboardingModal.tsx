@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { BotConfig, DeviceInfo, RulerId } from "../lib/types";
 import { RULER_CATALOG } from "../lib/rulers";
+import { WIKI_RULER_MAP } from "../lib/season12";
 import { SPRING_SHEET } from "../lib/motion";
 import { Button, Kbd, SegmentedControl, type SegmentOption } from "./ui/Primitives";
 
@@ -404,32 +405,49 @@ export function OnboardingModal({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {RULER_CATALOG.map((r) => {
                         const sel = config.ruler === r.id;
+                        const rImg = WIKI_RULER_MAP[r.id]?.image;
                         return (
                           <button
                             key={r.id}
                             type="button"
                             onClick={() => onSelectRuler(r.id)}
-                            className={`press-tactile rounded-inner border p-3 text-left ${
+                            className={`press-tactile flex items-start gap-2.5 rounded-inner border p-2.5 text-left ${
                               sel
                                 ? "border-accent/55 bg-accent/10"
                                 : "border-white/10 bg-canvas/65 hover:bg-white/5"
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-ink">{r.name}</span>
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                  r.maturity === "calibrated"
-                                    ? "bg-statusOk/15 text-statusOk"
-                                    : r.maturity === "beta"
-                                    ? "bg-accent/15 text-accent"
-                                    : "bg-white/10 text-inkMuted"
-                                }`}
-                              >
-                                {r.badge}
-                              </span>
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/15 bg-surface">
+                              {rImg ? (
+                                <img
+                                  src={rImg}
+                                  alt=""
+                                  decoding="sync"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <Crown className="h-4 w-4 text-gold" />
+                              )}
                             </div>
-                            <p className="type-caption text-inkMuted mt-1">{r.summary}</p>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-ink truncate">
+                                  {r.name}
+                                </span>
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    r.maturity === "calibrated"
+                                      ? "bg-statusOk/15 text-statusOk"
+                                      : r.maturity === "beta"
+                                      ? "bg-accent/15 text-accent"
+                                      : "bg-white/10 text-inkMuted"
+                                  }`}
+                                >
+                                  {r.badge}
+                                </span>
+                              </div>
+                              <p className="type-caption text-inkMuted mt-0.5">{r.summary}</p>
+                            </div>
                           </button>
                         );
                       })}

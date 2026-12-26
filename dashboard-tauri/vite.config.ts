@@ -25,13 +25,16 @@ export default defineConfig({
     target: "es2021",
     minify: "esbuild",
     sourcemap: false,
-    chunkSizeWarningLimit: 600,
+    assetsInlineLimit: 16384,
+    chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
-        manualChunks: {
-          charts: ["recharts"],
-          icons: ["lucide-react"],
-          motion: ["motion"],
+        manualChunks(id) {
+          if (id.includes("assets/wiki/") || id.includes("wikiAssets")) return "wiki-assets";
+          if (id.includes("node_modules/recharts")) return "charts";
+          if (id.includes("node_modules/lucide-react")) return "icons";
+          if (id.includes("node_modules/motion") || id.includes("node_modules/framer-motion")) return "motion";
+          return undefined;
         },
       },
     },

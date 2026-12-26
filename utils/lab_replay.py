@@ -100,6 +100,35 @@ ITEM_LABELS_FR = {
     "duchess_dagger": "Dague de Duchesse",
 }
 
+MODIFIER_LABELS_FR = {
+    "none": "Aucun modificateur",
+    "bebida_monstruosa": "Boisson Monstrueuse",
+    "ultimo_esfuerzo": "Dernier Survivant",
+    "invita_la_casa": "La Maison Régale",
+    "negocios_fructiferos": "Affaires Fructueuses",
+    "orbes_por_doquier": "Orbes Partout",
+    "el_banco_de_pandora": "Banc de Pandore",
+    "echo_bench": "Banc Écho",
+    "mystery_shop": "Boutique Mystère",
+    "trait_training": "Entraînement aux traits",
+    "youre_mine": "Tu es à moi",
+    "trait_gift": "Cadeau de trait",
+    "merge_training": "Entraînement à la fusion",
+    "trade_training": "Entraînement au commerce",
+    "equipment_training": "Entraînement à l'équipement",
+    "tile_training": "Entraînement aux cases",
+    "building_training": "Entraînement aux bâtiments",
+    "trait_dummy": "Mannequin spécial",
+    "first_choice": "Premier choix",
+    "cursed_tile": "Case Maudite",
+    "invisibility_tile": "Case d'Invisibilité",
+}
+
+
+def _modifier_label_fr(modifier_id) -> str:
+    norm = normalize_modifier_id(modifier_id or "none")
+    return MODIFIER_LABELS_FR.get(norm, get_modifier(norm).label)
+
 
 def _star_from_copies(copies: int) -> int:
     c = int(copies or 0)
@@ -330,7 +359,7 @@ def list_lost_rounds(
             "ts": str(rec.get("ts") or ""),
             "ruler": str(rec.get("ruler") or "royale_king"),
             "modifier": normalize_modifier_id(rec.get("modifier") or "none"),
-            "modifier_label": get_modifier(rec.get("modifier") or "none").label,
+            "modifier_label": _modifier_label_fr(rec.get("modifier") or "none"),
             "hp_start": rec.get("hp_start"),
             "hp_end": rec.get("hp_end"),
             "hp_delta": hp_delta,
@@ -651,7 +680,7 @@ def analyze_lost_round(
             "ts": str(target_rec.get("ts") or ""),
             "ruler": str(target_rec.get("ruler") or "royale_king"),
             "modifier": mod,
-            "modifier_label": get_modifier(mod).label,
+            "modifier_label": _modifier_label_fr(mod),
             "hp_start": target_rec.get("hp_start"),
             "hp_end": target_rec.get("hp_end"),
             "hp_delta": target_rec.get("hp_delta"),

@@ -1,5 +1,6 @@
 import rawCatalog from "../data/wikiCatalog.json";
 import type { AppLanguage, LabTeam, LabUnit } from "./types";
+import { resolveWikiImage, resolveWikiImageReq } from "./wikiAssets";
 
 export interface WikiTroop {
   id: string;
@@ -67,11 +68,26 @@ export interface WikiCatalogData {
 }
 
 export const WIKI_CATALOG = rawCatalog as WikiCatalogData;
-export const WIKI_TROOPS: WikiTroop[] = WIKI_CATALOG.troops;
-export const WIKI_EQUIPMENT: WikiEquipment[] = WIKI_CATALOG.equipment;
-export const WIKI_TRAITS: WikiTrait[] = WIKI_CATALOG.traits;
-export const WIKI_MODIFIERS: WikiModifier[] = WIKI_CATALOG.modifiers;
-export const WIKI_RULERS: WikiRuler[] = WIKI_CATALOG.rulers;
+export const WIKI_TROOPS: WikiTroop[] = WIKI_CATALOG.troops.map((t) => ({
+  ...t,
+  image: resolveWikiImageReq(t.image),
+}));
+export const WIKI_EQUIPMENT: WikiEquipment[] = WIKI_CATALOG.equipment.map((e) => ({
+  ...e,
+  image: resolveWikiImageReq(e.image),
+}));
+export const WIKI_TRAITS: WikiTrait[] = WIKI_CATALOG.traits.map((tr) => ({
+  ...tr,
+  image: resolveWikiImageReq(tr.image),
+}));
+export const WIKI_MODIFIERS: WikiModifier[] = WIKI_CATALOG.modifiers.map((m) => ({
+  ...m,
+  image: resolveWikiImage(m.image),
+}));
+export const WIKI_RULERS: WikiRuler[] = WIKI_CATALOG.rulers.map((r) => ({
+  ...r,
+  image: resolveWikiImageReq(r.image),
+}));
 export const WIKI_SEASONS: number[] = WIKI_CATALOG.seasons;
 
 export const WIKI_TROOP_MAP: Record<string, WikiTroop> = Object.fromEntries(
@@ -97,6 +113,57 @@ export function localizedWikiName(
 ): string {
   if (!item) return fallback;
   return lang === "fr" ? item.name_fr : item.name_en;
+}
+
+const EXTRA_MODIFIER_NAMES: Record<string, { fr: string; en: string }> = {
+  none: { fr: "Aucun modificateur", en: "No modifier" },
+  bebida_monstruosa: { fr: "Boisson Monstrueuse", en: "Monster Drink" },
+  monster_drink: { fr: "Boisson Monstrueuse", en: "Monster Drink" },
+  ultimo_esfuerzo: { fr: "Dernier Survivant", en: "Last Stand" },
+  last_stand: { fr: "Dernier Survivant", en: "Last Stand" },
+  invita_la_casa: { fr: "La Maison Régale", en: "First Free" },
+  first_free: { fr: "La Maison Régale", en: "First Free" },
+  negocios_fructiferos: { fr: "Affaires Fructueuses", en: "Smart Trade" },
+  smart_trade: { fr: "Affaires Fructueuses", en: "Smart Trade" },
+  orbes_por_doquier: { fr: "Orbes Partout", en: "Orb Galore" },
+  orb_galore: { fr: "Orbes Partout", en: "Orb Galore" },
+  el_banco_de_pandora: { fr: "Banc de Pandore", en: "Pandora's Bench" },
+  pandoras_bench: { fr: "Banc de Pandore", en: "Pandora's Bench" },
+  echo_bench: { fr: "Banc Écho", en: "Echo Bench" },
+  mystery_shop: { fr: "Boutique Mystère", en: "Mystery Shop" },
+  trait_training: { fr: "Entraînement aux traits", en: "Trait Training" },
+  youre_mine: { fr: "Tu es à moi", en: "You're Mine" },
+  you_are_mine: { fr: "Tu es à moi", en: "You're Mine" },
+  trait_gift: { fr: "Cadeau de trait", en: "Trait Gift" },
+  merge_training: { fr: "Entraînement à la fusion", en: "Merge Training" },
+  trade_training: { fr: "Entraînement au commerce", en: "Trade Training" },
+  equipment_training: { fr: "Entraînement à l'équipement", en: "Equipment Training" },
+  tile_training: { fr: "Entraînement aux cases", en: "Tile Training" },
+  jump_tile: { fr: "Case de Saut", en: "Jump Tile" },
+  building_training: { fr: "Entraînement aux bâtiments", en: "Building Training" },
+  trait_dummy: { fr: "Mannequin spécial", en: "Trait Dummy" },
+  first_choice: { fr: "Premier choix", en: "First Choice" },
+  cursed_tile: { fr: "Case Maudite", en: "Cursed Tile" },
+  invisibility_tile: { fr: "Case d'Invisibilité", en: "Invisibility Tile" },
+};
+
+export function localizeModifierName(
+  modId: string | null | undefined,
+  lang: AppLanguage = "fr",
+  fallback?: string
+): string {
+  const key = (modId || "none").trim().toLowerCase().replace(/\s+/g, "_");
+  const wiki = WIKI_MOD_MAP[key];
+  if (wiki) return localizedWikiName(wiki, lang, fallback || key);
+  const extra = EXTRA_MODIFIER_NAMES[key];
+  if (extra) return lang === "fr" ? extra.fr : extra.en;
+  if (fallback) {
+    const fbKey = fallback.trim().toLowerCase().replace(/\s+/g, "_");
+    const fbExtra = EXTRA_MODIFIER_NAMES[fbKey];
+    if (fbExtra) return lang === "fr" ? fbExtra.fr : fbExtra.en;
+    return fallback;
+  }
+  return key.replace(/_/g, " ");
 }
 
 // Backwards-compatible exports used by tauri.ts & AutopsyView.tsx

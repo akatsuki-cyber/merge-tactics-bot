@@ -2416,11 +2416,12 @@
         8,
         9,
         10,
-        11
+        11,
+        12
       ],
-      "availableInS12": false,
-      "simulatable": false,
-      "reason_locked": "Hors Saison 12"
+      "availableInS12": true,
+      "simulatable": true,
+      "reason_locked": null
     },
     {
       "id": "mine_tile",
@@ -2482,11 +2483,12 @@
         8,
         9,
         10,
-        11
+        11,
+        12
       ],
-      "availableInS12": false,
-      "simulatable": false,
-      "reason_locked": "Hors Saison 12"
+      "availableInS12": true,
+      "simulatable": true,
+      "reason_locked": null
     },
     {
       "id": "chaos_chaos",
@@ -2658,11 +2660,12 @@
         8,
         9,
         10,
-        11
+        11,
+        12
       ],
-      "availableInS12": false,
-      "simulatable": false,
-      "reason_locked": "Hors Saison 12"
+      "availableInS12": true,
+      "simulatable": true,
+      "reason_locked": null
     },
     {
       "id": "endurance_training",
@@ -2900,11 +2903,12 @@
         8,
         9,
         10,
-        11
+        11,
+        12
       ],
-      "availableInS12": false,
-      "simulatable": false,
-      "reason_locked": "Hors Saison 12"
+      "availableInS12": true,
+      "simulatable": true,
+      "reason_locked": null
     },
     {
       "id": "merge_mini",

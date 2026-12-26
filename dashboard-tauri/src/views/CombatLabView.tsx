@@ -12,6 +12,7 @@ import {
   Zap,
   History,
   ArrowRight,
+  Plus,
 } from "lucide-react";
 import type {
   AppLanguage,
@@ -27,6 +28,7 @@ import {
   WIKI_TRAIT_MAP,
   WIKI_TROOP_MAP,
   computeActiveSynergies,
+  localizeModifierName,
   localizedWikiName,
 } from "../lib/season12";
 import {
@@ -235,27 +237,56 @@ export function CombatLabView({
     const team = getTeam(side);
     const hitIdx = findUnitIdx(team, row, col);
 
-    // Clicking an occupied unit inspects it (or toggles off if clicking the same selected unit).
-    // Drag-and-drop handles swapping two occupied units cleanly!
+    // Left-click an occupied unit -> select it for inspection (stars, equipment, replace).
+    // Drag-and-drop handles moving & swapping cleanly!
     if (hitIdx !== -1) {
-      if (selected && selected.side === side && selected.row === row && selected.col === col) {
-        setSelected(null);
-      } else {
-        setSelected({ side, row, col });
-      }
+      setSelected({ side, row, col });
       return;
     }
 
-    // Clicking an EMPTY hex while a unit on the SAME side is selected -> MOVE that unit there!
-    if (selected && selected.side === side) {
-      const selIdx = findUnitIdx(team, selected.row, selected.col);
-      if (selIdx !== -1) {
-        handleMoveUnit(side, selected.row, selected.col, row, col);
-        return;
-      }
+    // Left-click an EMPTY (+) hex -> select that exact slot in "Add card here" mode
+    // and switch right-hand palette straight to Troops so clicking any card places it here!
+    if (team.units.length >= 8) {
+      onNotify(
+        "info",
+        language === "fr"
+          ? "Maximum 8 unités par côté (7 troupes + Mannequin)."
+          : "Maximum 8 units per side (7 troops + Dummy)."
+      );
+      return;
     }
+    setSelected({ side, row, col });
+    setPickerTab("troops");
+  };
 
-    // Otherwise, clicking an empty hex places a new troop!
+  const handleRemoveUnit = (side: ArenaSide, row: number, col: number) => {
+    const team = getTeam(side);
+    const rmIdx = findUnitIdx(team, row, col);
+    if (rmIdx === -1) return;
+    updateTeam(side, (prev) => {
+      const nextUnits = prev.units.filter((_, i) => i !== rmIdx);
+      const nextItems: Array<[string, number]> = prev.items
+        .filter(([, uIdx]) => uIdx !== rmIdx)
+        .map(([eq, uIdx]) => [eq, uIdx > rmIdx ? uIdx - 1 : uIdx]);
+      return { ...prev, units: nextUnits, items: nextItems };
+    });
+    if (selected?.side === side && selected.row === row && selected.col === col) {
+      setSelected(null);
+    }
+  };
+
+  const handleDropTroop = (side: ArenaSide, row: number, col: number, troopId: string) => {
+    setAddTroopId(troopId);
+    const team = getTeam(side);
+    const hitIdx = findUnitIdx(team, row, col);
+    if (hitIdx !== -1) {
+      updateTeam(side, (prev) => ({
+        ...prev,
+        units: prev.units.map((u, i) => (i === hitIdx ? { ...u, name: troopId } : u)),
+      }));
+      setSelected({ side, row, col });
+      return;
+    }
     if (team.units.length >= 8) {
       onNotify(
         "info",
@@ -267,8 +298,22 @@ export function CombatLabView({
     }
     updateTeam(side, (prev) => ({
       ...prev,
-      units: [...prev.units, { name: addTroopId, star: addStar, row, col }],
+      units: [...prev.units, { name: troopId, star: addStar, row, col }],
     }));
+    setSelected({ side, row, col });
+  };
+
+  const handleDropEquipment = (side: ArenaSide, row: number, col: number, itemId: string) => {
+    const team = getTeam(side);
+    const hitIdx = findUnitIdx(team, row, col);
+    if (hitIdx === -1) return;
+    updateTeam(side, (prev) => {
+      const filtered = prev.items.filter(([, uIdx]) => uIdx !== hitIdx);
+      const nextItems: Array<[string, number]> = itemId
+        ? [...filtered, [itemId, hitIdx]]
+        : filtered;
+      return { ...prev, items: nextItems };
+    });
     setSelected({ side, row, col });
   };
 
@@ -300,6 +345,27 @@ export function CombatLabView({
         units: prev.units.map((u, i) =>
           i === selectedUnitInfo.idx ? { ...u, name: troopId } : u
         ),
+      }));
+      return;
+    }
+    if (selected) {
+      // An empty (+) hex is selected -> place the clicked troop directly into it!
+      const team = getTeam(selected.side);
+      if (team.units.length >= 8) {
+        onNotify(
+          "info",
+          language === "fr"
+            ? "Maximum 8 unités par côté (7 troupes + Mannequin)."
+            : "Maximum 8 units per side (7 troops + Dummy)."
+        );
+        return;
+      }
+      updateTeam(selected.side, (prev) => ({
+        ...prev,
+        units: [
+          ...prev.units,
+          { name: troopId, star: addStar, row: selected.row, col: selected.col },
+        ],
       }));
     }
   };
@@ -441,11 +507,16 @@ export function CombatLabView({
           ? { side: "A", row: actualA.units[0].row, col: actualA.units[0].col }
           : null
       );
+      const localizedMod = localizeModifierName(
+        res.round_info?.modifier,
+        language,
+        res.round_info?.modifier_label
+      );
       onNotify(
         "ok",
         language === "fr"
-          ? `Dernière défaite chargée (R${res.round_info?.round ?? "?"} · ${res.round_info?.modifier_label ?? ""})`
-          : `Last lost round loaded (R${res.round_info?.round ?? "?"})`
+          ? `Dernière défaite chargée · Round ${res.round_info?.round ?? "?"} · ${localizedMod}`
+          : `Last lost round loaded · Round ${res.round_info?.round ?? "?"} · ${localizedMod}`
       );
     } catch (e) {
       onNotify("error", String(e));
@@ -581,6 +652,9 @@ export function CombatLabView({
             language={language}
             onHexClick={handleHexClick}
             onMoveUnit={handleMoveUnit}
+            onRemoveUnit={handleRemoveUnit}
+            onDropTroop={handleDropTroop}
+            onDropEquipment={handleDropEquipment}
             onChangeRuler={(side, rid) =>
               updateTeam(side, (prev) => ({ ...prev, ruler: rid }))
             }
@@ -644,9 +718,16 @@ export function CombatLabView({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-statusWarn">
                         <History className="h-3.5 w-3.5" />
-                        {language === "fr"
-                          ? `Dernière défaite · R${lostAnalysis.round_info.round} (${lostAnalysis.round_info.modifier_label})`
-                          : `Last Loss · R${lostAnalysis.round_info.round} (${lostAnalysis.round_info.modifier_label})`}
+                        {(() => {
+                          const modName = localizeModifierName(
+                            lostAnalysis.round_info.modifier,
+                            language,
+                            lostAnalysis.round_info.modifier_label
+                          );
+                          return language === "fr"
+                            ? `Dernière défaite · Round ${lostAnalysis.round_info.round} · ${modName}`
+                            : `Last Loss · Round ${lostAnalysis.round_info.round} · ${modName}`;
+                        })()}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <Button variant="secondary" size="sm" onClick={handleRestoreLostActual}>
@@ -817,11 +898,8 @@ export function CombatLabView({
                     {selectedUnitInfo.troopMeta?.image && (
                       <img
                         src={selectedUnitInfo.troopMeta.image}
-                        alt={localizedWikiName(
-                          selectedUnitInfo.troopMeta,
-                          language,
-                          selectedUnitInfo.unit.name
-                        )}
+                        alt=""
+                        decoding="sync"
                         className="h-full w-full object-cover"
                       />
                     )}
@@ -848,6 +926,7 @@ export function CombatLabView({
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-inkMuted">
                       {(selectedUnitInfo.troopMeta?.traits ?? []).map((tid) => {
                         const tr = WIKI_TRAIT_MAP[tid];
+                        const trLabel = localizedWikiName(tr, language, tid);
                         const stat = selectedUnitInfo.teamSyns.get(tid);
                         const cnt = stat?.count ?? 0;
                         const tier = stat?.tier ?? 0;
@@ -862,6 +941,7 @@ export function CombatLabView({
                         return (
                           <span
                             key={`sel-tr-${tid}`}
+                            title={`${trLabel} (${cnt})`}
                             className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-[1px] font-medium ${pillCls}`}
                           >
                             {tr?.image && (
@@ -869,31 +949,71 @@ export function CombatLabView({
                                 src={tr.image}
                                 alt=""
                                 decoding="sync"
-                                className="h-3 w-3 object-contain"
+                                className="h-3.5 w-3.5 object-contain"
                               />
                             )}
-                            <span>{localizedWikiName(tr, language, tid)}</span>
-                            <span className="font-mono text-[9px] font-bold tabular-nums">
+                            <span className="font-mono text-[10px] font-bold tabular-nums">
                               {cnt}
                             </span>
                           </span>
                         );
                       })}
                       {selectedUnitInfo.itemMeta && (
-                        <span className="inline-flex items-center gap-1 text-gold">
+                        <span
+                          title={localizedWikiName(
+                            selectedUnitInfo.itemMeta,
+                            language,
+                            selectedUnitInfo.itemId
+                          )}
+                          className="inline-flex items-center gap-1 rounded-full border border-gold/45 bg-gold/15 px-1.5 py-[1px]"
+                        >
                           <img
                             src={selectedUnitInfo.itemMeta.image}
                             alt=""
                             decoding="sync"
                             className="h-3.5 w-3.5 object-contain"
                           />
-                          {localizedWikiName(
-                            selectedUnitInfo.itemMeta,
-                            language,
-                            selectedUnitInfo.itemId
-                          )}
                         </span>
                       )}
+                    </div>
+                  </div>
+                </div>
+              ) : selected ? (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border-2 ${
+                      selected.side === "A"
+                        ? "border-accent/65 bg-accent/15 text-accent"
+                        : "border-statusErr/65 bg-statusErr/15 text-statusErr"
+                    }`}
+                  >
+                    <Plus className="h-5 w-5 stroke-[2.5]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-ink truncate">
+                      <span>
+                        {language === "fr" ? "Ajouter une troupe" : "Add a troop"}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          selected.side === "A"
+                            ? "bg-accent/15 text-accent"
+                            : "bg-statusErr/15 text-statusErr"
+                        }`}
+                      >
+                        {selected.side === "A"
+                          ? language === "fr"
+                            ? "Ton camp"
+                            : "Yours"
+                          : language === "fr"
+                          ? "Adversaire"
+                          : "Enemy"}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-inkMuted">
+                      {language === "fr"
+                        ? "Clique une carte ci-dessous pour la poser dans cet hexagone"
+                        : "Click any card below to place it in this hex"}
                     </div>
                   </div>
                 </div>
@@ -903,20 +1023,22 @@ export function CombatLabView({
                     {activeAddTroop?.image && (
                       <img
                         src={activeAddTroop.image}
-                        alt={localizedWikiName(activeAddTroop, language, addTroopId)}
+                        alt=""
+                        decoding="sync"
                         className="h-full w-full object-cover"
                       />
                     )}
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-ink truncate">
-                      {language === "fr" ? "Ajouter : " : "Place: "}
-                      {localizedWikiName(activeAddTroop, language, addTroopId)}
+                      {language === "fr"
+                        ? "Sélectionne une case sur l'arène"
+                        : "Select any hex on the board"}
                     </div>
                     <div className="text-[10px] text-inkMuted">
                       {language === "fr"
-                        ? "Clique une case vide sur la grille pour poser"
-                        : "Click any empty hex on the board to place"}
+                        ? "Clique sur + pour ajouter, ou glisse une carte directement"
+                        : "Click + to add, or drag any card onto a hex"}
                     </div>
                   </div>
                 </div>
@@ -946,28 +1068,18 @@ export function CombatLabView({
                   })}
                 </div>
                 {selectedUnitInfo && (
-                  <>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setSelected(null)}
-                      title={
-                        language === "fr"
-                          ? "Désélectionner pour ajouter une nouvelle troupe sur une case vide"
-                          : "Deselect to place a new troop on an empty hex"
-                      }
-                    >
-                      +
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={handleRemoveSelected}
-                      title={language === "fr" ? "Retirer cette troupe" : "Remove troop"}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-statusErr" />
-                    </Button>
-                  </>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleRemoveSelected}
+                    title={
+                      language === "fr"
+                        ? "Supprimer cette troupe (ou clic droit sur l'hexagone)"
+                        : "Remove troop (or right-click hex)"
+                    }
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-statusErr" />
+                  </Button>
                 )}
               </div>
             </div>

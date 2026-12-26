@@ -781,6 +781,7 @@ export function App() {
               )}
               {playerTab === "autopsy" && (
                 <AutopsyView
+                  language={config.language}
                   onSendToLab={handleSendToLab}
                   onShareCard={handleShareVictoryCard}
                   onNotify={showToast}

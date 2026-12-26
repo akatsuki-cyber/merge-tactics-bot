@@ -15,9 +15,9 @@ import {
   Code2,
   FolderOpen,
 } from "lucide-react";
-import type { AppLanguage, BotConfig, DevAuthStatus, DeviceInfo, RulerId, ThemeMode } from "../lib/types";
+import type { AppLanguage, BotConfig, DevAuthStatus, DeviceInfo, ThemeMode } from "../lib/types";
 import { DEFAULT_CONFIG } from "../lib/tauri";
-import { RULER_CATALOG } from "../lib/rulers";
+import { RulerVisualPicker } from "../components/VisualAssetPickers";
 import { isSoundEnabled, playCue, setSoundEnabled } from "../lib/sound";
 import { SPRING_SHEET } from "../lib/motion";
 import {
@@ -342,18 +342,14 @@ export function SettingsView({
 
               <div className="grid grid-cols-1 gap-3 px-4 py-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
-                  <label className="block text-xs font-medium text-inkMuted mb-1">Ruler (6 profils)</label>
-                  <select
-                    value={draft.ruler}
-                    onChange={(e) => updateField("ruler", e.target.value as RulerId)}
-                    className="h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-2.5 text-xs text-ink focus:border-accent focus:outline-none"
-                  >
-                    {RULER_CATALOG.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name} ({r.badge})
-                      </option>
-                    ))}
-                  </select>
+                  <label className="block text-xs font-medium text-inkMuted mb-1">Leader (6 profils)</label>
+                  <RulerVisualPicker
+                    selectedRulerId={draft.ruler}
+                    language={draft.language}
+                    variant="pill"
+                    includeGeneric
+                    onSelectRuler={(rid) => updateField("ruler", rid)}
+                  />
                 </div>
 
                 <div>
