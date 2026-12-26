@@ -1,5 +1,7 @@
+mod autopsy_reader;
 mod bot_process;
 mod bugs_reader;
+mod combat_lab;
 mod config_store;
 mod dev_auth;
 mod prereqs;
@@ -17,8 +19,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+use autopsy_reader::{AutopsyMatchDetail, AutopsyMatchSummary};
 use bot_process::{BotRunState, BotRuntime, BotStatusPayload};
 use bugs_reader::{BugRegistryPayload, NewBugInput};
+use combat_lab::{CombatLabRequest, CombatLabResult, PlacementOptimizeResult};
 use config_store::{BotConfig, DirtySession};
 use dev_auth::{AuthVerifyResult, DevAuthState, DevAuthStatus};
 use prereqs::{DeviceInfo, PrereqItem};
@@ -167,6 +171,101 @@ async fn start_bot(
     })
     .await
     .map_err(|e| format!("Erreur démarrage tâche : {e}"))?
+}
+
+#[tauri::command]
+async fn start_coach_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    override_config: Option<BotConfig>,
+) -> Result<BotStatusPayload, String> {
+    let cfg = match override_config {
+        Some(c) => {
+            config_store::validate_config(&c)?;
+            c
+        }
+        None => state
+            .config
+            .lock()
+            .map_err(|_| "Verrou config corrompu".to_string())?
+            .clone(),
+    };
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || bot_process::spawn_coach_mode(app, runtime, &cfg))
+        .await
+        .map_err(|e| format!("Erreur démarrage Coach Live : {e}"))?
+}
+
+#[tauri::command]
+async fn simulate_combat_lab(request: CombatLabRequest) -> Result<CombatLabResult, String> {
+    tauri::async_runtime::spawn_blocking(move || combat_lab::run_combat_simulation(&request))
+        .await
+        .map_err(|e| format!("Erreur simulation Labo 2D : {e}"))?
+}
+
+#[tauri::command]
+async fn optimize_placement_lab(
+    request: CombatLabRequest,
+) -> Result<PlacementOptimizeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || combat_lab::optimize_team_a_placement(&request))
+        .await
+        .map_err(|e| format!("Erreur optimisation placement : {e}"))?
+}
+
+#[tauri::command]
+async fn list_autopsy_matches(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<AutopsyMatchSummary>, String> {
+    let bot_root = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .bot_root
+        .clone();
+    let lim = limit.unwrap_or(30);
+    tauri::async_runtime::spawn_blocking(move || {
+        autopsy_reader::list_autopsy_matches(Path::new(&bot_root), lim)
+    })
+    .await
+    .map_err(|e| format!("Erreur lecture autopsies : {e}"))
+}
+
+#[tauri::command]
+async fn get_autopsy_match(
+    state: State<'_, AppState>,
+    match_id: String,
+) -> Result<AutopsyMatchDetail, String> {
+    let bot_root = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .bot_root
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        autopsy_reader::get_autopsy_match(Path::new(&bot_root), &match_id)
+    })
+    .await
+    .map_err(|e| format!("Erreur chargement match : {e}"))?
+}
+
+#[tauri::command]
+async fn read_flight_frame(
+    state: State<'_, AppState>,
+    match_id: String,
+    filename: String,
+) -> Result<String, String> {
+    let bot_root = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .bot_root
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        autopsy_reader::read_flight_frame_data_url(Path::new(&bot_root), &match_id, &filename)
+    })
+    .await
+    .map_err(|e| format!("Erreur lecture capture : {e}"))?
 }
 
 #[tauri::command]
@@ -796,7 +895,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bot_status,
             start_bot,
+            start_coach_mode,
             stop_bot,
+            simulate_combat_lab,
+            optimize_placement_lab,
+            list_autopsy_matches,
+            get_autopsy_match,
+            read_flight_frame,
             reset_tablet_screen,
             get_dirty_session,
             recover_dirty_session,

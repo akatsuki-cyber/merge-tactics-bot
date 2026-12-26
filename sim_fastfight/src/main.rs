@@ -1,15 +1,12 @@
 //! FastFight CLI & persistent NDJSON batch daemon (`fastfight --daemon` | `--bench N`).
 
-mod data;
-mod engine;
-
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{simulate_combat, BattleInput, BattleOutput, TeamInput, UnitInput};
+use fastfight::engine::{simulate_combat, BattleInput, BattleOutput, TeamInput, UnitInput};
 
 #[derive(Deserialize)]
 struct DaemonRequest {

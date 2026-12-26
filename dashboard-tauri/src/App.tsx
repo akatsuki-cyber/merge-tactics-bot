@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { motion, MotionConfig } from "motion/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
@@ -37,6 +37,7 @@ import {
   apiRunAutoAudit,
   apiSaveConfig,
   apiStartBot,
+  apiStartCoachMode,
   apiStopBot,
   apiUpdateBugStatus,
   apiVerifyDevPassword,
@@ -46,6 +47,8 @@ import {
 import { SPRING_SHEET } from "./lib/motion";
 import { playCue } from "./lib/sound";
 import { getStrings } from "./lib/i18n";
+import { getRulerMeta } from "./lib/rulers";
+import { matchRecordToCardInput, type VictoryCardInput } from "./lib/victoryCard";
 import type {
   AppLanguage,
   AuditReport,
@@ -62,6 +65,8 @@ import type {
   MatchRecord,
   NavTab,
   NewBugInput,
+  ObservePayload,
+  PlayerTab,
   PrereqItem,
   RulerId,
   ThemeMode,
@@ -71,8 +76,15 @@ import { Sidebar } from "./components/Sidebar";
 import { DevAuthModal } from "./components/DevAuthModal";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { FocusPillView } from "./components/FocusPillView";
+import { CoachHudView } from "./components/CoachHudView";
+import {
+  SessionDigestModal,
+  type SessionDigestSummary,
+} from "./components/SessionDigestModal";
 import { ToastBar, type ToastNotice } from "./components/ToastBar";
 import { PlayerView } from "./views/PlayerView";
+import { CombatLabView, type CombatLabSeed } from "./views/CombatLabView";
+import { AutopsyView } from "./views/AutopsyView";
 import { OverviewView } from "./views/OverviewView";
 import { ConsoleView } from "./views/ConsoleView";
 import { BugsView } from "./views/BugsView";
@@ -95,10 +107,15 @@ const LANG_ORDER: AppLanguage[] = ["fr", "en", "es"];
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
+  const [playerTab, setPlayerTab] = useState<PlayerTab>("pilot");
   const [devMode, setDevMode] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
-  const [focusPill, setFocusPill] = useState<boolean>(false);
+  const [windowMode, setWindowMode] = useState<"normal" | "pill" | "coach">("normal");
+  const [observeData, setObserveData] = useState<ObservePayload | null>(null);
+  const [labSeed, setLabSeed] = useState<CombatLabSeed | null>(null);
+  const [digestModal, setDigestModal] = useState<SessionDigestSummary | null>(null);
+  const sessionMatchesRef = useRef<MatchRecord[]>([]);
   const [authStatus, setAuthStatus] = useState<DevAuthStatus | null>(null);
   const [status, setStatus] = useState<BotStatusPayload>({
     state: "stopped",
@@ -288,12 +305,35 @@ export function App() {
           refreshHistory();
           if (s.message.includes("terminée proprement")) {
             playCue("complete");
-            showToast("ok", "Session terminée proprement — résolution restaurée.");
+            const sess = sessionMatchesRef.current;
+            if (sess.length > 0) {
+              const completed = sess.filter((m) => m.place >= 1 && m.place <= 4);
+              const tMap: Record<number, number> = { 1: 30, 2: 15, 3: -10, 4: -25 };
+              const trophiesDelta = completed.reduce((acc, m) => acc + (tMap[m.place] ?? 0), 0);
+              const top2Count = completed.filter((m) => m.place <= 2).length;
+              const best =
+                completed.slice().sort((a, b) => a.place - b.place)[0] ?? sess[0];
+              setDigestModal({
+                title: "Session terminée proprement",
+                subtitle: `${completed.length} partie(s) complétée(s) · meilleur résultat #${best.place}`,
+                matchesPlayed: completed.length,
+                top2Count,
+                trophiesDelta,
+                screenRestored: true,
+                card: matchRecordToCardInput(best, getRulerMeta(config.ruler).name),
+              });
+              sessionMatchesRef.current = [];
+            } else {
+              showToast("ok", "Session terminée proprement — résolution restaurée.");
+            }
           }
         }
       },
       onProgress: (p) => {
         setProgress(p);
+      },
+      onObserve: (obs) => {
+        setObserveData(obs);
       },
       onLog: (entry) => {
         setLogs((prev) => {
@@ -302,6 +342,7 @@ export function App() {
         });
       },
       onMatch: (rec) => {
+        sessionMatchesRef.current = [rec, ...sessionMatchesRef.current];
         setHistory((prev) => [rec, ...prev].slice(0, 200));
       },
       onError: (msg) => {
@@ -328,9 +369,9 @@ export function App() {
     };
   }, [config.notify_on_error, notifyWindows, refreshHistory, showToast]);
 
-  // Toggle compact always-on-top Focus Pill Mini-HUD window mode
+  // Window mode switching: Normal (1180x740) <-> Focus Pill (430x62) <-> Coach HUD (360x470)
   const handleEnterFocusPill = async () => {
-    setFocusPill(true);
+    setWindowMode("pill");
     if (!isTauriRuntime()) return;
     try {
       const win = getCurrentWindow();
@@ -343,8 +384,22 @@ export function App() {
     }
   };
 
-  const handleExitFocusPill = async () => {
-    setFocusPill(false);
+  const handleEnterCoachHud = async () => {
+    setWindowMode("coach");
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      await win.setMinSize(new LogicalSize(320, 420));
+      await win.setSize(new LogicalSize(360, 470));
+      await win.setResizable(true);
+      await win.setAlwaysOnTop(true);
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const handleExitCompactMode = async () => {
+    setWindowMode("normal");
     if (!isTauriRuntime()) return;
     try {
       const win = getCurrentWindow();
@@ -360,6 +415,7 @@ export function App() {
   const handleStart = async () => {
     setBusyAction("start");
     setErrorBanner(null);
+    sessionMatchesRef.current = [];
     try {
       const st = await apiStartBot(config);
       setStatus(st);
@@ -377,6 +433,46 @@ export function App() {
       setBusyAction(null);
     }
   };
+
+  const handleStartCoach = async () => {
+    setBusyAction("start");
+    setErrorBanner(null);
+    try {
+      const st = await apiStartCoachMode(config);
+      setStatus(st);
+      await handleEnterCoachHud();
+      showToast("ok", "AI Live Coach 0-clic démarré (résolution native préservée).");
+    } catch (e) {
+      setErrorBanner(String(e));
+      playCue("error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleShareVictoryCard = useCallback((card: VictoryCardInput) => {
+    setDigestModal({
+      title: "Carte Victoire PNG HD",
+      subtitle: "Format 1200×630 prêt pour Discord, X ou TikTok (généré 100 % localement)",
+      matchesPlayed: 0,
+      top2Count: 0,
+      trophiesDelta: 0,
+      screenRestored: false,
+      card,
+    });
+  }, []);
+
+  const handleSendToLab = useCallback(
+    (seed: CombatLabSeed) => {
+      setLabSeed(seed);
+      setDevMode(false);
+      setPlayerTab("lab");
+      if (seed.label) {
+        showToast("ok", `Scénario importé : ${seed.label}`);
+      }
+    },
+    [showToast]
+  );
 
   const handleStop = async () => {
     setBusyAction("stop");
@@ -565,9 +661,9 @@ export function App() {
   const openBugCount = bugRegistry.bugs.filter((b) => b.status === "open").length;
   const toTestBugCount = bugRegistry.bugs.filter((b) => b.status === "to_test").length;
   const deviceReady = Boolean(prereqs.find((p) => p.id === "adb")?.ok);
-  const modalActive = authModalOpen || onboardingOpen;
+  const modalActive = authModalOpen || onboardingOpen || digestModal !== null;
 
-  if (focusPill) {
+  if (windowMode === "pill") {
     return (
       <MotionConfig reducedMotion="user">
         <FocusPillView
@@ -579,7 +675,21 @@ export function App() {
           onPause={handlePause}
           onResume={handleResume}
           onStop={handleStop}
-          onExpand={handleExitFocusPill}
+          onExpand={handleExitCompactMode}
+        />
+      </MotionConfig>
+    );
+  }
+
+  if (windowMode === "coach") {
+    return (
+      <MotionConfig reducedMotion="user">
+        <CoachHudView
+          status={status}
+          observe={observeData}
+          busyAction={busyAction}
+          onStop={handleStop}
+          onExpand={handleExitCompactMode}
         />
       </MotionConfig>
     );
@@ -602,49 +712,75 @@ export function App() {
         >
           <Titlebar
             devMode={devMode}
+            playerTab={playerTab}
             botState={status.state}
             startedAtMs={status.started_at_ms}
             progress={progress}
             theme={config.theme}
             language={config.language}
             t={t}
+            onSelectPlayerTab={setPlayerTab}
             onToggleDevMode={handleToggleDevMode}
             onCycleTheme={handleCycleTheme}
             onCycleLanguage={handleCycleLanguage}
             onEnterFocusPill={handleEnterFocusPill}
+            onEnterCoachHud={handleEnterCoachHud}
           />
 
           {!devMode ? (
             <main className="scroll-edge-top flex-1 overflow-y-auto px-6 py-3.5">
-              <PlayerView
-                status={status}
-                progress={progress}
-                config={config}
-                prereqs={prereqs}
-                devices={devices}
-                dirtySession={dirtySession}
-                history={history}
-                busyAction={busyAction}
-                errorBanner={errorBanner}
-                t={t}
-                onMatchesChange={handlePlayerMatchesChange}
-                onRulerChange={handleRulerChange}
-                onToggleOvernight={(v) => persistPatch({ overnight_mode: v })}
-                onUpdateBotRoot={handleUpdateBotRoot}
-                onPickFolder={handlePickFolder}
-                onSelectDevice={handleSelectDevice}
-                onRecoverDirty={handleRecoverDirty}
-                onDismissDirty={handleDismissDirty}
-                onOpenOnboarding={() => setOnboardingOpen(true)}
-                onExportSupport={handleExportSupport}
-                onStart={handleStart}
-                onPause={handlePause}
-                onResume={handleResume}
-                onStop={handleStop}
-                onRefreshPrereqs={refreshPrereqs}
-                onResetScreen={handleResetScreen}
-                onOpenDevMode={handleToggleDevMode}
-              />
+              {playerTab === "pilot" && (
+                <PlayerView
+                  status={status}
+                  progress={progress}
+                  config={config}
+                  prereqs={prereqs}
+                  devices={devices}
+                  dirtySession={dirtySession}
+                  history={history}
+                  busyAction={busyAction}
+                  errorBanner={errorBanner}
+                  t={t}
+                  onMatchesChange={handlePlayerMatchesChange}
+                  onRulerChange={handleRulerChange}
+                  onToggleOvernight={(v) => persistPatch({ overnight_mode: v })}
+                  onUpdateBotRoot={handleUpdateBotRoot}
+                  onPickFolder={handlePickFolder}
+                  onSelectDevice={handleSelectDevice}
+                  onRecoverDirty={handleRecoverDirty}
+                  onDismissDirty={handleDismissDirty}
+                  onOpenOnboarding={() => setOnboardingOpen(true)}
+                  onExportSupport={handleExportSupport}
+                  onStart={handleStart}
+                  onStartCoach={handleStartCoach}
+                  onShareMatch={(m) =>
+                    handleShareVictoryCard(
+                      matchRecordToCardInput(m, getRulerMeta(config.ruler).name)
+                    )
+                  }
+                  onPause={handlePause}
+                  onResume={handleResume}
+                  onStop={handleStop}
+                  onRefreshPrereqs={refreshPrereqs}
+                  onResetScreen={handleResetScreen}
+                  onOpenDevMode={handleToggleDevMode}
+                />
+              )}
+              {playerTab === "lab" && (
+                <CombatLabView
+                  language={config.language}
+                  externalSeed={labSeed}
+                  onConsumeExternalSeed={() => setLabSeed(null)}
+                  onNotify={showToast}
+                />
+              )}
+              {playerTab === "autopsy" && (
+                <AutopsyView
+                  onSendToLab={handleSendToLab}
+                  onShareCard={handleShareVictoryCard}
+                  onNotify={showToast}
+                />
+              )}
             </main>
           ) : (
             <div className="flex flex-1 overflow-hidden">
@@ -763,6 +899,14 @@ export function App() {
             playCue("commit");
             showToast("ok", "Mode Développeur déverrouillé.");
           }}
+        />
+
+        <SessionDigestModal
+          digest={digestModal}
+          onClose={() => setDigestModal(null)}
+          onRelaunch={
+            digestModal && digestModal.matchesPlayed > 0 ? handleStart : undefined
+          }
         />
 
         <ToastBar toasts={toasts} onDismiss={dismissToast} />

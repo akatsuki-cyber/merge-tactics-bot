@@ -63,6 +63,7 @@ pub struct BotRuntime {
     pub log_seq: u64,
     pub active_serial: Option<String>,
     pub prev_stayon: Option<String>,
+    pub is_coach_mode: bool,
 }
 
 impl Default for BotRuntime {
@@ -78,6 +79,7 @@ impl Default for BotRuntime {
             log_seq: 0,
             active_serial: None,
             prev_stayon: None,
+            is_coach_mode: false,
         }
     }
 }
@@ -272,6 +274,14 @@ fn handle_stream_line(app: &AppHandle, rt_c: &Arc<Mutex<BotRuntime>>, line: &str
             let _ = app.emit("bot:progress", &prog);
         }
     }
+    if line.contains("[OBSERVE_JSON]") {
+        if let Some(idx) = line.find("[OBSERVE_JSON]") {
+            let raw_json = line[idx + "[OBSERVE_JSON]".len()..].trim();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_json) {
+                let _ = app.emit("bot:observe", &val);
+            }
+        }
+    }
     if line.contains("[SUMMARY]") {
         if let Some(rec) = parse_summary_line(line, seq as usize) {
             let _ = app.emit("bot:match_summary", &rec);
@@ -401,6 +411,7 @@ pub fn spawn_bot(
         rt.status = status.clone();
         rt.active_serial = active_serial.clone();
         rt.prev_stayon = prev_stayon.clone();
+        rt.is_coach_mode = false;
     }
     let _ = app.emit("bot:status", &status);
     let _ = app.emit(
@@ -489,6 +500,166 @@ pub fn spawn_bot(
                 rt.status = final_status.clone();
                 rt.active_serial = None;
                 rt.prev_stayon = None;
+                rt.is_coach_mode = false;
+            }
+            let _ = app_w.emit("bot:status", &final_status);
+            return;
+        }
+    });
+
+    Ok(status)
+}
+
+/// Launch 100% read-only AI Live Coach (`bot.py --observe`, ZERO taps, ZERO `wm size` override).
+pub fn spawn_coach_mode(
+    app: AppHandle,
+    runtime_arc: Arc<Mutex<BotRuntime>>,
+    cfg: &BotConfig,
+) -> Result<BotStatusPayload, String> {
+    validate_config(cfg)?;
+
+    let bot_root = Path::new(&cfg.bot_root);
+    let script = bot_root.join("bot.py");
+    if !script.is_file() {
+        return Err(format!(
+            "{} introuvable dans {}",
+            script.display(),
+            bot_root.display()
+        ));
+    }
+
+    {
+        let rt = runtime_arc
+            .lock()
+            .map_err(|_| "Verrou runtime corrompu".to_string())?;
+        if rt.child.is_some()
+            && matches!(rt.status.state, BotRunState::Running | BotRunState::Paused)
+        {
+            return Err("Une session bot ou coach est déjà active.".into());
+        }
+    }
+
+    cleanup_control_flags(bot_root);
+    let active_serial = resolve_active_serial(cfg.adb_serial.as_deref());
+    let started_at = now_ms();
+
+    let py = resolve_python_exe(bot_root);
+    let mut cmd = Command::new(&py);
+    cmd.current_dir(bot_root)
+        .env("PYTHONUNBUFFERED", "1")
+        .arg("-u")
+        .arg(&script)
+        .arg("--observe")
+        .arg("--planner")
+        .arg(&cfg.planner)
+        .arg("--transport")
+        .arg(&cfg.transport)
+        .arg("--ruler")
+        .arg(&cfg.ruler)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(ref serial) = active_serial {
+        cmd.env("ADB_SERIAL", serial);
+    }
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Impossible de lancer le Coach Live : {e}"))?;
+    let pid = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let status = BotStatusPayload {
+        state: BotRunState::Running,
+        pid: Some(pid),
+        started_at_ms: Some(started_at),
+        message: format!("Coach Live 0-clic actif (PID {pid}) · 0 tap, résolution native"),
+    };
+
+    {
+        let mut rt = runtime_arc
+            .lock()
+            .map_err(|_| "Verrou runtime corrompu".to_string())?;
+        rt.child = Some(child);
+        rt.status = status.clone();
+        rt.active_serial = active_serial;
+        rt.prev_stayon = None;
+        rt.is_coach_mode = true;
+    }
+    let _ = app.emit("bot:status", &status);
+
+    if let Some(out_stream) = stdout {
+        let app_c = app.clone();
+        let rt_c = runtime_arc.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(out_stream);
+            for line in reader.lines().map_while(Result::ok) {
+                handle_stream_line(&app_c, &rt_c, &line);
+            }
+        });
+    }
+    if let Some(err_stream) = stderr {
+        let app_c = app.clone();
+        let rt_c = runtime_arc.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(err_stream);
+            for line in reader.lines().map_while(Result::ok) {
+                handle_stream_line(&app_c, &rt_c, &line);
+            }
+        });
+    }
+
+    let app_w = app.clone();
+    let rt_w = runtime_arc.clone();
+    let bot_root_owned = bot_root.to_path_buf();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(400));
+        let exited = {
+            let mut rt = match rt_w.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            if let Some(ref mut ch) = rt.child {
+                match ch.try_wait() {
+                    Ok(Some(st)) => {
+                        rt.child = None;
+                        Some(st.code())
+                    }
+                    Ok(None) => None,
+                    Err(_) => {
+                        rt.child = None;
+                        Some(Some(-1))
+                    }
+                }
+            } else {
+                return;
+            }
+        };
+        if let Some(code) = exited {
+            cleanup_control_flags(&bot_root_owned);
+            let final_status = BotStatusPayload {
+                state: if code == Some(0) {
+                    BotRunState::Stopped
+                } else {
+                    BotRunState::Error
+                },
+                pid: None,
+                started_at_ms: None,
+                message: if code == Some(0) {
+                    "Coach Live arrêté proprement".into()
+                } else {
+                    format!("Coach Live interrompu (code={code:?})")
+                },
+            };
+            if let Ok(mut rt) = rt_w.lock() {
+                rt.status = final_status.clone();
+                rt.active_serial = None;
+                rt.prev_stayon = None;
+                rt.is_coach_mode = false;
             }
             let _ = app_w.emit("bot:status", &final_status);
             return;
@@ -542,9 +713,13 @@ pub fn stop_bot(
         }
     }
 
-    let (serial, prev_stayon) = {
+    let (serial, prev_stayon, was_coach) = {
         let rt = runtime_arc.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
-        (rt.active_serial.clone(), rt.prev_stayon.clone())
+        (
+            rt.active_serial.clone(),
+            rt.prev_stayon.clone(),
+            rt.is_coach_mode,
+        )
     };
 
     let mut forced = false;
@@ -570,7 +745,7 @@ pub fn stop_bot(
 
     cleanup_control_flags(bot_root);
     clear_dirty_session(app_config_dir);
-    if forced {
+    if forced && !was_coach {
         let _ = restore_device_state(serial.as_deref(), prev_stayon.as_deref());
     }
 
@@ -578,16 +753,21 @@ pub fn stop_bot(
         state: BotRunState::Stopped,
         pid: None,
         started_at_ms: None,
-        message: match (graceful_pid, forced) {
-            (Some(p), false) => format!("Bot arrêté proprement (PID {p}) · résolution restaurée"),
-            (Some(p), true) => format!("Bot arrêté (PID {p}) · résolution et veille restaurées"),
-            (None, _) => "Déjà arrêté".into(),
+        message: if was_coach {
+            "Coach Live arrêté".into()
+        } else {
+            match (graceful_pid, forced) {
+                (Some(p), false) => format!("Bot arrêté proprement (PID {p}) · résolution restaurée"),
+                (Some(p), true) => format!("Bot arrêté (PID {p}) · résolution et veille restaurées"),
+                (None, _) => "Déjà arrêté".into(),
+            }
         },
     };
     if let Ok(mut rt) = runtime_arc.lock() {
         rt.status = status.clone();
         rt.active_serial = None;
         rt.prev_stayon = None;
+        rt.is_coach_mode = false;
     }
     let _ = app.emit("bot:status", &status);
     Ok(status)

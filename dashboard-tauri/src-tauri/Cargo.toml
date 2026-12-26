@@ -1,6 +1,6 @@
 [package]
 name = "merge-tactics-dashboard"
-version = "1.0.0"
+version = "2.0.0"
 description = "Merge Tactics Bot — Desktop Control Dashboard (Tauri v2)"
 authors = ["Simon"]
 edition = "2021"
@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+fastfight = { path = "../../sim_fastfight" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"

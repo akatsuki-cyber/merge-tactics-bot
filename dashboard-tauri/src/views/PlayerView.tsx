@@ -28,6 +28,8 @@ import {
   Moon,
   Wifi,
   LifeBuoy,
+  Eye,
+  Share2,
 } from "lucide-react";
 import type {
   BotConfig,
@@ -75,6 +77,8 @@ interface PlayerViewProps {
   onOpenOnboarding: () => void;
   onExportSupport: () => Promise<void>;
   onStart: () => void;
+  onStartCoach: () => void;
+  onShareMatch: (m: MatchRecord) => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
@@ -175,6 +179,8 @@ export function PlayerView({
   onOpenOnboarding,
   onExportSupport,
   onStart,
+  onStartCoach,
+  onShareMatch,
   onPause,
   onResume,
   onStop,
@@ -687,6 +693,17 @@ export function PlayerView({
                 <Moon className="h-3.5 w-3.5" />
                 {t.nightModeLabel}
               </button>
+
+              <button
+                type="button"
+                disabled={isActive || isBusy || !scriptReady}
+                onClick={onStartCoach}
+                title="AI Live Coach 0-clic : lit ton écran en résolution native et conseille achats & placements sans aucun tap"
+                className="press-tactile inline-flex h-8 items-center gap-1.5 rounded-inner border border-accent/30 bg-accent/10 px-2.5 text-xs font-medium text-accent hover:bg-accent/15 disabled:opacity-45"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                {t.coachBtn}
+              </button>
             </div>
 
             {/* Right: Either Night Mode Guard Summary OR Exact Match Stepper + Presets */}
@@ -840,7 +857,7 @@ export function PlayerView({
                 {deviceReady ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-statusOk/30 bg-statusOk/15 px-2 py-0.5 font-mono text-[10px] text-statusOk">
                     <CheckCircle2 className="h-3 w-3" />
-                    {deviceSerial ? deviceSerial.slice(0, 11) : t.statusReady}
+                    {deviceSerial ? deviceSerial.slice(0, 14) : t.statusReady}
                   </span>
                 ) : unauthDevice ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-statusWarn/35 bg-statusWarn/15 px-2 py-0.5 text-[10px] font-medium text-statusWarn">
@@ -1070,9 +1087,19 @@ export function PlayerView({
                           </span>
                         ) : null}
                       </div>
-                      <span className="shrink-0 font-mono text-[11px] text-inkMuted tabular-nums">
-                        {m.timestamp}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono text-[11px] text-inkMuted tabular-nums">
+                          {m.timestamp}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onShareMatch(m)}
+                          title="Générer une Carte Victoire PNG HD"
+                          className="press-tactile rounded-md p-1 text-inkMuted hover:bg-white/10 hover:text-gold"
+                        >
+                          <Share2 className="h-3 w-3" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

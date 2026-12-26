@@ -4,20 +4,28 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AuditReport,
   AuthVerifyResult,
+  AutopsyMatchDetail,
+  AutopsyMatchSummary,
   BotConfig,
   BotProgressPayload,
   BotStatusPayload,
   BugRegistryPayload,
   BugStatus,
+  CombatLabRequest,
+  CombatLabResult,
   DevAuthStatus,
   DeviceInfo,
   DirtySession,
+  LabUnit,
   LogEntry,
   MatchRecord,
   NewBugInput,
+  ObservePayload,
+  PlacementOptimizeResult,
   PrereqItem,
   SupportBundleResult,
 } from "./types";
+import { TROOP_MAP, computeActiveSynergies } from "./season12";
 import { FALLBACK_BUG_REGISTRY } from "./bugsFallback";
 
 export function isTauriRuntime(): boolean {
@@ -461,7 +469,7 @@ export async function apiExportSupportBundle(): Promise<SupportBundleResult> {
   if (!isTauriRuntime()) {
     return {
       path: "logs/support_bundle_mock/",
-      summary_text: "=== Merge Tactics Control — Diagnostic Anonymisé (aperçu) ===\nVersion: v1.0.0 | Statut: Prêt",
+      summary_text: "=== Merge Tactics Control — Diagnostic Anonymisé (aperçu) ===\nVersion: v2.0.0 | Statut: Prêt",
     };
   }
   return invoke<SupportBundleResult>("export_support_bundle");
@@ -542,6 +550,354 @@ export async function apiResetTabletScreen(): Promise<string> {
   return invoke<string>("reset_tablet_screen");
 }
 
+export const MOCK_OBSERVE_PAYLOAD: ObservePayload = {
+  phase: "deploy",
+  round: 4,
+  hp: 8,
+  all_hps: [8, 9, 6, 4],
+  elixir: 7,
+  ruler: "royale_king",
+  recommendation: "BUY musketeer(3) [merge]",
+  rec_action: "buy",
+  rec_unit: "musketeer",
+  rec_tag: "merge",
+  placement_tip: "Recule princess (ligne 2 -> ligne 4) face à Bandit ennemi",
+  expected_trophies: 14.8,
+  shop: [
+    { name: "musketeer", cost: 3, is_merge: true, recommended: true },
+    { name: "mega_knight", cost: 4, is_merge: false, recommended: false },
+    { name: "spear_goblin", cost: 2, is_merge: false, recommended: false },
+  ],
+  board_units: [
+    { name: "knight", star: 2, row: 0, col: 1 },
+    { name: "valkyrie", star: 2, row: 0, col: 3 },
+    { name: "musketeer", star: 2, row: 3, col: 0 },
+    { name: "princess", star: 2, row: 1, col: 4 },
+  ],
+  bench_count: 2,
+  board_count: 4,
+};
+
+export async function apiStartCoachMode(overrideConfig?: BotConfig): Promise<BotStatusPayload> {
+  if (!isTauriRuntime()) {
+    mockStartedAtMs = Date.now();
+    return {
+      state: "running",
+      pid: 49210,
+      started_at_ms: mockStartedAtMs,
+      message: "Coach Live 0-clic actif (aperçu) · 0 tap, résolution native",
+    };
+  }
+  return invoke<BotStatusPayload>("start_coach_mode", { overrideConfig: overrideConfig ?? null });
+}
+
+function mockTeamPower(
+  units: LabUnit[],
+  itemCount: number,
+  modifier = "none",
+  roundsLost = 0
+): number {
+  let p = itemCount * 1.4;
+  for (const u of units) {
+    const meta = TROOP_MAP[u.name];
+    const cost = meta?.cost ?? 3;
+    const starMult = u.star === 4 ? 5.2 : u.star === 3 ? 3.1 : u.star === 2 ? 1.75 : 1.0;
+    let geo = 1.0;
+    if (meta?.role === "back" && u.row <= 1) geo = 0.72;
+    if (meta?.role === "front" && u.row >= 2) geo = 0.8;
+    p += (0.85 + cost * 0.22) * starMult * geo;
+  }
+  const syns = computeActiveSynergies(units);
+  for (const s of syns) {
+    if (s.tier >= 6) p += 6.8;
+    else if (s.tier >= 4) p += 3.4;
+    else if (s.tier >= 2) p += 1.25;
+  }
+  if (modifier === "bebida_monstruosa") {
+    p *= 1.04;
+  } else if (modifier === "ultimo_esfuerzo" && roundsLost > 0) {
+    p += Math.min(4, roundsLost) * 0.65;
+  }
+  return p;
+}
+
+export async function apiSimulateCombatLab(request: CombatLabRequest): Promise<CombatLabResult> {
+  if (!isTauriRuntime()) {
+    const t0 = performance.now();
+    const trials = Math.max(1, Math.min(1000, request.trials || 200));
+    const pA = mockTeamPower(
+      request.team_a.units,
+      request.team_a.items.length,
+      request.modifier,
+      request.team_a.rounds_lost ?? 0
+    );
+    const pB = mockTeamPower(
+      request.team_b.units,
+      request.team_b.items.length,
+      request.modifier,
+      request.team_b.rounds_lost ?? 0
+    );
+    const diff = pA - pB;
+    const baseProb = 1 / (1 + Math.exp(-diff * 0.24));
+    let winsA = 0;
+    let winsB = 0;
+    let draws = 0;
+    let sumDmgA = 0;
+    let sumDmgB = 0;
+    const bins = Array<number>(15).fill(0);
+    let seed = (request.base_seed ?? 1001) >>> 0;
+    for (let i = 0; i < trials; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const r = (seed & 0xffff) / 65536;
+      if (Math.abs(r - baseProb) < 0.015) {
+        draws += 1;
+        bins[7] += 1;
+      } else if (r < baseProb) {
+        winsA += 1;
+        const dmg = Math.min(7, Math.max(1, Math.round(1 + (baseProb - r) * 5.2)));
+        sumDmgB += dmg;
+        bins[7 + dmg] += 1;
+      } else {
+        winsB += 1;
+        const dmg = Math.min(7, Math.max(1, Math.round(1 + (r - baseProb) * 5.2)));
+        sumDmgA += dmg;
+        bins[7 - dmg] += 1;
+      }
+    }
+    const wr = (winsA + 0.5 * draws) / trials;
+    const avgA = sumDmgA / trials;
+    const avgB = sumDmgB / trials;
+    return {
+      trials,
+      wins_a: winsA,
+      wins_b: winsB,
+      draws,
+      win_rate_a: Math.round(wr * 10000) / 10000,
+      avg_hp_delta: Math.round((avgB - avgA) * 100) / 100,
+      avg_damage_to_a: Math.round(avgA * 100) / 100,
+      avg_damage_to_b: Math.round(avgB * 100) / 100,
+      avg_survivors_a: Math.round(wr * 3.1 * 100) / 100,
+      avg_survivors_b: Math.round((1 - wr) * 3.1 * 100) / 100,
+      avg_goblin_elixir_a: request.team_a.units.some((u) => u.name.includes("goblin")) ? 1.4 : 0,
+      avg_duration_s: 11.4,
+      dmg_bins: bins,
+      elapsed_ms: Math.max(4.2, Math.round((performance.now() - t0) * 100) / 100),
+    };
+  }
+  return invoke<CombatLabResult>("simulate_combat_lab", { request });
+}
+
+export async function apiOptimizePlacementLab(
+  request: CombatLabRequest
+): Promise<PlacementOptimizeResult> {
+  if (!isTauriRuntime()) {
+    const base = await apiSimulateCombatLab({ ...request, trials: 120 });
+    const fCols = [2, 1, 3, 0, 4];
+    const bCols = [0, 4, 2, 1, 3];
+    let fi = 0;
+    let mi = 0;
+    let bi = 0;
+    const used = new Set<string>();
+    const optUnits: LabUnit[] = request.team_a.units.map((u) => {
+      const role = TROOP_MAP[u.name]?.role ?? "mid";
+      let r = role === "front" ? 0 : role === "back" ? 3 : 1;
+      let c =
+        role === "back"
+          ? bCols[bi++ % bCols.length]
+          : role === "front"
+          ? fCols[fi++ % fCols.length]
+          : fCols[mi++ % fCols.length];
+      while (used.has(`${r},${c}`)) {
+        c = (c + 1) % 5;
+        if (used.has(`${r},${c}`)) r = (r + 1) % 4;
+      }
+      used.add(`${r},${c}`);
+      return { ...u, row: r, col: c };
+    });
+    const best = await apiSimulateCombatLab({
+      ...request,
+      team_a: { ...request.team_a, units: optUnits },
+      trials: 120,
+    });
+    const finalUnits = best.win_rate_a >= base.win_rate_a ? optUnits : request.team_a.units;
+    const finalWr = Math.max(base.win_rate_a, best.win_rate_a);
+    const delta = finalWr - base.win_rate_a;
+    return {
+      baseline_win_rate: base.win_rate_a,
+      best_win_rate: finalWr,
+      delta_win_rate: Math.round(delta * 10000) / 10000,
+      best_units: finalUnits,
+      evaluated_layouts: 36,
+      elapsed_ms: 18.4,
+      summary:
+        delta > 0.005
+          ? `Placement optimisé : +${(delta * 100).toFixed(1)}% de victoire (${(base.win_rate_a * 100).toFixed(1)}% → ${(finalWr * 100).toFixed(1)}%) sur 36 layouts.`
+          : `Ton placement est déjà optimal (${(base.win_rate_a * 100).toFixed(1)}% sur 36 layouts).`,
+    };
+  }
+  return invoke<PlacementOptimizeResult>("optimize_placement_lab", { request });
+}
+
+const MOCK_AUTOPSY_MATCHES: AutopsyMatchSummary[] = [
+  {
+    match_id: "20261225_184825_0326cf",
+    timestamp: "2026-12-25 18:53:32",
+    modifier: "invita_la_casa",
+    ruler: "royale_king",
+    final_place: 2,
+    rounds_count: 6,
+    hp_end: 2,
+    has_flight_frames: true,
+    frame_count: 4,
+    anomaly_total: 2,
+  },
+  {
+    match_id: "20261225_185332_e49027",
+    timestamp: "2026-12-25 18:57:10",
+    modifier: "negocios_fructiferos",
+    ruler: "royale_king",
+    final_place: 1,
+    rounds_count: 5,
+    hp_end: 7,
+    has_flight_frames: true,
+    frame_count: 3,
+    anomaly_total: 0,
+  },
+];
+
+const MOCK_AUTOPSY_DETAIL: AutopsyMatchDetail = {
+  match_id: "20261225_184825_0326cf",
+  modifier: "invita_la_casa",
+  ruler: "royale_king",
+  final_place: 2,
+  summary_line: "place=2 | mod=invita_la_casa | R6 | 3*=3 | syns=['ranger(4)', 'forest(4)', 'noble(2)']",
+  anomaly_counts: { item_equipped: 1, star3_clamp: 1 },
+  rounds: [
+    {
+      round: 2,
+      ts: "18:49:10",
+      modifier: "invita_la_casa",
+      ruler: "royale_king",
+      hp_start: 10,
+      hp_end: 8,
+      hp_delta: -2,
+      result: "loss",
+      elixir_peak: 11,
+      elixir_end: 2,
+      all_hps: [8, 10, 9, 8],
+      active_synergies: ["noble(2)", "ranger(2)"],
+      buys: ["knight", "musketeer", "valkyrie"],
+      sells: [],
+      rewards_taken: ["equipment_sword"],
+      copies: { knight: 2, musketeer: 2, valkyrie: 1 },
+      board_map: { "0,1": "knight", "0,3": "valkyrie", "3,0": "musketeer" },
+      scout_intel: { named_units: ["mega_knight", "bandit", "princess"] },
+      decision_trace: [
+        { elixir: 11, choice: "knight", tag: "merge", shop: [["knight", 2, true], ["pekka", 3, false], ["bomber", 2, false]] },
+        { elixir: 9, choice: "musketeer", tag: "merge", shop: [["musketeer", 3, true], ["giant", 4, false], ["goblin", 2, false]] },
+      ],
+    },
+    {
+      round: 5,
+      ts: "18:52:04",
+      modifier: "invita_la_casa",
+      ruler: "royale_king",
+      hp_start: 6,
+      hp_end: 2,
+      hp_delta: -4,
+      result: "loss",
+      elixir_peak: 15,
+      elixir_end: 0,
+      all_hps: [2, 8, 4, 0],
+      active_synergies: ["ranger(4)", "noble(2)", "forest(2)"],
+      buys: ["musketeer", "magic_archer", "archer_queen"],
+      sells: ["goblin"],
+      rewards_taken: ["equipment_sword"],
+      copies: { knight: 4, musketeer: 4, valkyrie: 2, magic_archer: 2, archer_queen: 2, dark_prince: 2 },
+      board_map: {
+        "0,1": "knight",
+        "0,3": "valkyrie",
+        "1,2": "dark_prince",
+        "3,0": "musketeer",
+        "3,4": "magic_archer",
+        "2,2": "archer_queen",
+      },
+      scout_intel: { named_units: ["mega_knight", "pekka", "bandit", "princess", "firecracker"] },
+      decision_trace: [
+        { elixir: 15, choice: "musketeer", tag: "merge", shop: [["musketeer", 3, true], ["royal_ghost", 3, false], ["giant", 4, false]] },
+        { elixir: 12, choice: "archer_queen", tag: "synergy", shop: [["archer_queen", 5, false], ["bomber", 2, false], ["archer", 2, false]] },
+        { elixir: 2, choice: null, tag: "bellman_hold", shop: [["giant_skeleton", 3, false], ["witch", 4, false]] },
+      ],
+    },
+  ],
+  frames: [
+    {
+      filename: "R2_start.jpg",
+      round: 2,
+      tag: "start",
+      elixir: 11,
+      note: "Pivot R2 Royal Commission (+7 élixir)",
+      board_map: { "0,1": "knight", "0,3": "valkyrie", "3,0": "musketeer" },
+      onnx_board: [
+        { name: "knight", star: 2, row: 0, col: 1, conf: 0.96 },
+        { name: "valkyrie", star: 1, row: 0, col: 3, conf: 0.92 },
+        { name: "musketeer", star: 2, row: 3, col: 0, conf: 0.94 },
+      ],
+    },
+    {
+      filename: "R5_end.jpg",
+      round: 5,
+      tag: "end",
+      elixir: 0,
+      note: "Fin déploiement R5 · Ranger(4) actif",
+      board_map: {
+        "0,1": "knight",
+        "0,3": "valkyrie",
+        "1,2": "dark_prince",
+        "3,0": "musketeer",
+        "3,4": "magic_archer",
+        "2,2": "archer_queen",
+      },
+      onnx_board: [
+        { name: "knight", star: 3, row: 0, col: 1, conf: 0.97 },
+        { name: "valkyrie", star: 2, row: 0, col: 3, conf: 0.93 },
+        { name: "dark_prince", star: 2, row: 1, col: 2, conf: 0.91 },
+        { name: "musketeer", star: 3, row: 3, col: 0, conf: 0.98 },
+        { name: "magic_archer", star: 2, row: 3, col: 4, conf: 0.95 },
+        { name: "archer_queen", star: 2, row: 2, col: 2, conf: 0.94 },
+      ],
+    },
+  ],
+};
+
+export async function apiListAutopsyMatches(limit = 30): Promise<AutopsyMatchSummary[]> {
+  if (!isTauriRuntime()) return MOCK_AUTOPSY_MATCHES;
+  return invoke<AutopsyMatchSummary[]>("list_autopsy_matches", { limit });
+}
+
+export async function apiGetAutopsyMatch(matchId: string): Promise<AutopsyMatchDetail> {
+  if (!isTauriRuntime()) {
+    return { ...MOCK_AUTOPSY_DETAIL, match_id: matchId };
+  }
+  return invoke<AutopsyMatchDetail>("get_autopsy_match", { matchId });
+}
+
+export async function apiReadFlightFrame(matchId: string, filename: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="640" viewBox="0 0 360 640">
+      <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#131922"/><stop offset="100%" stop-color="#0b0f14"/></linearGradient></defs>
+      <rect width="360" height="640" fill="url(#bg)"/>
+      <rect x="24" y="96" width="312" height="340" rx="18" fill="#182230" stroke="#32ADE6" stroke-opacity="0.35"/>
+      <text x="180" y="54" fill="#F5F7FA" font-family="Segoe UI" font-size="14" font-weight="700" text-anchor="middle">${filename}</text>
+      <text x="180" y="76" fill="#8D96A3" font-family="monospace" font-size="11" text-anchor="middle">${matchId}</text>
+      <text x="180" y="272" fill="#32ADE6" font-family="Segoe UI" font-size="13" font-weight="600" text-anchor="middle">Capture FlightRecorder 900×1600</text>
+      <text x="180" y="294" fill="#8D96A3" font-family="Segoe UI" font-size="11" text-anchor="middle">Calques SVG actifs par-dessus</text>
+    </svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+  return invoke<string>("read_flight_frame", { matchId, filename });
+}
+
 export async function apiOpenLogsFolder(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_logs_folder");
@@ -553,6 +909,7 @@ export async function subscribeBotEvents(handlers: {
   onMatch: (m: MatchRecord) => void;
   onError: (msg: string) => void;
   onProgress?: (p: BotProgressPayload) => void;
+  onObserve?: (obs: ObservePayload) => void;
   onBugsUpdated?: (reg: BugRegistryPayload) => void;
   onPrereqsUpdated?: (items: PrereqItem[]) => void;
   onDevicesUpdated?: (devs: DeviceInfo[]) => void;
@@ -566,6 +923,10 @@ export async function subscribeBotEvents(handlers: {
   if (handlers.onProgress) {
     const cb = handlers.onProgress;
     unlisteners.push(await listen<BotProgressPayload>("bot:progress", (e) => cb(e.payload)));
+  }
+  if (handlers.onObserve) {
+    const cb = handlers.onObserve;
+    unlisteners.push(await listen<ObservePayload>("bot:observe", (e) => cb(e.payload)));
   }
   if (handlers.onBugsUpdated) {
     const cb = handlers.onBugsUpdated;

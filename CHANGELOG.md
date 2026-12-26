@@ -6,7 +6,24 @@ All notable milestones of **Merge Tactics Bot** are recorded here alongside GitH
 
 ---
 
-## [Unreleased] — Dashboard Desktop v1.5 (P0 Reliability + P1 Client-Ready + Stockfish P5 Alignment)
+## [Unreleased] — Dashboard Desktop v2.0 (P2 Suite Produit + Labo Combat 2D Hex Visuel)
+
+### Added
+- **Labo Combat 2D Hex Natif (`sim_fastfight` lib + `combat_lab.rs` + `HexArenaBoard.tsx` + `VisualAssetPickers.tsx`)**:
+  - Mutualisation du moteur Rust `sim_fastfight` en crate librairie (`sim_fastfight/src/lib.rs`) embarquée dans Tauri (0 câble, 200 duels 2D Hex en < 5 ms, optimiseur de placement multi-layouts natif).
+  - Arène hexagonale authentique 8×5 à rangées décalées avec portraits officiels des cartes, étoiles, équipements attachés, portraits de Rulers et badges de synergies dynamiques animés.
+  - Sélecteurs 100 % visuels (Troupes, Équipements, Synergies, Modificateurs) avec filtre de saison S1–S12, verrouillage grisé des éléments hors Saison 12 / non simulables, et 171 sprites WebP locaux (`utils/sync_lab_assets.py`, `466 Ko` total, 0 requête réseau au runtime).
+  - Panneau de prédiction épuré grand public (verdict clair, jauge 2 camps, CTA « Optimiser mon placement » + détails techniques dépliables).
+- **Autopsie des Décisions & Replay Studio (`autopsy_reader.rs` + `AutopsyView.tsx`)**:
+  - Lecture native de `logs/rounds.jsonl` + `logs/flight_recorder/` avec trace des décisions shop par round, pont 1-clic « Tester ce round dans le Labo 2D », et Replay Visuel annoté par calque SVG ONNX.
+- **AI Live Coach 0-Clic (`bot.py:observe()` + `bot_process.rs` + `CoachHudView.tsx`)**:
+  - Mode observation 100 % lecture seule (`bot.py --observe`, sans `wm size` ni tap/swipe) avec resize RAM isolé `900×1600`, émission `[OBSERVE_JSON]` (`V_phi(s)` `expected_trophies` + conseil placement) et HUD flottant compact (`520×270`, épinglé au premier plan).
+- **Feuille Récap & Carte Victoire PNG HD (`victoryCard.ts` + `SessionDigestModal.tsx`)**:
+  - Génération 100 % locale sur Canvas HTML5 de cartes partageables `1200×630` PNG (Discord, X, TikTok).
+
+---
+
+## [1.5.0] — Dashboard Desktop v1.5 (P0 Reliability + P1 Client-Ready + Stockfish P5 Alignment)
 
 ### Added
 - **Native Windows Desktop Ergonomics (`dashboard-tauri/`)**:

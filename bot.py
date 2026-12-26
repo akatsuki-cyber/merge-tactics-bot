@@ -1411,29 +1411,95 @@ class MergeTacticsBot:
                 time.sleep(1.0)
 
 
+    @staticmethod
+    def _normalize_observe_frame(screen):
+        """Resize native portrait screenshots in RAM to 900x1600 without touching `wm size`."""
+        if screen is None or not hasattr(screen, "shape") or len(screen.shape) < 2:
+            return screen
+        h, w = screen.shape[:2]
+        if (w, h) == (900, 1600):
+            return screen
+        if w > 0 and h > 0:
+            return cv2.resize(screen, (900, 1600), interpolation=cv2.INTER_AREA)
+        return screen
+
+    @staticmethod
+    def _hydrate_observe_state(state, perc, hp=None, all_hps=None):
+        """Read-only RunState hydration strictly for `--observe` (never mutates live grounding)."""
+        board_entries = (perc or {}).get("board") or []
+        bench_entries = (perc or {}).get("bench") or []
+        if board_entries or bench_entries:
+            star_to_copies = {1: 1, 2: 2, 3: 4, 4: 8}
+            new_copies = {}
+            new_board_map = {}
+            for u in board_entries:
+                nm = u.get("name")
+                if not nm:
+                    continue
+                st = int(u.get("star") or 1)
+                new_copies[nm] = new_copies.get(nm, 0) + star_to_copies.get(st, 1)
+                r, c = u.get("row"), u.get("col")
+                if r is not None and c is not None:
+                    new_board_map[(int(r), int(c))] = nm
+            for u in bench_entries:
+                nm = u.get("name")
+                if not nm:
+                    continue
+                st = int(u.get("star") or 1)
+                new_copies[nm] = new_copies.get(nm, 0) + star_to_copies.get(st, 1)
+            if new_copies:
+                state.copies = new_copies
+            if new_board_map:
+                state.board_map = new_board_map
+        if hp is not None:
+            state.current_hp = int(hp)
+        if all_hps:
+            state.lobby_hps = list(all_hps)
+
     def observe(self, duration=None, poll_s=0.8):
-        """Read-only live shadow mode (`--observe`): perceives and recommends with ZERO inputs."""
+        """Read-only live AI Coach mode (`--observe`): perceives and recommends with ZERO inputs."""
         if not self.adb.connect():
             logger.error("[OBSERVE] Failed to connect to ADB device")
             return
-        logger.info("[OBSERVE] Read-only shadow mode active (0 taps, 0 swipes)")
+        logger.info("[OBSERVE] Read-only shadow mode active (0 taps, 0 swipes, native resolution)")
         start = time.time()
         last_sig = None
         reader = self.game_logic.reader
         planner = self.game_logic.planner
         state = self.game_logic.run_state
+        ruler_id = (
+            getattr(getattr(self.game_logic, "ruler", None), "id", None)
+            or getattr(getattr(state, "ruler", None), "id", None)
+            or "royale_king"
+        )
+
+        try:
+            from config.unit_roles import troop_role
+        except Exception:
+            troop_role = None
+
+        try:
+            from core.tournament_value_net import encode_tournament_state, get_shared_value_net
+            value_net = get_shared_value_net()
+        except Exception:
+            encode_tournament_state = None
+            value_net = None
+
         try:
             while duration is None or (time.time() - start) < duration:
                 if self._stop_requested():
                     logger.info("[OBSERVE] stop signal received, exiting")
                     break
-                screen = self.adb.screenshot()
-                if screen is None:
+                raw_screen = self.adb.screenshot()
+                if raw_screen is None:
                     time.sleep(poll_s)
                     continue
+                screen = self._normalize_observe_frame(raw_screen)
                 phase = self.game_logic.phase(screen) or "unknown"
                 elx = self.image_processor.read_elixir(screen, list(ELIXIR_RECT), force=True)
                 hp = reader.player_hp(screen) if hasattr(reader, "player_hp") else None
+                all_hps = reader.all_players_hp(screen) if hasattr(reader, "all_players_hp") else None
+
                 if phase == "deploy":
                     if self._last_phase == "battle":
                         self.game_logic.on_new_round()
@@ -1447,6 +1513,8 @@ class MergeTacticsBot:
                         if getattr(reader, "perception", None) and reader.perception.enabled
                         else {"board": [], "bench": []}
                     )
+                    self._hydrate_observe_state(state, perc, hp=hp, all_hps=all_hps)
+
                     rec_choice, rec_tag = (
                         planner.choose_action(cards, elx if elx is not None else 0, state)
                         if cards and elx is not None
@@ -1458,7 +1526,34 @@ class MergeTacticsBot:
                         else f"HOLD ({rec_tag})"
                     )
                     shop_str = [(c.name, c.cost, "M" if c.is_merge else "") for c in cards]
-                    sig = (phase, state.round_num, hp, elx, tuple(shop_str), len(bu), len(be), rec_str)
+
+                    placement_tip = None
+                    if troop_role is not None:
+                        for (r_idx, c_idx), nm in (state.board_map or {}).items():
+                            if r_idx <= 1 and troop_role(nm) == "back":
+                                placement_tip = f"Recule {nm} (ligne {r_idx + 1} -> ligne 4)"
+                                break
+
+                    expected_trophies = None
+                    if value_net is not None and value_net.ready and encode_tournament_state is not None:
+                        try:
+                            s_vec = encode_tournament_state(
+                                round_num=max(1, int(state.round_num)),
+                                team_cap=min(7, max(2, int(state.round_num) + 1)),
+                                hp=int(hp if hp is not None else state.current_hp),
+                                lobby_hps=all_hps or [int(hp if hp is not None else 10), 10, 10, 10],
+                                elixir=int(elx if elx is not None else 0),
+                                copies=state.copies or {},
+                                ruler_id=ruler_id,
+                                modifier=getattr(state, "modifier", "none") or "none",
+                                is_post_deploy=False,
+                            )
+                            _, ev_t = value_net.predict(s_vec)
+                            expected_trophies = round(float(ev_t), 2)
+                        except Exception:
+                            expected_trophies = None
+
+                    sig = (phase, state.round_num, hp, elx, tuple(shop_str), len(bu), len(be), rec_str, placement_tip)
                     if sig != last_sig:
                         last_sig = sig
                         b_cov = f"{len(perc.get('board', []))}/{len(bu)}"
@@ -1467,12 +1562,66 @@ class MergeTacticsBot:
                             f"[OBSERVE] R{state.round_num} deploy | HP={hp} ELX={elx} | "
                             f"ONNX board={b_cov} bench={bn_cov} | shop={shop_str} -> {rec_str}"
                         )
+                        payload = {
+                            "phase": "deploy",
+                            "round": int(state.round_num),
+                            "hp": hp,
+                            "all_hps": list(all_hps) if all_hps else [],
+                            "elixir": elx,
+                            "ruler": ruler_id,
+                            "recommendation": rec_str,
+                            "rec_action": "buy" if rec_choice is not None else "hold",
+                            "rec_unit": rec_choice.name if rec_choice is not None else None,
+                            "rec_tag": rec_tag,
+                            "placement_tip": placement_tip,
+                            "expected_trophies": expected_trophies,
+                            "shop": [
+                                {
+                                    "name": c.name,
+                                    "cost": int(c.cost),
+                                    "is_merge": bool(c.is_merge),
+                                    "recommended": bool(rec_choice is not None and rec_choice.name == c.name),
+                                }
+                                for c in cards
+                            ],
+                            "board_units": [
+                                {
+                                    "name": u.get("name"),
+                                    "star": int(u.get("star") or 1),
+                                    "row": u.get("row"),
+                                    "col": u.get("col"),
+                                }
+                                for u in (perc.get("board") or [])
+                            ],
+                            "bench_count": len(be),
+                            "board_count": len(bu),
+                        }
+                        logger.info("[OBSERVE_JSON] " + json.dumps(payload, separators=(",", ":")))
                 elif phase == "battle":
                     self._last_phase = "battle"
                     sig = (phase, state.round_num, hp, elx)
                     if sig != last_sig:
                         last_sig = sig
                         logger.info(f"[OBSERVE] R{state.round_num} battle | HP={hp} ELX={elx}")
+                        payload = {
+                            "phase": "battle",
+                            "round": int(state.round_num),
+                            "hp": hp,
+                            "all_hps": list(all_hps) if all_hps else [],
+                            "elixir": elx,
+                            "ruler": ruler_id,
+                            "recommendation": "Combat en cours",
+                            "rec_action": "wait",
+                            "rec_unit": None,
+                            "rec_tag": "battle",
+                            "placement_tip": None,
+                            "expected_trophies": None,
+                            "shop": [],
+                            "board_units": [],
+                            "bench_count": 0,
+                            "board_count": len(state.board_map or {}),
+                        }
+                        logger.info("[OBSERVE_JSON] " + json.dumps(payload, separators=(",", ":")))
                 else:
                     sig = (phase,)
                     if sig != last_sig:

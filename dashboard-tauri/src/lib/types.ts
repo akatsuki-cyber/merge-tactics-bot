@@ -12,6 +12,154 @@ export type BusyAction =
 
 export type NavTab = "overview" | "console" | "history" | "bugs" | "settings";
 
+export type PlayerTab = "pilot" | "lab" | "autopsy";
+
+export interface LabUnit {
+  name: string;
+  star: number;
+  row: number;
+  col: number;
+}
+
+export interface LabTeam {
+  units: LabUnit[];
+  items: Array<[string, number]>;
+  ruler: string;
+  rounds_lost: number;
+  undead_kos?: number;
+  num_dummies?: number;
+}
+
+export interface CombatLabRequest {
+  team_a: LabTeam;
+  team_b: LabTeam;
+  modifier: string;
+  trials: number;
+  base_seed?: number;
+}
+
+export interface CombatLabResult {
+  trials: number;
+  wins_a: number;
+  wins_b: number;
+  draws: number;
+  win_rate_a: number;
+  avg_hp_delta: number;
+  avg_damage_to_a: number;
+  avg_damage_to_b: number;
+  avg_survivors_a: number;
+  avg_survivors_b: number;
+  avg_goblin_elixir_a: number;
+  avg_duration_s: number;
+  dmg_bins: number[];
+  elapsed_ms: number;
+}
+
+export interface PlacementOptimizeResult {
+  baseline_win_rate: number;
+  best_win_rate: number;
+  delta_win_rate: number;
+  best_units: LabUnit[];
+  evaluated_layouts: number;
+  elapsed_ms: number;
+  summary: string;
+}
+
+export interface AutopsyMatchSummary {
+  match_id: string;
+  timestamp: string;
+  modifier: string;
+  ruler: string;
+  final_place: number | null;
+  rounds_count: number;
+  hp_end: number | null;
+  has_flight_frames: boolean;
+  frame_count: number;
+  anomaly_total: number;
+}
+
+export interface AutopsyDecisionStep {
+  elixir: number;
+  choice: string | null;
+  tag: string;
+  shop: Array<[string, number, boolean]>;
+}
+
+export interface AutopsyRoundRecord {
+  round: number;
+  ts: string;
+  modifier: string;
+  ruler: string;
+  hp_start: number | null;
+  hp_end: number | null;
+  hp_delta: number | null;
+  result: string;
+  elixir_peak: number | null;
+  elixir_end: number | null;
+  all_hps: number[];
+  active_synergies: string[];
+  buys: string[];
+  sells: string[];
+  rewards_taken: string[];
+  copies: Record<string, number>;
+  board_map: Record<string, string>;
+  scout_intel: Record<string, unknown> | null;
+  decision_trace: AutopsyDecisionStep[];
+}
+
+export interface FlightFrameMeta {
+  filename: string;
+  round: number;
+  tag: string;
+  elixir: number | null;
+  note: string;
+  board_map: Record<string, string>;
+  onnx_board: Array<{
+    name?: string;
+    star?: number;
+    row?: number;
+    col?: number;
+    conf?: number;
+  }>;
+}
+
+export interface AutopsyMatchDetail {
+  match_id: string;
+  modifier: string;
+  ruler: string;
+  final_place: number | null;
+  summary_line: string;
+  anomaly_counts: Record<string, number>;
+  rounds: AutopsyRoundRecord[];
+  frames: FlightFrameMeta[];
+}
+
+export interface ObserveShopCard {
+  name: string;
+  cost: number;
+  is_merge: boolean;
+  recommended: boolean;
+}
+
+export interface ObservePayload {
+  phase: string;
+  round: number;
+  hp: number | null;
+  all_hps: number[];
+  elixir: number | null;
+  ruler: string;
+  recommendation: string;
+  rec_action: "buy" | "hold" | "wait";
+  rec_unit: string | null;
+  rec_tag: string;
+  placement_tip: string | null;
+  expected_trophies: number | null;
+  shop: ObserveShopCard[];
+  board_units: Array<{ name: string; star: number; row?: number; col?: number }>;
+  bench_count: number;
+  board_count: number;
+}
+
 export type RulerId =
   | "royale_king"
   | "barbarian_king"

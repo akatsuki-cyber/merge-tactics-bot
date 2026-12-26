@@ -12,25 +12,36 @@ import {
   Moon,
   Monitor,
   PictureInPicture2,
+  Eye,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../lib/tauri";
 import { SPRING_PILL } from "../lib/motion";
+import { SegmentedControl } from "./ui/Primitives";
 import type { UIStrings } from "../lib/i18n";
-import type { AppLanguage, BotProgressPayload, BotRunState, ThemeMode } from "../lib/types";
+import type {
+  AppLanguage,
+  BotProgressPayload,
+  BotRunState,
+  PlayerTab,
+  ThemeMode,
+} from "../lib/types";
 
 interface TitlebarProps {
   devMode: boolean;
+  playerTab: PlayerTab;
   botState: BotRunState;
   startedAtMs: number | null;
   progress: BotProgressPayload | null;
   theme: ThemeMode;
   language: AppLanguage;
   t: UIStrings;
+  onSelectPlayerTab: (tab: PlayerTab) => void;
   onToggleDevMode: () => void;
   onCycleTheme: () => void;
   onCycleLanguage: () => void;
   onEnterFocusPill: () => void;
+  onEnterCoachHud: () => void;
 }
 
 function formatCompactElapsed(ms: number): string {
@@ -42,16 +53,19 @@ function formatCompactElapsed(ms: number): string {
 
 export function Titlebar({
   devMode,
+  playerTab,
   botState,
   startedAtMs,
   progress,
   theme,
   language,
   t,
+  onSelectPlayerTab,
   onToggleDevMode,
   onCycleTheme,
   onCycleLanguage,
   onEnterFocusPill,
+  onEnterCoachHud,
 }: TitlebarProps) {
   const [maximized, setMaximized] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -136,7 +150,7 @@ export function Titlebar({
           Merge Tactics Control
         </span>
         <span className="rounded-[6px] border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-inkMuted">
-          v1.0.0
+          v2.0
         </span>
         <span
           className={`hidden md:inline-flex rounded-[6px] border px-1.5 py-0.5 text-[10px] font-medium tracking-[0.04em] uppercase ${
@@ -149,11 +163,22 @@ export function Titlebar({
         </span>
       </div>
 
-      {/* Center: Dynamic Live Activity Pill */}
-      <div
-        data-tauri-drag-region
-        className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hidden sm:flex items-center"
-      >
+      {/* Center: 3-Pillar Player Navigation OR Dev Live Activity Pill */}
+      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hidden sm:flex items-center gap-2">
+        {!devMode ? (
+          <SegmentedControl
+            options={[
+              { value: "pilot" as PlayerTab, label: t.tabPilot },
+              { value: "lab" as PlayerTab, label: t.tabLab },
+              { value: "autopsy" as PlayerTab, label: t.tabAutopsy },
+            ]}
+            value={playerTab}
+            onChange={onSelectPlayerTab}
+            layoutId="titlebar-player-tabs"
+            tone="accent"
+          />
+        ) : null}
+
         <AnimatePresence>
           {isActive && (
             <motion.div
@@ -162,7 +187,7 @@ export function Titlebar({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: -4 }}
               transition={SPRING_PILL}
-              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium shadow-card ${
+              className={`pointer-events-none inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium shadow-card ${
                 botState === "running"
                   ? "border-statusOk/35 bg-statusOk/15 text-statusOk"
                   : "border-statusWarn/35 bg-statusWarn/15 text-statusWarn"
@@ -173,7 +198,9 @@ export function Titlebar({
                   botState === "running" ? "bg-statusOk animate-pulse" : "bg-statusWarn"
                 }`}
               />
-              <span>{botState === "running" ? t.sessionActive : t.sessionPaused}</span>
+              {devMode && (
+                <span>{botState === "running" ? t.sessionActive : t.sessionPaused}</span>
+              )}
               {matchLabel && (
                 <span className="font-mono text-[10px] opacity-90 tabular-nums">{matchLabel}</span>
               )}
@@ -190,8 +217,18 @@ export function Titlebar({
         </AnimatePresence>
       </div>
 
-      {/* Right: Focus Pill, Theme, Lang, Mode Switch + Native Controls */}
+      {/* Right: Coach HUD, Focus Pill, Theme, Lang, Mode Switch + Native Controls */}
       <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={onEnterCoachHud}
+          title={`${t.coachBtn} — HUD flottant 0-clic toujours au premier plan`}
+          className="press-tactile inline-flex h-7 items-center gap-1 rounded-[7px] border border-white/10 bg-white/5 px-2 text-[11px] font-medium text-inkMuted hover:text-ink hover:bg-white/10"
+        >
+          <Eye className="h-3 w-3 text-accent" />
+          <span className="hidden xl:inline">HUD</span>
+        </button>
+
         <button
           type="button"
           onClick={onEnterFocusPill}
@@ -199,7 +236,7 @@ export function Titlebar({
           className="press-tactile inline-flex h-7 items-center gap-1 rounded-[7px] border border-white/10 bg-white/5 px-2 text-[11px] font-medium text-inkMuted hover:text-ink hover:bg-white/10"
         >
           <PictureInPicture2 className="h-3 w-3" />
-          <span className="hidden lg:inline">{t.focusPillBtn}</span>
+          <span className="hidden xl:inline">{t.focusPillBtn}</span>
         </button>
 
         <button

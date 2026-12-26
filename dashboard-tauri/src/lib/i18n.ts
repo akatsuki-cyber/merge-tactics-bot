@@ -80,6 +80,10 @@ export interface UIStrings {
   navHistory: string;
   navBugs: string;
   navSettings: string;
+  tabPilot: string;
+  tabLab: string;
+  tabAutopsy: string;
+  coachBtn: string;
 }
 
 const FR: UIStrings = {
@@ -155,7 +159,7 @@ const FR: UIStrings = {
   placeWin: "#1 Victoire",
   placeTop2: "#2 Top 2",
   placeInterrupted: "Interrompu",
-  footerLocal: "Merge Tactics Control v1.0.0 · 100 % local",
+  footerLocal: "Merge Tactics Control v2.0 · 100 % local",
   devModeFooter: "Mode Développeur",
   sessionActive: "Session active",
   sessionPaused: "En pause",
@@ -165,6 +169,10 @@ const FR: UIStrings = {
   navHistory: "Historique & Stats",
   navBugs: "Historique Bugs",
   navSettings: "Paramètres",
+  tabPilot: "Pilote",
+  tabLab: "Labo 2D",
+  tabAutopsy: "Autopsie",
+  coachBtn: "Coach 0-clic",
 };
 
 const EN: UIStrings = {
@@ -240,7 +248,7 @@ const EN: UIStrings = {
   placeWin: "#1 Victory",
   placeTop2: "#2 Top 2",
   placeInterrupted: "Stopped",
-  footerLocal: "Merge Tactics Control v1.0.0 · 100% local",
+  footerLocal: "Merge Tactics Control v2.0 · 100% local",
   devModeFooter: "Developer Mode",
   sessionActive: "Live session",
   sessionPaused: "Paused",
@@ -250,6 +258,10 @@ const EN: UIStrings = {
   navHistory: "History & Stats",
   navBugs: "Bug Tracker",
   navSettings: "Settings",
+  tabPilot: "Pilot",
+  tabLab: "2D Lab",
+  tabAutopsy: "Autopsy",
+  coachBtn: "0-Click Coach",
 };
 
 const ES: UIStrings = {
@@ -325,7 +337,7 @@ const ES: UIStrings = {
   placeWin: "#1 Victoria",
   placeTop2: "#2 Top 2",
   placeInterrupted: "Detenida",
-  footerLocal: "Merge Tactics Control v1.0.0 · 100 % local",
+  footerLocal: "Merge Tactics Control v2.0 · 100 % local",
   devModeFooter: "Modo Desarrollador",
   sessionActive: "Sesión activa",
   sessionPaused: "En pausa",
@@ -335,6 +347,10 @@ const ES: UIStrings = {
   navHistory: "Historial y Stats",
   navBugs: "Registro de Bugs",
   navSettings: "Ajustes",
+  tabPilot: "Piloto",
+  tabLab: "Lab 2D",
+  tabAutopsy: "Autopsia",
+  coachBtn: "Coach 0-clic",
 };
 
 const DICT: Record<AppLang, UIStrings> = { fr: FR, en: EN, es: ES };
