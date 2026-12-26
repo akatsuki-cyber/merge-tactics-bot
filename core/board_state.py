@@ -83,7 +83,7 @@ from config.board_layout import (
 )
 from config.unit_costs import unit_costs
 from core.card_identifier import CardIdentifier, load_art_library
-from core.yolo_vision import ZeroTapPerception
+from core.yolo_vision import OOD_CLASS_NAMES, ShopCardClassifier, ZeroTapPerception
 
 logger = logging.getLogger(__name__)
 
@@ -122,10 +122,20 @@ class BoardState:
 
 
 class BoardReader:
-    def __init__(self, image_processor, identifier=None, perception=None):
+    def __init__(self, image_processor, identifier=None, perception=None, shop_classifier=None):
         self.image_processor = image_processor
+        self._custom_identifier = identifier is not None
         self.identifier = identifier or CardIdentifier(load_art_library())
         self.perception = perception if perception is not None else ZeroTapPerception()
+        if shop_classifier is False:
+            self.shop_classifier = None
+        elif shop_classifier is not None:
+            self.shop_classifier = shop_classifier
+        elif self._custom_identifier:
+            # Preserve exact mock/custom identifier behavior in unit tests!
+            self.shop_classifier = None
+        else:
+            self.shop_classifier = ShopCardClassifier()
         self._label_templates = {}
         for phase, path in PHASE_LABELS.items():
             template = cv2.imread(path)
@@ -231,12 +241,62 @@ class BoardReader:
         )
 
     def shop_cards(self, screen):
-        """Identify the three shop cards in parallel (~40ms vs ~255ms sequential)."""
+        """Identify the three shop cards (`< 2 ms` via ShopCardClassifier ONNX + SIFT fallback)."""
         if screen is None:
             return []
+
+        n_slots = len(SHOP_TILES)
+        s_clf = getattr(self, "shop_classifier", None)
+        if (
+            s_clf is not None
+            and getattr(s_clf, "ready", False)
+            and isinstance(screen, np.ndarray)
+            and screen.ndim >= 2
+            and screen.shape[0] >= 100
+        ):
+            preds = s_clf.classify_tiles(screen, SHOP_TILES)
+            resolved = [None] * n_slots
+            fallback_slots = []
+            for idx in range(n_slots):
+                pred = preds[idx] if idx < len(preds) else None
+                if pred is None:
+                    fallback_slots.append(idx)
+                    continue
+                name, conf, margin = pred
+                cost_read = self._read_cost(screen, idx)
+                if name in OOD_CLASS_NAMES:
+                    if conf >= s_clf.empty_skip_conf and cost_read is None:
+                        continue  # confirmed empty/non-shop slot -> 0 ms SIFT!
+                    fallback_slots.append(idx)
+                    continue
+                base_cost = unit_costs.get(name)
+                cost_ok = (cost_read is None) or (base_cost is not None and cost_read == base_cost)
+                if conf >= s_clf.min_conf and margin >= s_clf.min_margin and cost_ok and base_cost is not None:
+                    resolved[idx] = ShopCard(
+                        name=name,
+                        cost=cost_read or base_cost,
+                        center=SHOP_CENTERS[idx],
+                        is_merge=self._has_merge_arrow(screen, idx),
+                    )
+                else:
+                    fallback_slots.append(idx)
+
+            if fallback_slots:
+                if len(fallback_slots) == 1:
+                    idx0 = fallback_slots[0]
+                    resolved[idx0] = self._identify_shop_slot(screen, idx0)
+                else:
+                    futs = [
+                        (idx, self._shop_pool.submit(self._identify_shop_slot, screen, idx))
+                        for idx in fallback_slots
+                    ]
+                    for idx, fut in futs:
+                        resolved[idx] = fut.result()
+            return [c for c in resolved if c is not None]
+
         futures = [
             self._shop_pool.submit(self._identify_shop_slot, screen, idx)
-            for idx in range(len(SHOP_TILES))
+            for idx in range(n_slots)
         ]
         return [card for card in (f.result() for f in futures) if card is not None]
 

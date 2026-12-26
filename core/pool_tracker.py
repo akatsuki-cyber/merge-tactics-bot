@@ -10,8 +10,9 @@ ADB dependency — usable both in live play and inside `sim/tournament_lab.py`.
 from dataclasses import dataclass, field
 import math
 
-from config.target_comp import LOCKED_TROOPS
-from config.unit_costs import unit_costs
+from config.target_comp import LOCKED_TROOPS, _TIER_OF
+from config.traits import thresholds_completed
+from config.unit_costs import is_free_cycle_troop, unit_costs
 
 # Researched Season 12 shared-pool counts per Elixir cost (aligned with sim/tournament_lab.py)
 POOL_COPIES_BY_COST = {2: 8, 3: 6, 4: 4, 5: 4}
@@ -329,3 +330,233 @@ class PoolTracker:
             "opponents_eliminated": len(self.eliminated_opponents),
             "merge_prob_next_shop": round(self.expected_shop_merge_prob(), 4),
         }
+
+    # ------------------------------------------------------------------
+    # Stockfish P4 — Bayesian Pool Estimation & Exact Grouped Chance Nodes
+    # ------------------------------------------------------------------
+
+    def bayesian_remaining_map(self, round_num=4, alive_opponents=3, include_shop=True):
+        """Estimate posterior unseen copies `{troop: float}` accounting for unscouted opponents.
+
+        When every surviving opponent is already scouted (`unscouted == 0`, e.g.,
+        1v1 finale or full lobby scouting), returns the exact integer counts from
+        `remaining()`. When `k > 0` opponents are unscouted (typical live play
+        where only 1 of 3 opponents is visible per round), shrinks each troop's
+        unseen count by the Bayesian expected holdings of those `k` hidden players
+        weighted by pool availability and Season 12 tier demand.
+        """
+        active = self.active_pool_troops()
+        obs = {t: float(self.remaining(t, include_shop=include_shop)) for t in active}
+        n_scouted = sum(
+            1 for oid in self.opponent_copies if oid not in self.eliminated_opponents
+        )
+        unscouted = max(0, int(alive_opponents) - n_scouted)
+        if unscouted <= 0:
+            return obs
+
+        # Expected total copies held by one typical surviving opponent at `round_num`
+        # (R1 ~2, R2 ~4.5, R3 ~7, R4 ~9.5, R5 ~11.5, R6+ ~13.5)
+        rnd = max(1, int(round_num))
+        exp_copies_per_opp = min(14.0, 1.5 + 2.0 * rnd)
+        total_hidden_demand = unscouted * exp_copies_per_opp
+
+        # Popularity prior by tier (players prefer S/A carries and rarely keep Tier D)
+        tier_prior = {"S": 1.20, "A": 1.12, "B": 1.00, "C": 0.88, "D": 0.45}
+        weights = {}
+        w_sum = 0.0
+        for t, rem in obs.items():
+            if rem <= 0.0:
+                weights[t] = 0.0
+                continue
+            w = rem * tier_prior.get(_TIER_OF.get(t, "B"), 1.0)
+            weights[t] = w
+            w_sum += w
+
+        if w_sum <= 1e-6:
+            return obs
+
+        post = {}
+        for t, rem in obs.items():
+            if rem <= 0.0:
+                post[t] = 0.0
+                continue
+            # Cap hidden subtraction at 65% of observed remaining so uncertainty stays smooth
+            hidden_est = min(0.65 * rem, total_hidden_demand * (weights[t] / w_sum))
+            post[t] = max(0.0, rem - hidden_est)
+        return post
+
+    def bayesian_remaining(self, troop, round_num=4, alive_opponents=3, include_shop=True):
+        """Posterior expected unseen copies of `troop` in the shared draw pool."""
+        return self.bayesian_remaining_map(
+            round_num=round_num,
+            alive_opponents=alive_opponents,
+            include_shop=include_shop,
+        ).get(troop, 0.0)
+
+    def bayesian_draw_prob(
+        self,
+        troop,
+        round_num=4,
+        alive_opponents=3,
+        shop_slots=SHOP_SLOTS,
+        include_shop=True,
+    ):
+        """Continuous-hypergeometric probability of seeing >= 1 copy of `troop` in next shop."""
+        post = self.bayesian_remaining_map(
+            round_num=round_num,
+            alive_opponents=alive_opponents,
+            include_shop=include_shop,
+        )
+        rem = post.get(troop, 0.0)
+        tot = sum(post.values())
+        if tot <= 1e-6 or rem <= 1e-6 or shop_slots <= 0:
+            return 0.0
+        if rem >= tot:
+            return 1.0
+        k = min(int(shop_slots), int(math.floor(tot)))
+        if k <= 0:
+            return min(1.0, rem / tot)
+        q = 1.0
+        for j in range(k):
+            num = tot - rem - j
+            den = tot - j
+            if num <= 0.0 or den <= 0.0:
+                return 1.0
+            q *= num / den
+        return max(0.0, min(1.0, 1.0 - q))
+
+    def grouped_chance_buckets(
+        self,
+        copies,
+        elixir,
+        round_num=4,
+        alive_opponents=3,
+        include_shop=True,
+        max_buckets=8,
+        shop_slots=SHOP_SLOTS,
+        pending_sell=None,
+    ):
+        """Partition the next 3-card shop into exact disjoint priority chance buckets.
+
+        Uses exact telescoping hypergeometric prefix probabilities:
+            P(best hit = B_j) = q(W_{<j}) - q(W_{<=j}),  P(miss) = q(W_{<=k})
+        so all bucket probabilities are strictly non-negative and sum identically
+        to `1.0` with ZERO Monte Carlo variance.
+
+        Returns list of dicts: `{"prob", "troop", "kind", "cost", "weight"}` ending
+        with `{"prob": p_miss, "troop": None, "kind": "miss", "cost": 0, "weight": ...}`.
+        """
+        post = self.bayesian_remaining_map(
+            round_num=round_num,
+            alive_opponents=alive_opponents,
+            include_shop=include_shop,
+        )
+        tot = sum(post.values())
+        if tot <= 1e-6:
+            return [{"prob": 1.0, "troop": None, "kind": "miss", "cost": 0, "weight": 0.0}]
+
+        own = {k: int(v) for k, v in (copies or {}).items() if int(v) > 0}
+        pend = set(pending_sell or ())
+        active_names = [n for n in own if n not in pend and _TIER_OF.get(n) != "D"]
+
+        # Ordered candidate buckets from highest to lowest tactical value
+        raw_buckets = []  # (priority, troop, kind, cost, weight)
+        used_troops = set()
+
+        for nm, cnt in own.items():
+            if nm in pend or _TIER_OF.get(nm) == "D":
+                continue
+            rem = post.get(nm, 0.0)
+            cost = unit_costs.get(nm, 3)
+            if rem <= 0.05 or cost > elixir:
+                continue
+            if cnt == 7:
+                raw_buckets.append((0, -cost, nm, "instant_4s", cost, rem))
+                used_troops.add(nm)
+            elif cnt == 3:
+                raw_buckets.append((1, -cost, nm, "instant_3s", cost, rem))
+                used_troops.add(nm)
+            elif is_free_cycle_troop(nm) and cnt == 1:
+                raw_buckets.append((2, 0, nm, "spear_merge", cost, rem))
+                used_troops.add(nm)
+            elif cnt == 1:
+                tier_rank = {"S": 0, "A": 1, "B": 2, "C": 3}.get(_TIER_OF.get(nm, "B"), 2)
+                raw_buckets.append((3, tier_rank * 10 - cost, nm, "instant_2s", cost, rem))
+                used_troops.add(nm)
+            elif cnt == 2 and rem >= 1.5:
+                tier_rank = {"S": 0, "A": 1, "B": 2, "C": 3}.get(_TIER_OF.get(nm, "B"), 2)
+                raw_buckets.append((4, tier_rank * 10 - cost, nm, "build_3s", cost, rem))
+                used_troops.add(nm)
+
+        # Free Spear Goblin cycle bucket (+0 net elixir refresh)
+        for nm, rem in post.items():
+            if nm in used_troops or not is_free_cycle_troop(nm) or rem <= 0.05:
+                continue
+            cost = unit_costs.get(nm, 2)
+            if cost <= elixir and own.get(nm, 0) < 4:
+                raw_buckets.append((5, 0, nm, "spear_free", cost, rem))
+                used_troops.add(nm)
+
+        # Top synergy-completing new troops when roster is still growing
+        if len(active_names) < 6:
+            syn_cands = []
+            for nm, rem in post.items():
+                if nm in own or nm in used_troops or rem <= 0.25 or _TIER_OF.get(nm) == "D":
+                    continue
+                cost = unit_costs.get(nm, 3)
+                if cost > elixir:
+                    continue
+                comp = thresholds_completed(active_names, nm)
+                if comp > 0:
+                    tier_b = {"S": 3, "A": 2, "B": 1, "C": 0}.get(_TIER_OF.get(nm, "B"), 0)
+                    syn_cands.append((comp * 10 + tier_b, nm, cost, rem))
+            syn_cands.sort(key=lambda x: -x[0])
+            for _, nm, cost, rem in syn_cands[:2]:
+                raw_buckets.append((6, -cost, nm, "synergy_new", cost, rem))
+                used_troops.add(nm)
+
+        raw_buckets.sort(key=lambda x: (x[0], x[1]))
+        chosen = raw_buckets[: max(1, int(max_buckets) - 1)]
+
+        k_draws = min(int(shop_slots), max(1, int(math.floor(tot))))
+
+        def _q_zero(w_excl):
+            if w_excl <= 0.0:
+                return 1.0
+            if w_excl >= tot:
+                return 0.0
+            q = 1.0
+            for j in range(k_draws):
+                num = tot - w_excl - j
+                den = tot - j
+                if num <= 0.0 or den <= 0.0:
+                    return 0.0
+                q *= num / den
+            return max(0.0, min(1.0, q))
+
+        buckets = []
+        cum_w = 0.0
+        q_prev = 1.0
+        for _, _, nm, kind, cost, w in chosen:
+            cum_w += w
+            q_now = _q_zero(cum_w)
+            prob = max(0.0, q_prev - q_now)
+            q_prev = q_now
+            if prob > 1e-6:
+                buckets.append({
+                    "prob": prob,
+                    "troop": nm,
+                    "kind": kind,
+                    "cost": cost,
+                    "weight": w,
+                })
+
+        p_miss = max(0.0, q_prev)
+        buckets.append({
+            "prob": p_miss,
+            "troop": None,
+            "kind": "miss",
+            "cost": 0,
+            "weight": max(0.0, tot - cum_w),
+        })
+        return buckets

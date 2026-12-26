@@ -8,7 +8,7 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,24 +26,11 @@ jobs:
 
       - name: Compile check
         run: |
-          python -m compileall -q bot.py run_tablet.py config core sim tests utils
+          python -m compileall -q bot.py run_tablet.py config core sim ml tests utils
 
-      - name: Run unit test suites
+      - name: Run full unit test suite
         run: |
-          python tests/test_strategy_sim.py
-          python tests/test_stats_report.py
-          python tests/test_tournament_lab.py
-          python tests/test_round_telemetry.py
-          python tests/test_pool_tracker.py
-          python tests/test_turn_search.py
-          python tests/test_placement_solver.py
-          python tests/test_self_play.py
-          python tests/test_autopsy_rounds.py
-          python tests/test_watchdog.py
-          python tests/test_calibration_and_api.py
-          python tests/test_beam_search.py
-          python tests/test_layout_and_locales.py
-          python tests/test_transport_and_async.py
+          python -m unittest discover -s tests -p "test_*.py"
 
       - name: Simulator smoke test (50 seeds)
         run: |

@@ -1,5 +1,7 @@
 # Experimental tournament simulator
 
+> **Update (Stockfish P2–P4)**: A unified **2D Hex combat engine** (`dt = 0.1 s`, `8×5` hex arena, all 12 Season 12 traits incl. Goblin combat elixir, all 12 carrier-bound items, 5 rulers) is now available in [`sim/combat_2d.py`](combat_2d.py) with a 1:1 native Rust implementation in [`sim_fastfight/`](../sim_fastfight/) bridged via [`sim/fastfight_bridge.py`](fastfight_bridge.py). `tournament_lab.py` remains the fast 4-player macro benchmark harness.
+
 `tournament_lab.py` is an isolated fork of `tournament.py`. It imports the
 project's current strategy and season configuration, but changing or running the
 lab does not edit the live bot or the original simulator.

@@ -24,16 +24,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from config.board_layout import BENCH_CELLS, PLAYER_HEX_ROWS
 from core.dataset_collector import AutoDatasetCollector, DEFAULT_DATASET_DIR
 from core.yolo_vision import (
     CANONICAL_CLASSES,
     DEFAULT_CLASSES_JSON,
+    DEFAULT_CROP_CLASSES_JSON,
     DEFAULT_CROP_MODEL,
     DEFAULT_MODELS_DIR,
     DEFAULT_YOLO_MODEL,
+    OOD_CLASS_NAMES,
     UnitCropClassifier,
     YoloBoardDetector,
+    extract_unit_crop,
 )
+
+OOD_BG_CLASS = "_background"
+CROP_CLASSES_30 = tuple(CANONICAL_CLASSES) + (OOD_BG_CLASS,)
 
 
 def cmd_status(dataset_dir):
@@ -60,63 +67,256 @@ def cmd_status(dataset_dir):
     print("=" * 72)
 
 
-def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
-    """Train a compact depthwise-separable CNN on `dataset/crops/` and export ONNX."""
+def _infer_zone_from_filename(fname):
+    low = fname.lower()
+    if "_board_" in low:
+        return "board"
+    if "_enemy_" in low:
+        return "enemy"
+    if "_bench_" in low:
+        return "bench"
+    return "other"
+
+
+def _extract_group_id(fname):
+    base = os.path.splitext(os.path.basename(fname))[0]
+    if "_R" in base:
+        return base.split("_R", 1)[0]
+    parts = base.split("_")
+    return "_".join(parts[:2]) if len(parts) >= 2 else base
+
+
+def _harvest_yolo_and_ood_crops(dataset_dir, max_ood=340):
+    """Extract ALL board/enemy/bench crops from `dataset/yolo/` + real empty `_background` crops.
+
+    Unlocks hundreds of SIFT-verified board crops stored in `dataset/yolo/labels/`
+    that were not duplicated in `dataset/crops/`, plus real empty hex/bench OOD
+    negatives so `UnitCropClassifier` rejects empty tiles cleanly.
+    """
+    cache_dir = os.path.join(dataset_dir, "crops_3zone_cache")
+    manifest = os.path.join(cache_dir, "manifest.json")
+    if os.path.isfile(manifest):
+        try:
+            with open(manifest, encoding="utf-8") as f:
+                data = json.load(f)
+            if data and len(data.get("items", [])) >= 100:
+                return data["items"]
+        except Exception:
+            pass
+
+    img_dir = os.path.join(dataset_dir, "yolo", "images")
+    lbl_dir = os.path.join(dataset_dir, "yolo", "labels")
+    if not os.path.isdir(img_dir) or not os.path.isdir(lbl_dir):
+        return []
+
+    os.makedirs(cache_dir, exist_ok=True)
+    items = []
+    ood_count = 0
+    seq = 0
+    rng = random.Random(123)
+
+    for lbl_name in sorted(os.listdir(lbl_dir)):
+        if not lbl_name.endswith(".txt"):
+            continue
+        stem = os.path.splitext(lbl_name)[0]
+        img_path = os.path.join(img_dir, stem + ".jpg")
+        if not os.path.isfile(img_path):
+            img_path = os.path.join(img_dir, stem + ".png")
+        if not os.path.isfile(img_path):
+            continue
+        img = cv2.imread(img_path)
+        if img is None or img.size == 0:
+            continue
+        h, w = img.shape[:2]
+        gid = _extract_group_id(stem)
+
+        pts_occupied = []
+        with open(os.path.join(lbl_dir, lbl_name), encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip()]
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) != 5:
+                continue
+            cid = int(parts[0])
+            if not (0 <= cid < len(CANONICAL_CLASSES)):
+                continue
+            xc = float(parts[1]) * 900.0
+            yc_box = float(parts[2]) * 1600.0
+            # Reverse AutoDatasetCollector's `cy_px = y - 16.0` for exact live alignment!
+            ux, uy = xc, yc_box + 16.0
+            pts_occupied.append((ux, uy))
+            zone = "enemy" if yc_box < 820.0 else ("board" if yc_box < 1230.0 else "bench")
+            crop = extract_unit_crop(img, ux, uy, size=96)
+            if crop is None:
+                continue
+            seq += 1
+            cls_name = CANONICAL_CLASSES[cid]
+            cdir = os.path.join(cache_dir, cls_name)
+            os.makedirs(cdir, exist_ok=True)
+            out_p = os.path.join(cdir, f"{stem}_{zone}_{seq:05d}.png")
+            cv2.imwrite(out_p, crop)
+            items.append({"path": out_p, "label": cls_name, "zone": zone, "group": gid})
+
+        # Sample 1-2 truly empty arena grass hexes (no label within 85px and green grass) for OOD
+        if ood_count < max_ood and h == 1600 and w == 900:
+            cand_hexes = [(hx, hy) for row in PLAYER_HEX_ROWS for (hx, hy) in row]
+            rng.shuffle(cand_hexes)
+            for hx, hy in cand_hexes:
+                if ood_count >= max_ood:
+                    break
+                if any(abs(hx - ox) < 85 and abs(hy - oy) < 85 for ox, oy in pts_occupied):
+                    continue
+                patch = img[max(0, hy - 28) : min(h, hy + 28), max(0, hx - 28) : min(w, hx + 28)]
+                if patch.size == 0:
+                    continue
+                hsv_p = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                grass = cv2.inRange(hsv_p, (30, 80, 90), (65, 255, 255))
+                if float((grass > 0).mean()) < 0.85:
+                    continue
+                crop = extract_unit_crop(img, hx, hy, size=96)
+                if crop is None:
+                    continue
+                seq += 1
+                ood_count += 1
+                cdir = os.path.join(cache_dir, OOD_BG_CLASS)
+                os.makedirs(cdir, exist_ok=True)
+                out_p = os.path.join(cdir, f"{stem}_ood_{seq:05d}.png")
+                cv2.imwrite(out_p, crop)
+                items.append({"path": out_p, "label": OOD_BG_CLASS, "zone": "ood", "group": gid})
+                break
+
+    with open(manifest, "w", encoding="utf-8") as f:
+        json.dump({"items": items}, f, indent=2)
+    return items
+
+
+def _eval_onnx_on_samples(clf, samples, classes_list):
+    """Evaluate a `UnitCropClassifier` on `[(path, cid, zone)]` per-zone."""
+    import collections
+
+    per_zone = collections.defaultdict(lambda: [0, 0, 0, 0])  # [n, top1_ok, hi_ok, hi_tot]
+    for path, cid, zone in samples:
+        img = cv2.imread(path)
+        if img is None:
+            continue
+        img = cv2.resize(img, (clf.input_size, clf.input_size), interpolation=cv2.INTER_AREA)
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        batch = np.transpose(rgb, (2, 0, 1))[None, ...]
+        logits = clf.runner.run(batch)[0]
+        e = np.exp(logits - logits.max())
+        probs = e / e.sum()
+        top2 = np.argpartition(probs, -2)[-2:]
+        top2 = top2[np.argsort(-probs[top2])]
+        bi, si = int(top2[0]), int(top2[1])
+        bp, sp = float(probs[bi]), float(probs[si])
+        pred_name = clf.classes[bi] if bi < len(clf.classes) else "_unknown"
+        true_name = classes_list[cid]
+        accepted = (bp >= clf.min_conf and (bp - sp) >= clf.min_margin and pred_name not in OOD_CLASS_NAMES)
+        per_zone[zone][0] += 1
+        if true_name == OOD_BG_CLASS:
+            # For OOD empty tiles, success means NOT accepting a troop hallucination!
+            if not accepted:
+                per_zone[zone][1] += 1
+        else:
+            if pred_name == true_name:
+                per_zone[zone][1] += 1
+            if accepted:
+                per_zone[zone][3] += 1
+                if pred_name == true_name:
+                    per_zone[zone][2] += 1
+    return dict(per_zone)
+
+
+def cmd_train_crop(dataset_dir, epochs=40, batch_size=48, lr=1.2e-3, include_yolo=True):
+    """Train a 3-zone balanced depthwise-separable CNN with OOD rejection & promotion gate."""
     try:
         import torch
         import torch.nn as nn
-        from torch.utils.data import DataLoader, Dataset
+        from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
     except ImportError:
         print("[ERROR] PyTorch is required for `--mode crop`.")
         print("        Either install `torch` locally or run `--mode colab-bundle` for free Colab T4!")
         return 1
 
     crops_root = os.path.join(dataset_dir, "crops")
-    samples = []
-    class_to_id = {c: i for i, c in enumerate(CANONICAL_CLASSES)}
-    for name, cid in class_to_id.items():
+    class_to_id = {c: i for i, c in enumerate(CROP_CLASSES_30)}
+    samples = []  # (path, cid, zone, group)
+
+    for name in CANONICAL_CLASSES:
+        cid = class_to_id[name]
         cdir = os.path.join(crops_root, name)
         if not os.path.isdir(cdir):
             continue
         for fname in sorted(os.listdir(cdir)):
             if fname.lower().endswith((".png", ".jpg")):
-                samples.append((os.path.join(cdir, fname), cid))
+                samples.append(
+                    (
+                        os.path.join(cdir, fname),
+                        cid,
+                        _infer_zone_from_filename(fname),
+                        _extract_group_id(fname),
+                    )
+                )
+
+    if include_yolo:
+        extra = _harvest_yolo_and_ood_crops(dataset_dir)
+        for it in extra:
+            if it["label"] in class_to_id:
+                samples.append((it["path"], class_to_id[it["label"]], it["zone"], it["group"]))
 
     if len(samples) < 40:
         print(f"[ERROR] Only {len(samples)} crops found in {crops_root}. Collect more with `--collect-dataset`!")
         return 1
 
-    # Stratified per-class split (85/15) so every class with >=2 crops is
-    # guaranteed to appear in both train and validation!
-    by_cls = {}
-    for item in samples:
-        by_cls.setdefault(item[1], []).append(item)
+    # Match-group stratified split (82/18) so identical-match frames NEVER leak across train/val,
+    # while ensuring rare classes with >=2 samples appear in val too.
+    groups = sorted({g for _, _, _, g in samples})
     rng = random.Random(42)
-    train_samples, val_samples = [], []
-    for cid, items in sorted(by_cls.items()):
-        rng.shuffle(items)
-        if len(items) == 1:
-            train_samples.extend(items)
-        else:
-            n_val = max(1, int(round(len(items) * 0.15)))
-            val_samples.extend(items[:n_val])
-            train_samples.extend(items[n_val:])
-    rng.shuffle(train_samples)
+    rng.shuffle(groups)
+    n_val_g = max(1, int(round(len(groups) * 0.18)))
+    val_groups = set(groups[:n_val_g])
+
+    train_samples = [(p, c, z) for p, c, z, g in samples if g not in val_groups]
+    val_samples = [(p, c, z) for p, c, z, g in samples if g in val_groups]
+
+    import collections
+    z_tr = collections.Counter(z for _, _, z in train_samples)
+    z_va = collections.Counter(z for _, _, z in val_samples)
     print(
-        f"[P3] Dataset split: {len(train_samples)} train / {len(val_samples)} val "
-        f"across {len(by_cls)}/{len(CANONICAL_CLASSES)} classes"
+        f"[P3] 3-zone dataset split: {len(train_samples)} train {dict(z_tr)} / "
+        f"{len(val_samples)} held-out val {dict(z_va)} ({len(groups) - n_val_g}/{n_val_g} match groups)"
     )
 
-    # Capped inverse-sqrt class weights to handle 5..73 crop imbalance cleanly
-    cls_counts = np.zeros(len(CANONICAL_CLASSES), dtype=np.float32)
-    for _, cid in train_samples:
+    # Zone-balanced + class-balanced sample weights so board & enemy crops are never drowned by bench!
+    zone_target = {"board": 0.42, "enemy": 0.18, "bench": 0.30, "ood": 0.10, "other": 0.05}
+    cls_counts = np.zeros(len(CROP_CLASSES_30), dtype=np.float32)
+    for _, cid, _ in train_samples:
         cls_counts[cid] += 1.0
-    weights_np = np.ones(len(CANONICAL_CLASSES), dtype=np.float32)
-    nz = cls_counts > 0
-    if nz.any():
-        med = float(np.median(cls_counts[nz]))
-        raw_w = np.sqrt(med / np.maximum(cls_counts, 1.0))
-        weights_np[nz] = np.clip(raw_w[nz], 0.6, 2.5)
+    sample_weights = []
+    for _, cid, z in train_samples:
+        zw = zone_target.get(z, 0.10) / max(1, z_tr[z])
+        cw = 1.0 / np.sqrt(max(1.0, float(cls_counts[cid])))
+        sample_weights.append(zw * cw)
+
+    # Pre-create peripheral border mask for wood/grass background randomization
+    border_mask = np.zeros((96, 96), dtype=np.float32)
+    border_mask[:16, :] = 1.0
+    border_mask[-16:, :] = 1.0
+    border_mask[:, :16] = 1.0
+    border_mask[:, -16:] = 1.0
+    border_mask = cv2.GaussianBlur(border_mask, (15, 15), 0)[..., None]
+
+    # Preload 96x96 uint8 crops into RAM (~27 KB each -> ~80 MB total, 10x faster epochs!)
+    train_mem = []
+    for p, c, z in train_samples:
+        im = cv2.imread(p)
+        if im is not None:
+            train_mem.append((cv2.resize(im, (96, 96), interpolation=cv2.INTER_AREA), c, z))
+    val_mem = []
+    for p, c, z in val_samples:
+        im = cv2.imread(p)
+        if im is not None:
+            val_mem.append((cv2.resize(im, (96, 96), interpolation=cv2.INTER_AREA), c, z))
 
     class _CropDS(Dataset):
         def __init__(self, items, augment=False):
@@ -127,18 +327,40 @@ def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
             return len(self.items)
 
         def __getitem__(self, idx):
-            path, cid = self.items[idx]
-            img = cv2.imread(path)
-            img = cv2.resize(img, (96, 96), interpolation=cv2.INTER_AREA)
+            img, cid, zone = self.items[idx]
+            img = img.copy()
             if self.augment:
                 if random.random() < 0.5:
                     img = cv2.flip(img, 1)
-                alpha = random.uniform(0.85, 1.15)
-                beta = random.uniform(-12, 12)
+                # Domain randomization: blend peripheral background toward grass green or bench wood
+                # so the CNN learns pure troop morphology instead of memorizing background color!
+                if zone != "ood" and random.random() < 0.45:
+                    if random.random() < 0.65:
+                        # Arena grass green (BGR)
+                        bg_col = np.array(
+                            [random.uniform(35, 80), random.uniform(135, 195), random.uniform(75, 130)],
+                            dtype=np.float32,
+                        )
+                    else:
+                        # Wooden bench brown (BGR)
+                        bg_col = np.array(
+                            [random.uniform(45, 95), random.uniform(100, 150), random.uniform(135, 185)],
+                            dtype=np.float32,
+                        )
+                    mix = random.uniform(0.35, 0.72) * border_mask
+                    img = np.clip(img.astype(np.float32) * (1.0 - mix) + bg_col * mix, 0, 255).astype(np.uint8)
+                alpha = random.uniform(0.82, 1.18)
+                beta = random.uniform(-14, 14)
                 img = np.clip(img.astype(np.float32) * alpha + beta, 0, 255).astype(np.uint8)
-                dx, dy = random.randint(-5, 5), random.randint(-5, 5)
-                M = np.float32([[1, 0, dx], [0, 1, dy]])
+                # Shift + mild scale simulates hex-center vs health-bar alignment variance!
+                scale = random.uniform(0.88, 1.12)
+                dx, dy = random.randint(-8, 8), random.randint(-8, 8)
+                M = cv2.getRotationMatrix2D((48.0, 48.0), random.uniform(-6.0, 6.0), scale)
+                M[0, 2] += dx
+                M[1, 2] += dy
                 img = cv2.warpAffine(img, M, (96, 96), borderMode=cv2.BORDER_REFLECT_101)
+                if random.random() < 0.20:
+                    img = cv2.GaussianBlur(img, (3, 3), 0)
             rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
             tensor = torch.from_numpy(np.transpose(rgb, (2, 0, 1)))
             return tensor, cid
@@ -169,24 +391,28 @@ def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
                 dw_block(160, 224, stride=2),
                 nn.AdaptiveAvgPool2d(1),
             )
-            self.head = nn.Sequential(nn.Flatten(), nn.Dropout(0.2), nn.Linear(224, num_classes))
+            self.head = nn.Sequential(nn.Flatten(), nn.Dropout(0.22), nn.Linear(224, num_classes))
 
         def forward(self, x):
             return self.head(self.features(x))
 
+    torch.manual_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = _FastUnitNet(len(CANONICAL_CLASSES)).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
+    model = _FastUnitNet(len(CROP_CLASSES_30)).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=3e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
-    loss_fn = nn.CrossEntropyLoss(
-        weight=torch.from_numpy(weights_np).to(device),
-        label_smoothing=0.05,
+    loss_fn = nn.CrossEntropyLoss(label_smoothing=0.05)
+
+    sampler = WeightedRandomSampler(
+        weights=torch.DoubleTensor(sample_weights[: len(train_mem)]),
+        num_samples=max(len(train_mem), 2400),
+        replacement=True,
     )
+    train_dl = DataLoader(_CropDS(train_mem, augment=True), batch_size=batch_size, sampler=sampler)
+    val_dl = DataLoader(_CropDS(val_mem, augment=False), batch_size=batch_size, shuffle=False)
+    val_zones = [z for _, _, z in val_mem]
 
-    train_dl = DataLoader(_CropDS(train_samples, augment=True), batch_size=batch_size, shuffle=True)
-    val_dl = DataLoader(_CropDS(val_samples, augment=False), batch_size=batch_size, shuffle=False)
-
-    best_acc = -1.0
+    best_score = -1.0
     best_state = None
     for ep in range(1, epochs + 1):
         model.train()
@@ -199,30 +425,40 @@ def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
         sched.step()
 
         model.eval()
-        correct = total = hi_conf_ok = hi_conf_tot = 0
+        all_preds, all_confs, all_y = [], [], []
         with torch.no_grad():
             for xb, yb in val_dl:
-                xb, yb = xb.to(device), yb.to(device)
-                logits = model(xb)
-                probs = torch.softmax(logits, dim=1)
+                xb = xb.to(device)
+                probs = torch.softmax(model(xb), dim=1)
                 confs, preds = probs.max(dim=1)
-                correct += int((preds == yb).sum().item())
-                total += int(yb.numel())
-                hi = confs >= 0.72
-                hi_conf_ok += int(((preds == yb) & hi).sum().item())
-                hi_conf_tot += int(hi.sum().item())
-        acc = correct / max(1, total)
-        if acc >= best_acc:
-            best_acc = acc
+                all_preds.extend(preds.cpu().tolist())
+                all_confs.extend(confs.cpu().tolist())
+                all_y.extend(yb.tolist())
+        z_ok = collections.Counter()
+        z_tot = collections.Counter()
+        for pr, yt, zn in zip(all_preds, all_y, val_zones):
+            z_tot[zn] += 1
+            if pr == yt:
+                z_ok[zn] += 1
+        acc_board = z_ok["board"] / max(1, z_tot["board"])
+        acc_bench = z_ok["bench"] / max(1, z_tot["bench"])
+        acc_enemy = z_ok["enemy"] / max(1, z_tot["enemy"]) if z_tot["enemy"] else acc_board
+        acc_ood = z_ok["ood"] / max(1, z_tot["ood"]) if z_tot["ood"] else 1.0
+        # Balanced multi-zone objective heavily weighting live board recognition!
+        bal_score = 0.45 * acc_board + 0.25 * acc_bench + 0.15 * acc_enemy + 0.15 * acc_ood
+        if bal_score >= best_score:
+            best_score = bal_score
             best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
         if ep % 5 == 0 or ep == epochs:
-            hc_str = f"{100.0*hi_conf_ok/hi_conf_tot:.1f}% ({hi_conf_tot}/{total})" if hi_conf_tot else "0%"
             print(
-                f"  epoch {ep:2d}/{epochs} | val_acc={acc*100:.1f}% "
-                f"(best={best_acc*100:.1f}%) | conf>=0.72 prec={hc_str}"
+                f"  epoch {ep:2d}/{epochs} | board={100*acc_board:5.1f}% | "
+                f"bench={100*acc_bench:5.1f}% | enemy={100*acc_enemy:5.1f}% | "
+                f"ood={100*acc_ood:5.1f}% | bal={100*bal_score:5.1f}%"
             )
 
     os.makedirs(DEFAULT_MODELS_DIR, exist_ok=True)
+    cand_model = os.path.join(DEFAULT_MODELS_DIR, "unit_crop_clf_cand.onnx")
+    cand_classes = os.path.join(DEFAULT_MODELS_DIR, "crop_classes_cand.json")
     model.load_state_dict(best_state)
     model.to("cpu").eval()
     dummy = torch.randn(1, 3, 96, 96)
@@ -233,12 +469,49 @@ def cmd_train_crop(dataset_dir, epochs=35, batch_size=32, lr=1e-3):
         opset_version=12,
     )
     try:
-        torch.onnx.export(model, dummy, DEFAULT_CROP_MODEL, dynamo=False, **export_kwargs)
+        torch.onnx.export(model, dummy, cand_model, dynamo=False, **export_kwargs)
     except TypeError:
-        torch.onnx.export(model, dummy, DEFAULT_CROP_MODEL, **export_kwargs)
-    with open(DEFAULT_CLASSES_JSON, "w", encoding="utf-8") as f:
-        json.dump(list(CANONICAL_CLASSES), f, indent=2)
-    print(f"[OK] Exported {DEFAULT_CROP_MODEL} (val_acc={best_acc*100:.1f}%)")
+        torch.onnx.export(model, dummy, cand_model, **export_kwargs)
+    with open(cand_classes, "w", encoding="utf-8") as f:
+        json.dump(list(CROP_CLASSES_30), f, indent=2)
+
+    # Strict held-out A/B gate against existing production model (never regress!)
+    cand_clf = UnitCropClassifier(model_path=cand_model, classes_path=cand_classes)
+    cand_eval = _eval_onnx_on_samples(cand_clf, val_samples, CROP_CLASSES_30)
+    print(f"[P3-GATE] Candidate held-out eval: {cand_eval}")
+
+    promote = True
+    if os.path.isfile(DEFAULT_CROP_MODEL):
+        old_clf = UnitCropClassifier(model_path=DEFAULT_CROP_MODEL)
+        old_eval = _eval_onnx_on_samples(old_clf, val_samples, CROP_CLASSES_30)
+        print(f"[P3-GATE] Existing  held-out eval: {old_eval}")
+        old_b = old_eval.get("board", [1, 0])[1] / max(1, old_eval.get("board", [1, 0])[0])
+        new_b = cand_eval.get("board", [1, 0])[1] / max(1, cand_eval.get("board", [1, 0])[0])
+        old_bn = old_eval.get("bench", [1, 0])[1] / max(1, old_eval.get("bench", [1, 0])[0])
+        new_bn = cand_eval.get("bench", [1, 0])[1] / max(1, cand_eval.get("bench", [1, 0])[0])
+        old_ood = old_eval.get("ood", [1, 0])[1] / max(1, old_eval.get("ood", [1, 0])[0])
+        new_ood = cand_eval.get("ood", [1, 0])[1] / max(1, cand_eval.get("ood", [1, 0])[0])
+        print(
+            f"[P3-GATE] Delta board: {100*old_b:.1f}%->{100*new_b:.1f}% | "
+            f"bench: {100*old_bn:.1f}%->{100*new_bn:.1f}% | "
+            f"ood_rej: {100*old_ood:.1f}%->{100*new_ood:.1f}%"
+        )
+        # Promote only if board improves (or ties with better OOD) and bench doesn't drop > 3%
+        promote = (new_b >= old_b - 0.005) and (new_bn >= old_bn - 0.035) and (
+            (new_b > old_b) or (new_ood > old_ood + 0.05)
+        )
+
+    if promote:
+        import shutil
+        shutil.move(cand_model, DEFAULT_CROP_MODEL)
+        shutil.move(cand_classes, DEFAULT_CROP_CLASSES_JSON)
+        # Keep `models/classes.json` cleanly at 29 canonical classes for board_yolo.onnx
+        if not os.path.isfile(DEFAULT_CLASSES_JSON):
+            with open(DEFAULT_CLASSES_JSON, "w", encoding="utf-8") as f:
+                json.dump(list(CANONICAL_CLASSES), f, indent=2)
+        print(f"[OK] Promoted 3-zone balanced {DEFAULT_CROP_MODEL} + {DEFAULT_CROP_CLASSES_JSON}")
+    else:
+        print(f"[KEEP] Existing {DEFAULT_CROP_MODEL} retained; candidate kept at {cand_model} for inspection.")
     return 0
 
 

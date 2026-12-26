@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.logging_config import ROUND_LOG_FILE
 from config.unit_costs import unit_costs
 from core.placement_solver import simulate_layout_2d
+from sim.fastfight_bridge import get_default_engine
 from sim.tournament_lab import simulate_battle
 
 # Neutral, representative mid-tier pool for filling unnamed partial-scout slots
@@ -114,6 +115,28 @@ def _empty_mods():
     return {"equipments": [], "extra_traits": {}, "undead_kos": 0, "num_dummies": 0}
 
 
+def _extract_record_mods(rec):
+    """Extract real equipment items, trait emblems, and dummies logged in `rounds.jsonl`."""
+    items = []
+    extra_traits = {}
+    num_dummies = 0
+    for eq_entry in rec.get("equipped_items") or ():
+        if isinstance(eq_entry, (list, tuple)) and len(eq_entry) >= 2:
+            items.append([str(eq_entry[0]), str(eq_entry[1])])
+        elif isinstance(eq_entry, str):
+            items.append(eq_entry)
+    for rw in rec.get("rewards_taken") or ():
+        s = str(rw)
+        if s == "trait_dummy":
+            num_dummies += 1
+        elif s.startswith("trait_emblem_"):
+            tr = s[len("trait_emblem_") :]
+            extra_traits[tr] = extra_traits.get(tr, 0) + 1
+        elif (s.startswith("equipment_") or s.startswith("legendary_equipment_")) and not items:
+            items.append(s)
+    return items, extra_traits, num_dummies
+
+
 def calibrate_records(records, sim_trials=11):
     """Compute accuracy, MAE, bias, per-round breakdown, and worst cases across round records."""
     evaluated = []
@@ -186,6 +209,63 @@ def calibrate_records(records, sim_trials=11):
                     break
         sim2d_win = simulate_layout_2d(our_lay, our_stars, enemy_lay, enemy_stars)["win"] if our_lay else None
 
+        # Unified 2D Hex engine (Stockfish P2 — full traits + modifiers + 2D hex).
+        # Compare symmetrically when enemy quest items/emblems are unobserved in
+        # `rounds.jsonl` so we never inject one-sided Team A optimism bias!
+        ff_engine = get_default_engine()
+        our_pos_by_name = {}
+        for (r_p, c_p), nm_p in our_lay.items():
+            our_pos_by_name.setdefault(nm_p, []).append((r_p, c_p))
+        our_u2d = []
+        for nm_u, st_u in our_field:
+            pos_list = our_pos_by_name.get(nm_u)
+            rp, cp = pos_list.pop(0) if pos_list else (None, None)
+            our_u2d.append({"name": nm_u, "star": st_u, "row": rp, "col": cp})
+        # Use actual scouted (row, col) only for named enemy units; let `default_layout_for_team`
+        # place inferred fillers on their proper role rows (never dump ranged fillers on row 0!).
+        en_u2d = []
+        for idx_e, (nm_u, st_u) in enumerate(enemy_field):
+            if idx_e < len(enemy_units) and enemy_units[idx_e].get("name") == nm_u:
+                rp = int(enemy_units[idx_e].get("row", 0))
+                cp = int(enemy_units[idx_e].get("col", 2))
+            else:
+                rp, cp = None, None
+            en_u2d.append({"name": nm_u, "star": st_u, "row": rp, "col": cp})
+        team_a_spec = {
+            "units": our_u2d,
+            "items": [],
+            "extra_traits": {},
+            "ruler": rec.get("ruler", "royale_king"),
+            "rounds_lost": int(rec.get("loss_bonuses", 0)),
+            "undead_kos": 0,
+            "num_dummies": 0,
+        }
+        team_b_spec = {
+            "units": en_u2d,
+            "items": [],
+            "extra_traits": {},
+            "ruler": "royale_king",
+            "rounds_lost": 0,
+            "undead_kos": 0,
+            "num_dummies": 0,
+        }
+        u2d_trials = min(5, max(1, sim_trials))
+        mod_id = rec.get("modifier") or "none"
+        u2d_batch = [
+            {
+                "team_a": team_a_spec,
+                "team_b": team_b_spec,
+                "modifier": mod_id,
+                "seed": 2000 + rnd * 31 + t_i,
+            }
+            for t_i in range(u2d_trials)
+        ]
+        u2d_outs = ff_engine.simulate_batch(u2d_batch)
+        u2d_win_prob = sum(1 for o in u2d_outs if o["winner"] == "A") / float(len(u2d_outs))
+        u2d_pred_win = u2d_win_prob >= 0.5
+        u2d_pred_dmg = sum(o["damage_to_a"] for o in u2d_outs) / float(len(u2d_outs))
+        u2d_err = u2d_pred_dmg - actual_dmg
+
         err = pred_dmg - actual_dmg
         evaluated.append({
             "match_id": rec.get("match_id", "unknown"),
@@ -194,6 +274,11 @@ def calibrate_records(records, sim_trials=11):
             "pred_win": pred_win,
             "win_prob": round(win_prob, 3),
             "sim2d_win": sim2d_win,
+            "u2d_pred_win": u2d_pred_win,
+            "u2d_win_prob": round(u2d_win_prob, 3),
+            "u2d_pred_dmg": round(u2d_pred_dmg, 2),
+            "u2d_dmg_error": round(u2d_err, 2),
+            "u2d_abs_error": round(abs(u2d_err), 2),
             "actual_dmg": actual_dmg,
             "pred_dmg": round(pred_dmg, 2),
             "dmg_error": round(err, 2),
@@ -236,12 +321,16 @@ def calibrate_records(records, sim_trials=11):
         if sim2d_items
         else None
     )
+    u2d_acc = 100.0 * sum(1 for e in evaluated if e["u2d_pred_win"] == e["actual_win"]) / n
+    u2d_mae = sum(e["u2d_abs_error"] for e in evaluated) / n
+    u2d_bias = sum(e["u2d_dmg_error"] for e in evaluated) / n
     by_round = {}
     for rnd in sorted({e["round"] for e in evaluated}):
         grp = [e for e in evaluated if e["round"] == rnd]
         by_round[f"R{rnd}"] = {
             "n": len(grp),
             "accuracy": round(100.0 * sum(1 for e in grp if e["pred_win"] == e["actual_win"]) / len(grp), 1),
+            "u2d_accuracy": round(100.0 * sum(1 for e in grp if e["u2d_pred_win"] == e["actual_win"]) / len(grp), 1),
             "mae_dmg": round(sum(e["abs_error"] for e in grp) / len(grp), 2),
             "bias_dmg": round(sum(e["dmg_error"] for e in grp) / len(grp), 2),
             "actual_wr": round(100.0 * sum(1 for e in grp if e["actual_win"]) / len(grp), 1),
@@ -255,6 +344,10 @@ def calibrate_records(records, sim_trials=11):
         "accuracy": round(acc, 1),
         "exact_accuracy": round(exact_acc, 1) if exact_acc is not None else None,
         "sim2d_accuracy": round(sim2d_acc, 1) if sim2d_acc is not None else None,
+        "unified2d_accuracy": round(u2d_acc, 1),
+        "unified2d_mae_dmg": round(u2d_mae, 2),
+        "unified2d_bias_dmg": round(u2d_bias, 2),
+        "unified2d_backend": get_default_engine().backend,
         "mae_dmg": round(mae, 2),
         "bias_dmg": round(bias, 2),
         "by_round": by_round,
@@ -316,7 +409,11 @@ def render_calibration(report):
         f"partiel complete={report.get('n_partial', 0)})\n"
         f"  Accuracy Lab W/L    : {report['accuracy']:.1f}% (exact: {exact_str}) | 2D Micro-Sim : "
         f"{report['sim2d_accuracy'] if report['sim2d_accuracy'] is not None else 'n/a'}%\n"
-        f"  Erreur degats (MAE) : {report['mae_dmg']:.2f} PV | Biais signe : {report['bias_dmg']:+.2f} PV"
+        f"  Erreur degats (MAE) : {report['mae_dmg']:.2f} PV | Biais signe : {report['bias_dmg']:+.2f} PV\n"
+        f"  Unified 2D Hex (P2) : Acc={report.get('unified2d_accuracy', 0.0):.1f}% | "
+        f"MAE={report.get('unified2d_mae_dmg', 0.0):.2f} PV | "
+        f"Biais={report.get('unified2d_bias_dmg', 0.0):+.2f} PV "
+        f"[{report.get('unified2d_backend', 'python')}]"
     )
     if report.get("by_round"):
         lines.append("-" * 78)

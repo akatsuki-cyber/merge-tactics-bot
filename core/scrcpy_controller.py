@@ -174,6 +174,11 @@ class ScrcpyController(ADBController):
         self._latest_ts = 0.0
         self._latest_seq = 0
         self._stream_alive = False
+        self._auto_reconnect = bool(start_stream)
+        self._last_reconnect_ts = 0.0
+        self._reconnect_attempts = 0
+        self._reconnect_cooldown_s = 15.0
+        self._max_reconnect_attempts = 3
         self._target_size = None  # optional (w, h) sanity resize if stream differs
         self._rec_stop = None
         self._rec_thread = None
@@ -237,13 +242,38 @@ class ScrcpyController(ADBController):
             if self._start_scrcpy_mode(
                 srv_path, version, with_control=True, wait_first_frame_s=wait_first_frame_s
             ):
+                self._reconnect_attempts = 0
                 return True
             logger.warning(
                 "[SCRCPY] binary control startup failed; retrying video-only + persistent shell"
             )
-        return self._start_scrcpy_mode(
+        ok = self._start_scrcpy_mode(
             srv_path, version, with_control=False, wait_first_frame_s=wait_first_frame_s
         )
+        if ok:
+            self._reconnect_attempts = 0
+        return ok
+
+    def _maybe_reconnect_scrcpy(self):
+        """Rate-limited auto-reconnect when the H.264 stream drops mid-match."""
+        if (
+            not self._auto_reconnect
+            or self._closed
+            or not self.serial
+            or self._stream_alive
+            or self._reconnect_attempts >= self._max_reconnect_attempts
+        ):
+            return False
+        now = time.monotonic()
+        if (now - self._last_reconnect_ts) < self._reconnect_cooldown_s:
+            return False
+        self._last_reconnect_ts = now
+        self._reconnect_attempts += 1
+        logger.warning(
+            f"[SCRCPY] H.264 stream dropped; attempting auto-reconnect "
+            f"({self._reconnect_attempts}/{self._max_reconnect_attempts})"
+        )
+        return self.start_scrcpy(wait_first_frame_s=3.0)
 
     def _start_scrcpy_mode(self, srv_path, version, with_control=True, wait_first_frame_s=4.5) -> bool:
         self.stop_scrcpy()
@@ -733,6 +763,8 @@ class ScrcpyController(ADBController):
 
     def screenshot(self, fresh_after_ts=None, max_wait_s=0.12):
         """Return latest BGR frame from live H.264 stream (< 5ms) or fall back to ADB."""
+        if not self._stream_alive:
+            self._maybe_reconnect_scrcpy()
         if self._stream_alive:
             with self._cond:
                 if fresh_after_ts is not None and self._latest_ts < fresh_after_ts and self._stream_alive:
@@ -781,8 +813,19 @@ class ScrcpyController(ADBController):
             return
         super().tap_many(remaining, delay_s=delay_s)
 
-    def swipe(self, x1, y1, x2, y2, duration_ms=220):
-        if self._ctrl_swipe(x1, y1, x2, y2, duration_ms=duration_ms):
+    def swipe(self, x1, y1, x2, y2, duration_ms=220, profile=None):
+        if profile == "fast_sell":
+            if self._ctrl_swipe(
+                x1,
+                y1,
+                x2,
+                y2,
+                duration_ms=min(int(duration_ms), 210),
+                hold_start_s=0.035,
+                hold_end_s=0.025,
+            ):
+                return
+        elif self._ctrl_swipe(x1, y1, x2, y2, duration_ms=duration_ms):
             return
         cmd = f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}"
         if self._run_shell_fast(cmd, timeout_s=max(4.0, duration_ms / 1000.0 + 2.5)):

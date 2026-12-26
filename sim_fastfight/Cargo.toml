@@ -1,0 +1,15 @@
+[package]
+name = "fastfight"
+version = "0.1.0"
+edition = "2021"
+description = "Native 2D Hex combat simulator for Merge Tactics (Stockfish P2)"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -37,6 +37,8 @@ PROMPT_GEMINI_*.md
 dashboard-tauri/node_modules/
 dashboard-tauri/dist/
 dashboard-tauri/src-tauri/target/
+sim_fastfight/target/
+sim/bin/
 dist_exe/
 merge-tactics-dashboard.exe
 config/dashboard_config.json

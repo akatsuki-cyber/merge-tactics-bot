@@ -1301,8 +1301,30 @@ class MergeTacticsBot:
                         and summary.get("elixir") is not None
                         and summary.get("reason") not in ("no_cards", "tap_ignored", "no_elixir")
                     ):
-                        self._deploy_played = True
-                        self._deploy_done_elixir = summary["elixir"]
+                        # Post-board shop re-entry: if play() paused early for BoardManager
+                        # with >= 5 elixir left and >= 25% of the deploy timer still remaining,
+                        # let the next loop immediately spend that elixir instead of locking!
+                        reopen_shop = False
+                        if (
+                            summary.get("reason") == "time_budget_for_board"
+                            and summary.get("elixir", 0) >= 5
+                            and hasattr(self.game_logic.reader, "deploy_time_ratio")
+                        ):
+                            fresh_re = self.adb.screenshot()
+                            tr_re = (
+                                self.game_logic.reader.deploy_time_ratio(fresh_re)
+                                if fresh_re is not None
+                                else None
+                            )
+                            if tr_re is not None and tr_re >= 0.25:
+                                reopen_shop = True
+                                logger.info(
+                                    f"[DEPLOY] post-board re-entry unlocked "
+                                    f"(elixir={summary['elixir']}, t_ratio={tr_re:.2f})"
+                                )
+                        if not reopen_shop:
+                            self._deploy_played = True
+                            self._deploy_done_elixir = summary["elixir"]
 
                 time.sleep(DEPLOY_WAIT)
 
@@ -1389,6 +1411,78 @@ class MergeTacticsBot:
                 time.sleep(1.0)
 
 
+    def observe(self, duration=None, poll_s=0.8):
+        """Read-only live shadow mode (`--observe`): perceives and recommends with ZERO inputs."""
+        if not self.adb.connect():
+            logger.error("[OBSERVE] Failed to connect to ADB device")
+            return
+        logger.info("[OBSERVE] Read-only shadow mode active (0 taps, 0 swipes)")
+        start = time.time()
+        last_sig = None
+        reader = self.game_logic.reader
+        planner = self.game_logic.planner
+        state = self.game_logic.run_state
+        try:
+            while duration is None or (time.time() - start) < duration:
+                if self._stop_requested():
+                    logger.info("[OBSERVE] stop signal received, exiting")
+                    break
+                screen = self.adb.screenshot()
+                if screen is None:
+                    time.sleep(poll_s)
+                    continue
+                phase = self.game_logic.phase(screen) or "unknown"
+                elx = self.image_processor.read_elixir(screen, list(ELIXIR_RECT), force=True)
+                hp = reader.player_hp(screen) if hasattr(reader, "player_hp") else None
+                if phase == "deploy":
+                    if self._last_phase == "battle":
+                        self.game_logic.on_new_round()
+                        state = self.game_logic.run_state
+                    self._last_phase = "deploy"
+                    cards = reader.shop_cards(screen)
+                    bu = reader.board_units(screen)
+                    be = reader.bench_units_detected(screen)
+                    perc = (
+                        reader.perception.perceive_own(screen, reader)
+                        if getattr(reader, "perception", None) and reader.perception.enabled
+                        else {"board": [], "bench": []}
+                    )
+                    rec_choice, rec_tag = (
+                        planner.choose_action(cards, elx if elx is not None else 0, state)
+                        if cards and elx is not None
+                        else (None, "no_shop")
+                    )
+                    rec_str = (
+                        f"BUY {rec_choice.name}({rec_choice.cost}) [{rec_tag}]"
+                        if rec_choice is not None
+                        else f"HOLD ({rec_tag})"
+                    )
+                    shop_str = [(c.name, c.cost, "M" if c.is_merge else "") for c in cards]
+                    sig = (phase, state.round_num, hp, elx, tuple(shop_str), len(bu), len(be), rec_str)
+                    if sig != last_sig:
+                        last_sig = sig
+                        b_cov = f"{len(perc.get('board', []))}/{len(bu)}"
+                        bn_cov = f"{len(perc.get('bench', []))}/{len(be)}"
+                        logger.info(
+                            f"[OBSERVE] R{state.round_num} deploy | HP={hp} ELX={elx} | "
+                            f"ONNX board={b_cov} bench={bn_cov} | shop={shop_str} -> {rec_str}"
+                        )
+                elif phase == "battle":
+                    self._last_phase = "battle"
+                    sig = (phase, state.round_num, hp, elx)
+                    if sig != last_sig:
+                        last_sig = sig
+                        logger.info(f"[OBSERVE] R{state.round_num} battle | HP={hp} ELX={elx}")
+                else:
+                    sig = (phase,)
+                    if sig != last_sig:
+                        last_sig = sig
+                        logger.info(f"[OBSERVE] phase={phase}")
+                time.sleep(max(0.2, float(poll_s)))
+        except KeyboardInterrupt:
+            logger.info("[OBSERVE] interrupted by user")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Headless Merge Tactics bot")
     parser.add_argument("--no-search", action="store_true",
@@ -1430,6 +1524,11 @@ def main():
         action="store_true",
         help="Record continuous MP4 video of the live scrcpy stream into logs/recordings/",
     )
+    parser.add_argument(
+        "--observe",
+        action="store_true",
+        help="Read-only shadow mode: inspect live frames and log planner decisions with ZERO taps/swipes",
+    )
     args = parser.parse_args()
 
     bot = MergeTacticsBot(
@@ -1437,17 +1536,20 @@ def main():
         planner_mode=args.planner,
         transport_mode=args.transport,
         collect_dataset=args.collect_dataset,
-        record_flight=not args.no_record,
+        record_flight=(False if args.observe else (not args.no_record)),
     )
     if args.record_video and hasattr(bot.adb, "start_recording"):
         vid_path = os.path.join("logs", "recordings", f"session_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
         bot.adb.start_recording(vid_path, fps=4.0, size=(450, 800))
     try:
-        bot.run(
-            auto_search=not args.no_search,
-            duration=args.duration,
-            max_matches=args.matches,
-        )
+        if args.observe:
+            bot.observe(duration=args.duration)
+        else:
+            bot.run(
+                auto_search=not args.no_search,
+                duration=args.duration,
+                max_matches=args.matches,
+            )
     except KeyboardInterrupt:
         logger.info("[BOT] interrupted by user")
     finally:

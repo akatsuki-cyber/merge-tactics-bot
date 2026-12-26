@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-25 23:30",
+  "updated_at": "2026-12-25 23:55",
   "bugs": [
     {
       "id": "BRD-01",
@@ -37,8 +37,8 @@
       "symptom": "Le bot croit voir une troupe hors roster sur le plateau (ex. Bourreau à la place d'un Bandit 3★).",
       "occurrences": 6,
       "last_seen": "25/12 18:48",
-      "fix_summary": "Promotion 2-scans hors roster bloquée sur 3★+ ET en R4+ (conf < 0.85, allow_unowned_spawn câblé) + YOLO 68ms coupé par défaut + invariant auto_audit ONNX_BOARD_COVERAGE_LOW.",
-      "tech_ref": "core/state_grounding.py, core/yolo_vision.py, utils/auto_audit.py"
+      "fix_summary": "Pack P0+P1 : allow_unowned_spawn R4+, YOLO 68ms coupé, modèle unit_crop_clf.onnx ré-entraîné 3 zones + classe OOD _background (rejet cases vides 95,6 %, couverture plateau vidéo 26,3 % -> 51,6 %, 900x1600 60,0 % -> 76,2 %) + invariant ONNX_BOARD_COVERAGE_LOW.",
+      "tech_ref": "core/state_grounding.py, core/yolo_vision.py, models/unit_crop_clf.onnx"
     },
     {
       "id": "SHP-01",
@@ -115,7 +115,7 @@
       "symptom": "Un swap confond deux troupes (Princesse en première ligne) ou le 1er slot du banc est gêné par l'icône d'équipement.",
       "occurrences": 4,
       "last_seen": "25/12 18:48",
-      "fix_summary": "Garde 0.32s _swap_settled + masquage zone ITEM_TRAY_RECT dans occupied_bench_slots(bench[0]) + rafraîchissement frame frais après Step 3b avant resync 0-tap.",
+      "fix_summary": "Pack P0+P1 : garde 0.32s _swap_settled, masquage ITEM_TRAY_RECT sur bench[0], frame frais Step 3b -> Step 4, et _verified_drag pixel-delta avec retry auto sur Steps 3/3b/4 (board_map jamais muté sur drag raté).",
       "tech_ref": "core/board_manager.py, core/board_state.py"
     },
     {

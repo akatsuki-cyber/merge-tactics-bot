@@ -23,6 +23,9 @@ import logging
 import math
 import time
 
+import cv2
+import numpy as np
+
 from config.board_layout import (
     BENCH_CELLS,
     HEALTH_BAR_TO_BODY_DY,
@@ -35,7 +38,7 @@ from config.board_layout import (
 )
 from config.traits import THRESHOLDS, TROOP_TRAITS, trait_counts
 from config.unit_roles import PREFERRED_HEXES, combat_power, troop_role
-from core.placement_solver import solve_placement_sim
+from core.placement_solver import solve_placement_nash_1v1, solve_placement_sim
 from core.state_grounding import reconcile_state_with_perception
 from core.ui_wait import is_fast_transport, wait_for_frame
 
@@ -500,6 +503,97 @@ class BoardManager:
                 time.sleep(0.12)
         return name
 
+    @staticmethod
+    def _patch_delta(frame_a, frame_b, cx, cy, half=34):
+        """Mean absolute BGR pixel diff around `(cx, cy)` (`< 0.1 ms`), or `None` if unavailable."""
+        if (
+            not isinstance(frame_a, np.ndarray)
+            or not isinstance(frame_b, np.ndarray)
+            or frame_a.shape != frame_b.shape
+            or frame_a.ndim < 2
+        ):
+            return None
+        h, w = frame_a.shape[:2]
+        sx, sy = w / 900.0, h / 1600.0
+        px = int(round(cx * sx)) if w != 900 else int(round(cx))
+        py = int(round(cy * sy)) if h != 1600 else int(round(cy))
+        rad = max(12, int(round(half * max(sx, sy))))
+        x0, y0 = max(0, px - rad), max(0, py - rad)
+        x1, y1 = min(w, px + rad), min(h, py + rad)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        diff = cv2.absdiff(frame_a[y0:y1, x0:x1], frame_b[y0:y1, x0:x1])
+        return float(diff.mean())
+
+    def _verified_drag(
+        self,
+        x1,
+        y1,
+        x2,
+        y2,
+        pre_screen=None,
+        duration_ms=DRAG_DURATION_MS,
+        retry_on_fail=True,
+        min_delta=9.0,
+        deadline=None,
+    ):
+        """Execute a drag and verify visual change under live fast `scrcpy` transport.
+
+        Returns `(confirmed: bool, post_screen)`. Under slow ADB or mock non-ndarray
+        test frames, degrades transparently to `self._drag()` with zero extra latency.
+        """
+        t_drag = time.monotonic()
+        self._drag(x1, y1, x2, y2, duration_ms=duration_ms)
+        if (
+            not is_fast_transport(self.adb)
+            or not isinstance(pre_screen, np.ndarray)
+            or not hasattr(self.adb, "screenshot")
+        ):
+            return True, pre_screen
+
+        def _moved(f):
+            if f is None or not isinstance(f, np.ndarray):
+                return False
+            if self.reader.phase(f) != "deploy":
+                return "phase"
+            d_dst = self._patch_delta(pre_screen, f, x2, y2)
+            d_src = self._patch_delta(pre_screen, f, x1, y1)
+            if (d_dst is not None and d_dst >= min_delta) or (
+                d_src is not None and d_src >= min_delta
+            ):
+                return "moved"
+            return False
+
+        post_scr, ev = wait_for_frame(
+            self.adb,
+            _moved,
+            timeout_s=0.24,
+            poll_s=0.04,
+            min_wait_s=0.08,
+            after_ts=t_drag,
+        )
+        if ev == "moved":
+            return True, post_scr
+        if ev == "phase":
+            return False, post_scr
+
+        if retry_on_fail and (deadline is None or time.time() < deadline - 0.55):
+            logger.info(
+                f"[BOARD] drag ({x1},{y1})->({x2},{y2}) unconfirmed (delta<{min_delta:.0f}); retrying slowly"
+            )
+            t_retry = time.monotonic()
+            self._drag(x1, y1, x2, y2, duration_ms=max(duration_ms, DRAG_DURATION_MS) + 120)
+            post_scr, ev2 = wait_for_frame(
+                self.adb,
+                _moved,
+                timeout_s=0.28,
+                poll_s=0.04,
+                min_wait_s=0.10,
+                after_ts=t_retry,
+            )
+            return ev2 == "moved", post_scr
+        return False, post_scr
+
     def _drag(self, x1, y1, x2, y2, duration_ms=DRAG_DURATION_MS):
         # Binary scrcpy control drags include built-in grab/drop pauses at 60Hz,
         # so standard drags run crisply (~360ms, or ~340ms in 1v1 so fast drags
@@ -579,7 +673,12 @@ class BoardManager:
             return actions
 
         self._fast_1v1 = getattr(state, "_alive_count", None) == 2
-        deadline = time.time() + budget
+        eff_budget = float(budget)
+        if hasattr(self.reader, "deploy_time_ratio"):
+            tr_opt = self.reader.deploy_time_ratio(screen)
+            if isinstance(tr_opt, (int, float)) and 0.0 < tr_opt < 0.35:
+                eff_budget = max(1.8, min(eff_budget, eff_budget * (float(tr_opt) / 0.35)))
+        deadline = time.time() + eff_budget
         board_units = self.reader.board_units(screen)
         bench_units = self.reader.bench_units_detected(screen)
         logger.info(
@@ -1453,68 +1552,79 @@ class BoardManager:
                     )
                     gx, gy = self._bench_grab_point(bu)
                     tx, ty = self._hex_drop_point(fu)
-                    self._drag(gx, gy, tx, ty)
-                    if state.copies.get(b_name, 0) <= 1:
-                        for old_p in [p for p, nm in state.board_map.items() if nm == b_name and p != (fu.row, fu.col)]:
-                            state.board_map.pop(old_p, None)
-                    state.board_map[(fu.row, fu.col)] = b_name
-                    bench_name_cache.pop(bu.slot_idx, None)
-                    actions["value_swaps"] += 1
-                    if is_dup:
-                        # If the primary copy is ALREADY 3*, cash out this excess
-                        # duplicate for elixir; if only 2* (waiting for 3*), KEEP
-                        # the 1* safely on the bench (never mark pending_sell)!
-                        if primary_star >= 3 or state.copies.get(f_name, 0) >= 4:
-                            state.excess_sell_bench.add(f_name)
-                    elif true_f_star == 1 and not state.is_protected(f_name):
-                        state.pending_sell.add(f_name)
-                    # IMMEDIATE safety pull-back: if a ranged carry (`magic_archer`,
-                    # `firecracker`, `executioner`, ...) just replaced a frontline
-                    # unit (row 0-1), move it to a safe backline hex right now
-                    # instead of risking Step 4 running out of budget!
-                    if troop_role(b_name) == "back" and fu.row is not None and fu.row <= 1:
-                        safe_dest = self._best_empty_hex(
-                            "back", occupied_hexes, scout_intel=state.scout_intel
+                    swap_ok, post_v = self._verified_drag(
+                        gx, gy, tx, ty, pre_screen=screen, deadline=deadline
+                    )
+                    if post_v is not None:
+                        screen = post_v
+                    if not swap_ok:
+                        logger.warning(
+                            f"[BOARD] value swap unconfirmed for {b_name} bench[{bu.slot_idx}] "
+                            f"-> hex({fu.row},{fu.col}); keeping board_map intact"
                         )
-                        if safe_dest is not None and safe_dest[0] > fu.row:
-                            dr, dc, dx, dy = safe_dest
-                            rx, ry = PLAYER_HEX_ROWS[fu.row][fu.col]
-                            logger.info(
-                                f"[BOARD] immediate pull-back ranged {b_name} "
-                                f"({fu.row},{fu.col}) -> back ({dr},{dc})"
+                        bench_name_cache.pop(bu.slot_idx, None)
+                    else:
+                        if state.copies.get(b_name, 0) <= 1:
+                            for old_p in [p for p, nm in state.board_map.items() if nm == b_name and p != (fu.row, fu.col)]:
+                                state.board_map.pop(old_p, None)
+                        state.board_map[(fu.row, fu.col)] = b_name
+                        bench_name_cache.pop(bu.slot_idx, None)
+                        actions["value_swaps"] += 1
+                        if is_dup:
+                            # If the primary copy is ALREADY 3*, cash out this excess
+                            # duplicate for elixir; if only 2* (waiting for 3*), KEEP
+                            # the 1* safely on the bench (never mark pending_sell)!
+                            if primary_star >= 3 or state.copies.get(f_name, 0) >= 4:
+                                state.excess_sell_bench.add(f_name)
+                        elif true_f_star == 1 and not state.is_protected(f_name):
+                            state.pending_sell.add(f_name)
+                        # IMMEDIATE safety pull-back: if a ranged carry (`magic_archer`,
+                        # `firecracker`, `executioner`, ...) just replaced a frontline
+                        # unit (row 0-1), move it to a safe backline hex right now
+                        # instead of risking Step 4 running out of budget!
+                        if troop_role(b_name) == "back" and fu.row is not None and fu.row <= 1:
+                            safe_dest = self._best_empty_hex(
+                                "back", occupied_hexes, scout_intel=state.scout_intel
                             )
-                            self._drag(rx, ry, dx, dy)
-                            occupied_hexes.discard((fu.row, fu.col))
-                            occupied_hexes.add((dr, dc))
-                            state.board_map.pop((fu.row, fu.col), None)
-                            state.board_map[(dr, dc)] = b_name
-                            board_units = [
-                                replace(u, row=dr, col=dc, x=dx, y=dy) if u is fu else u
-                                for u in board_units
-                            ]
-                            actions["repositions"] += 1
-                        else:
-                            # No empty back hex: swap directly with a backline tank/mid!
-                            swap_back = next(
-                                (
-                                    (r, c, nm)
-                                    for (r, c), nm in state.board_map.items()
-                                    if r >= 2 and troop_role(nm) in ("front", "mid")
-                                ),
-                                None,
-                            )
-                            if swap_back is not None:
-                                br, bc, b_nm = swap_back
+                            if safe_dest is not None and safe_dest[0] > fu.row:
+                                dr, dc, dx, dy = safe_dest
                                 rx, ry = PLAYER_HEX_ROWS[fu.row][fu.col]
-                                tx2, ty2 = PLAYER_HEX_ROWS[br][bc]
                                 logger.info(
-                                    f"[BOARD] immediate role swap: {b_name} ({fu.row},{fu.col}) "
-                                    f"<-> {b_nm} ({br},{bc})"
+                                    f"[BOARD] immediate pull-back ranged {b_name} "
+                                    f"({fu.row},{fu.col}) -> back ({dr},{dc})"
                                 )
-                                self._drag(rx, ry, tx2, ty2)
-                                state.board_map[(fu.row, fu.col)] = b_nm
-                                state.board_map[(br, bc)] = b_name
+                                self._drag(rx, ry, dx, dy)
+                                occupied_hexes.discard((fu.row, fu.col))
+                                occupied_hexes.add((dr, dc))
+                                state.board_map.pop((fu.row, fu.col), None)
+                                state.board_map[(dr, dc)] = b_name
+                                board_units = [
+                                    replace(u, row=dr, col=dc, x=dx, y=dy) if u is fu else u
+                                    for u in board_units
+                                ]
                                 actions["repositions"] += 1
+                            else:
+                                # No empty back hex: swap directly with a backline tank/mid!
+                                swap_back = next(
+                                    (
+                                        (r, c, nm)
+                                        for (r, c), nm in state.board_map.items()
+                                        if r >= 2 and troop_role(nm) in ("front", "mid")
+                                    ),
+                                    None,
+                                )
+                                if swap_back is not None:
+                                    br, bc, b_nm = swap_back
+                                    rx, ry = PLAYER_HEX_ROWS[fu.row][fu.col]
+                                    tx2, ty2 = PLAYER_HEX_ROWS[br][bc]
+                                    logger.info(
+                                        f"[BOARD] immediate role swap: {b_name} ({fu.row},{fu.col}) "
+                                        f"<-> {b_nm} ({br},{bc})"
+                                    )
+                                    self._drag(rx, ry, tx2, ty2)
+                                    state.board_map[(fu.row, fu.col)] = b_nm
+                                    state.board_map[(br, bc)] = b_name
+                                    actions["repositions"] += 1
 
         # --- Step 4: Screen-truth 0-tap resync + Frontline / Mid / Backline positioning audit ---
         if state.pivoted and board_units and time.time() < deadline - 0.4:
@@ -1874,6 +1984,7 @@ class BoardManager:
         out_objs.sort(key=lambda x: (x[0].row if x[0].row is not None else 1, x[2]))
 
         swaps_done = 0
+        cur_ms_screen = screen
         for (bu, b_name, b_star), (fu, f_name, f_star, is_dup, is_pending, _) in zip(in_objs, out_objs):
             if time.time() >= deadline - 0.3:
                 break
@@ -1886,19 +1997,22 @@ class BoardManager:
             gx, gy = self._bench_grab_point(bu)
             tx, ty = self._hex_drop_point(fu)
             is_last_swap = (swaps_done + 1 == len(in_objs))
+            swap_ok = True
             if (
                 is_last_swap
                 and self.async_runner is not None
                 and not (troop_role(b_name) == "back" and fu.row is not None and fu.row <= 1)
             ):
-                # Overlap PlacementSolver computation with the final drag animation!
+                # Overlap PlacementSolver computation with the final verified drag animation!
                 post_map = dict(state.board_map)
                 post_map[(fu.row, fu.col)] = b_name
                 post_stars = {nm: state.star(nm) for nm in post_map.values()}
                 post_intel = state.scout_intel
                 cache_key = tuple(sorted(post_map.items()))
-                _, pref_plan = self.async_runner.run_overlapped(
-                    lambda gx=gx, gy=gy, tx=tx, ty=ty: self._drag(gx, gy, tx, ty),
+                (swap_ok, post_ms), pref_plan = self.async_runner.run_overlapped(
+                    lambda gx=gx, gy=gy, tx=tx, ty=ty, ps=cur_ms_screen: self._verified_drag(
+                        gx, gy, tx, ty, pre_screen=ps, deadline=deadline
+                    ),
                     lambda: solve_placement_sim(
                         list(post_map.values()),
                         stars=post_stars,
@@ -1907,9 +2021,23 @@ class BoardManager:
                         max_moves=MAX_REPOSITIONS_PER_ROUND,
                     ),
                 )
-                self._prefetched_placement = (cache_key, pref_plan)
+                if post_ms is not None:
+                    cur_ms_screen = post_ms
+                if swap_ok:
+                    self._prefetched_placement = (cache_key, pref_plan)
             else:
-                self._drag(gx, gy, tx, ty)
+                swap_ok, post_ms = self._verified_drag(
+                    gx, gy, tx, ty, pre_screen=cur_ms_screen, deadline=deadline
+                )
+                if post_ms is not None:
+                    cur_ms_screen = post_ms
+            if not swap_ok:
+                logger.warning(
+                    f"[BOARD] surrogate multi-swap unconfirmed for {b_name} bench[{bu.slot_idx}] "
+                    f"-> hex({fu.row},{fu.col}); skipping map mutation"
+                )
+                bench_name_cache.pop(bu.slot_idx, None)
+                continue
             state.board_map[(fu.row, fu.col)] = b_name
             used_board_hexes.add((fu.row, fu.col))
             used_bench_slots.add(bu.slot_idx)
@@ -2200,6 +2328,22 @@ class BoardManager:
                 and self._prefetched_placement[0] == pref_key
             ):
                 plan = self._prefetched_placement[1]
+            elif getattr(state, "_alive_count", None) == 2 and (state.scout_intel or {}).get("enemy_units"):
+                plan = solve_placement_nash_1v1(
+                    list(mapped_board.values()),
+                    stars=stars,
+                    scout_intel=state.scout_intel,
+                    current_map=mapped_board,
+                    max_moves=MAX_REPOSITIONS_PER_ROUND - moves_done,
+                    our_extra_traits=getattr(state, "extra_traits", None),
+                    our_ruler=getattr(state, "ruler_id", "royale_king") or "royale_king",
+                    our_rounds_lost=int(getattr(state, "loss_bonuses", 0)),
+                    match_modifier=str(getattr(state, "modifier", None) or "none"),
+                    lobby_hps=getattr(state, "_all_hps", None),
+                    self_idx=int(getattr(state, "_self_slot", 0)),
+                    round_num=int(state.round_num),
+                    rng_seed=int(state.round_num) * 31 + len(mapped_board),
+                )
             else:
                 plan = solve_placement_sim(
                     list(mapped_board.values()),
@@ -2213,7 +2357,11 @@ class BoardManager:
                 if plan["current_score"] is not None
                 else 0.0
             )
-            min_gain = 1.0 if plan.get("mode") == "micro_sim_2d" else 6.0
+            min_gain = (
+                0.75
+                if str(plan.get("mode", "")).startswith("nash_1v1")
+                else (1.0 if plan.get("mode") == "micro_sim_2d" else 6.0)
+            )
             if gain >= min_gain and plan["swaps"]:
                 for (sr, sc), (dr, dc) in plan["swaps"]:
                     if moves_done >= MAX_REPOSITIONS_PER_ROUND or time.time() >= deadline:
@@ -2231,7 +2379,25 @@ class BoardManager:
                         f"[BOARD] solver {plan['strategy']} (+{gain:.1f}): "
                         f"{src_name} ({sr},{sc}) <-> {dst_name or 'empty'} ({dr},{dc})"
                     )
-                    self._drag(sx, sy, dx, dy)
+                    pre_pos_scr = (
+                        self.adb.screenshot()
+                        if (is_fast_transport(self.adb) and hasattr(self.adb, "screenshot"))
+                        else None
+                    )
+                    moved_ok, _ = self._verified_drag(
+                        sx,
+                        sy,
+                        dx,
+                        dy,
+                        pre_screen=pre_pos_scr,
+                        retry_on_fail=False,
+                        deadline=deadline,
+                    )
+                    if not moved_ok:
+                        logger.info(
+                            f"[BOARD] solver move unconfirmed for {src_name} ({sr},{sc}) -> ({dr},{dc}); keeping board_map"
+                        )
+                        continue
                     if dst_name is not None:
                         state.board_map[(sr, sc)] = dst_name
                         state.board_map[(dr, dc)] = src_name

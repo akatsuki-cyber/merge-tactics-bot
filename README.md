@@ -1,71 +1,88 @@
 # Merge Tactics Bot & Control Dashboard
 
-> **Bot autonome pour *Clash Royale : Merge Tactics* (Saison 12, Roi Royal)** + **Dashboard Desktop Windows natif (`v1.0.0`, Tauri v2)**.
-> *Note honnête* : le **Dashboard v1.0.0** (Mode Joueur grand public + Mode Développeur sécurisé) est fonctionnel et distribuable en `.exe` ; le **moteur de jeu live** (UI espagnole `900×1600` via USB/ADB + `scrcpy`) reste en optimisation continue pour réduire l'écart simulation → terrain.
+> **Autonomous AI Engine & Native Windows Dashboard for *Clash Royale: Merge Tactics* (Season 12)**
+> *Status*: Active R&D (**Stockfish P0–P4 implemented** — Rust/Python 2D Hex simulator, ONNX 0-tap vision, 2D Set-Transformer combat surrogate, Tournament Value Net $V_\phi(s)$, depth 2–3 Bellman Expectimax, Markovian ICM & Nash 1v1 counter-placement). Live Android execution (`900×1600` Spanish UI via USB/ADB + `scrcpy`) is still evolving; the simulator, AI modules, and test suite run **100 % headless** on Windows/Linux/macOS.
 
-![Dashboard](https://img.shields.io/badge/Dashboard-Tauri%20v2%20%7C%20v1.0.0-38BDF8.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
-![ONNX](https://img.shields.io/badge/Vision-ONNX%200--tap-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-280%2F280-brightgreen.svg)
+![Rust](https://img.shields.io/badge/FastFight-Rust%202D%20Hex-orange.svg)
+![ONNX](https://img.shields.io/badge/Vision%20%26%20Spatial-ONNX-purple.svg)
+![Dashboard](https://img.shields.io/badge/Dashboard-Tauri%20v2-38BDF8.svg)
+![Tests](https://img.shields.io/badge/Tests-320%2B%20passing-brightgreen.svg)
+
+**New contributor?** Start with **[`CONTRIBUTING.md`](CONTRIBUTING.md)** (no Android device needed) · See **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** & **[`CHANGELOG.md`](CHANGELOG.md)**.
 
 ---
 
-## Démarrage rapide
+## Quick Start
 
-### Option A — Mode Joueur (Dashboard Windows `.exe`, recommandé)
-1. Télécharge `merge-tactics-dashboard.exe` depuis les artifacts/Releases GitHub (compilé automatiquement par [`.github/workflows/build-tauri-exe.yml`](.github/workflows/build-tauri-exe.yml)) et place-le dans le dossier du projet.
-2. Branche ta tablette / ton téléphone Android en **USB** (débogage USB activé) avec *Clash Royale* ouvert en **espagnol** sur l'accueil *Merge Tactics* (bouton **Batalla** visible).
-3. Double-clique sur `merge-tactics-dashboard.exe` :
-   - Choisis exactement le nombre de parties (`1..999` ou `Non-stop`).
-   - Clique sur **Lancer** (tu peux **Mettre en pause**, **Reprendre**, **Arrêter** ou **Restaurer l'écran** en 1 clic).
-   - Appuie sur **`Ctrl+Shift+D`** (ou clique sur **`Mode Dev`**) pour ouvrir le Mode Développeur protégé par mot de passe (Console live, Statistiques, Historique Bugs en synchro live, Paramètres).
-
-Guide complet : **[`docs/DASHBOARD_GUIDE.md`](docs/DASHBOARD_GUIDE.md)**.
-
-### Option B — Ligne de commande / Développeur (Windows PowerShell)
-```powershell
-# 1. Installer les dépendances Python dans .venv
+### 1. Developer / Contributor Setup (Headless — No Device Required)
+```bash
 pip install -r requirements.txt
-
-# 2. Lancer une session bornée sur tablette (force 900x1600 puis restaure l'écran)
-.\.venv\Scripts\python.exe run_tablet.py --matches 5
-
-# 3. Suite complète de vérifications & tests
-.\.venv\Scripts\python.exe -m compileall -q bot.py run_tablet.py config core sim ml tests utils
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
-
-# 4. Auto-audit des 5 derniers matchs + synchro automatique du registre de bugs
-.\.venv\Scripts\python.exe utils\auto_audit.py --last 5 --sync-bugs
+python -m compileall -q bot.py run_tablet.py config core sim ml tests utils
+python -m unittest discover -s tests -p "test_*.py"
 ```
 
-*(Des raccourcis Windows `.bat` prêts à l'emploi sont rangés dans [`scripts/`](scripts/).)*
+Optional native Rust 2D Hex combat engine (`sim_fastfight/`):
+```bash
+cd sim_fastfight && cargo test --release && cargo build --release
+./target/release/fastfight --bench 5000
+```
+*(Or download `fastfight.exe` from the [`Build FastFight Rust Engine`](.github/workflows/build-fastfight.yml) GitHub Actions artifact and place it in `sim/bin/fastfight.exe`. Without the binary, `sim/fastfight_bridge.py` falls back automatically to the 1:1 Python engine `sim/combat_2d.py`.)*
+
+### 2. Offline Video Replay & Shadow Mode (Zero-Risk Live Vision Testing)
+```bash
+# Replay any recorded gameplay MP4 through the live ONNX/OpenCV vision stack
+python utils/audit_video.py logs/recordings/session_example.mp4
+
+# Run against a connected device in read-only mode (0 taps, 0 swipes)
+python bot.py --observe
+```
+
+### 3. Live Android Run (Windows Dashboard `.exe` or CLI)
+- **Windows GUI (recommended for end users)**: download `merge-tactics-dashboard.exe` from [`build-tauri-exe.yml`](.github/workflows/build-tauri-exe.yml) — see **[`docs/DASHBOARD_GUIDE.md`](docs/DASHBOARD_GUIDE.md)**.
+- **CLI (PowerShell)**:
+  ```powershell
+  .\.venv\Scripts\python.exe run_tablet.py --matches 5
+  .\.venv\Scripts\python.exe utils\auto_audit.py --last 5 --sync-bugs
+  ```
+*(Ready-to-use Windows `.bat` shortcuts live in [`scripts/`](scripts/).)*
 
 ---
 
-## Organisation du projet
+## Repository Structure
 
 ```text
-├── dashboard-tauri/   # Application desktop Windows v1.0.0 (Tauri v2 + React/TS/Tailwind + Rust)
-├── bot.py             # Boucle principale (phases, orbes, quêtes, .pause/.stop, [PROGRESS])
-├── run_tablet.py      # Lanceur tablette USB (900×1600 -> restauration garantie wm size reset)
-├── core/              # IA (Expectimax, TurnSearch, Surrogate, ICM), Vision ONNX/OpenCV, FlightRecorder
-├── config/            # Données Saison 12, traits, quêtes, modificateurs, géométrie 900×1600
-├── data/              # Registre structuré des bugs (`bugs_registry.json`) synchronisé en direct
-├── docs/              # Documentation (`DASHBOARD_GUIDE.md`, `ARCHITECTURE.md`)
-├── scripts/           # Raccourcis Windows (.bat) : lancement, tests, stats, auto-audit, reset écran
-├── sim/               # Simulateur 4 joueurs & benchmarks hors-échantillon (`tournament_lab.py`)
-├── ml/ & models/      # Entraînement & modèles (`combat_surrogate.npz`, ONNX)
-├── utils/             # Auto-audit (`auto_audit.py`), statistiques (`stats_report.py`), outils calibration
-└── tests/             # 36 suites de tests unitaires (`unittest`)
+├── bot.py                  # Main live loop (phases, orbs, quests, --observe, .pause/.stop)
+├── run_tablet.py           # USB tablet wrapper (forces 900×1600 + guaranteed wm size reset)
+├── core/                   # AI Brain, 0-tap ONNX Vision, Transactional Board Execution
+│   ├── expectimax_planner.py   # Turn planner (Bellman stopping + Markovian ICM + surrogate)
+│   ├── bellman_search.py       # Depth 2–3 Expectimax & Bellman optimal stopping on V_phi(s)
+│   ├── tournament_value_net.py # Tournament Value Network V_phi(s) -> (P(#1)..P(#4)) (2 µs)
+│   ├── spatial_surrogate.py    # 2D Set-Transformer ONNX combat surrogate (0.48 ms, 15-bin dmg)
+│   ├── icm.py                  # Markovian 4-player ICM (Ghost Rounds + negative HP overflow)
+│   ├── pool_tracker.py         # Shared hypergeometric + Bayesian pool & exact chance buckets
+│   ├── placement_solver.py     # 2D micro-sim + Regret-Matching+ Nash 1v1 counter-placement
+│   ├── board_manager.py        # Transactional drags (_verified_drag), swaps, auto-equip
+│   ├── board_state.py / yolo_vision.py / state_grounding.py  # Hybrid ONNX/OpenCV perception
+│   └── flight_recorder.py / scrcpy_controller.py / adb_controller.py
+├── sim/                    # 4-player tournament lab (`tournament_lab.py`), 2D Hex (`combat_2d.py`), Rust bridge
+├── sim_fastfight/          # Native Rust 2D Hex combat engine (dt=0.1s, 12 traits, 12 items, NDJSON daemon)
+├── ml/ & models/           # Training pipelines & exported ONNX/NumPy models
+├── config/                 # Season 12 troops, traits, quests, modifiers, rulers, 900×1600 layout
+├── dashboard-tauri/        # Native Windows desktop app (Tauri v2 + React/TS/Tailwind + Rust IPC)
+├── data/                   # Live-synced bug registry (`bugs_registry.json`) & meta research notes
+├── utils/                  # `auto_audit.py`, `audit_video.py`, `calibrate_lab.py`, `stats_report.py`
+├── docs/                   # `ARCHITECTURE.md`, `DASHBOARD_GUIDE.md`
+├── scripts/                # Windows `.bat` shortcuts
+└── tests/                  # 40+ unit & regression test suites (`unittest`)
 ```
-
-Architecture détaillée : **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)**.
 
 ---
 
-## Points techniques clés
+## Core Technical Highlights
 
-- **Transport & Vision** : flux H.264 `scrcpy` + contrôle binaire bas niveau (fallback ADB), perception hybride **ONNX 0-tap** (29 classes + YOLO) et détection 1★–4★ / Ghost Round / modificateurs Saison 12.
-- **Décision & Simulation** : `ExpectimaxPlanner` + surrogate neuronal pur NumPy (`91,46 %` holdout W/L) + `PoolTracker` hypergéométrique + ICM 4 joueurs + solveur de placement 2D.
-- **Observabilité & Qualité** : `FlightRecorder` asynchrone (keyframes JPEG annotées + `events.jsonl`), `auto_audit.py` à 10 invariants P0–P2 synchronisé en direct avec l'onglet **Historique Bugs** du dashboard sans jamais recompiler l'`.exe`.
-- **Sécurité & Confidentialité** : fonctionnement 100 % local, aucune base SQL, hash PBKDF2-HMAC-SHA256 (`100 000` itérations) + anti brute-force pour le Mode Développeur, aucun secret ni fichier personnel suivi dans Git (voir `.gitignore`).
+- **Vision & Execution (P0 + P1)**: `ShopCardClassifier` ONNX (`100 %` SIFT agreement, `2.8×` faster), 3-zone + OOD `_background` `UnitCropClassifier`, `_verified_drag` pixel-delta confirmation, `fast_sell` swipe profile, `scrcpy` H.264 auto-reconnect, `--observe` shadow mode & `audit_video.py`.
+- **Unified 2D Hex Simulation (P2)**: `8×5` staggered hex arena (`dt = 0.1 s`, `SplitMix64`, all 29 troops + `trait_dummy` + `skeleton`, all 12 traits incl. Goblin elixir, 12 carrier-bound items, 5 rulers) implemented 1:1 in Python (`sim/combat_2d.py`) and native Rust (`sim_fastfight/`).
+- **Neural Evaluation (P3)**: `SpatialCombatSurrogate` Set-Transformer ONNX (`0.48 ms`, `83.83 %` holdout W/L, 15-bin signed damage PMF) + `TournamentValueNet` $V_\phi(s)$ (`2.0 µs`, **`72.0 %` vs `62.3 %`** pure-HP ICM Top-2 accuracy on `8,142` unseen states).
+- **Search & Game Theory (P4)**: Exact Markovian 4-player ICM (`0.43 ms`, Ghost Rounds + negative-HP overflow), Bayesian pool + telescoping chance buckets, depth 2–3 Bellman optimal stopping, and **Regret-Matching+ Nash 1v1** counter-placement (`+9.6 pts` worst-case / `+9.5 pts` mean 2D win rate on 20 unseen adversarial matchups, `duality_gap = 0.00000`).
+- **Privacy & Security**: 100 % local execution, no SQL database, PBKDF2-HMAC-SHA256 (`100,000` iters) Developer Mode lock in `dashboard-tauri/`, zero secrets or personal device files tracked in Git.
