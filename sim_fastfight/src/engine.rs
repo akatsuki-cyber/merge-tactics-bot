@@ -538,7 +538,7 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
             .max_by(|&&a, &&b| {
                 let sa = units[a].max_hp + 6.0 * (units[a].dmg / units[a].hit_speed.max(0.2));
                 let sb = units[b].max_hp + 6.0 * (units[b].dmg / units[b].hit_speed.max(0.2));
-                sa.total_cmp(&sb)
+                sa.total_cmp(&sb).then_with(|| b.cmp(&a))
             })
             .unwrap();
         if troop_spec(&units[cap_idx].name).traits.contains(&"ace") {
@@ -982,6 +982,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                 .max_by(|&a, &b| {
                     dist2d(ux, uy, units[a].x, units[a].y)
                         .total_cmp(&dist2d(ux, uy, units[b].x, units[b].y))
+                        .then_with(|| b.cmp(&a))
                 });
             if let Some(v_idx) = victim_opt {
                 if units[v_idx].tank_shield <= 0.0 && units[v_idx].shield_hits <= 0 {
@@ -1102,7 +1103,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                     continue;
                 }
 
-                let tgt_idx = match pick_target(&units, i) {
+                let tgt_idx = match pick_target(&units[..n_tick], i) {
                     Some(t) => t,
                     None => break,
                 };
@@ -1184,7 +1185,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                         }
                         Ability::SkCleaveSum => {
                             let (ux, uy) = (units[i].x, units[i].y);
-                            let targets: Vec<usize> = (0..units.len())
+                            let targets: Vec<usize> = (0..n_tick)
                                 .filter(|&j| {
                                     units[j].side == enemy_side
                                         && units[j].hp > 0.0
@@ -1200,7 +1201,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                             let (tx, ty) = (units[tgt_idx].x, units[tgt_idx].y);
                             units[i].x = tx;
                             units[i].y = ty;
-                            let targets: Vec<usize> = (0..units.len())
+                            let targets: Vec<usize> = (0..n_tick)
                                 .filter(|&j| {
                                     units[j].side == enemy_side
                                         && units[j].hp > 0.0
@@ -1213,15 +1214,16 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                         }
                         Ability::GmRocket => {
                             let (ux, uy) = (units[i].x, units[i].y);
-                            let far_idx = (0..units.len())
+                            let far_idx = (0..n_tick)
                                 .filter(|&j| units[j].side == enemy_side && units[j].hp > 0.0)
                                 .max_by(|&a, &b| {
                                     dist2d(ux, uy, units[a].x, units[a].y)
                                         .total_cmp(&dist2d(ux, uy, units[b].x, units[b].y))
+                                        .then_with(|| b.cmp(&a))
                                 })
                                 .unwrap_or(tgt_idx);
                             let (fx, fy) = (units[far_idx].x, units[far_idx].y);
-                            let targets: Vec<usize> = (0..units.len())
+                            let targets: Vec<usize> = (0..n_tick)
                                 .filter(|&j| {
                                     units[j].side == enemy_side
                                         && units[j].hp > 0.0
@@ -1252,7 +1254,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                         }
                         Ability::PekkaSweep => {
                             let (ux, uy) = (units[i].x, units[i].y);
-                            let targets: Vec<usize> = (0..units.len())
+                            let targets: Vec<usize> = (0..n_tick)
                                 .filter(|&j| {
                                     units[j].side == enemy_side
                                         && units[j].hp > 0.0
@@ -1315,7 +1317,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
 
                 if units[i].leg_axe_hits > 0 {
                     units[i].leg_axe_hits -= 1;
-                    let targets: Vec<usize> = (0..units.len())
+                    let targets: Vec<usize> = (0..n_tick)
                         .filter(|&j| {
                             units[j].side == enemy_side
                                 && units[j].hp > 0.0
@@ -1327,7 +1329,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                     }
                 } else if units[i].axe_hits > 0 {
                     units[i].axe_hits -= 1;
-                    let targets: Vec<usize> = (0..units.len())
+                    let targets: Vec<usize> = (0..n_tick)
                         .filter(|&j| {
                             units[j].side == enemy_side
                                 && units[j].hp > 0.0
@@ -1339,7 +1341,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                     }
                 } else if ab == Ability::AqCloak {
                     let rng_lim = units[i].range_hex + 0.5;
-                    let mut in_rng: Vec<(usize, f64)> = (0..units.len())
+                    let mut in_rng: Vec<(usize, f64)> = (0..n_tick)
                         .filter(|&j| units[j].side == enemy_side && units[j].hp > 0.0)
                         .map(|j| (j, dist2d(ux, uy, units[j].x, units[j].y)))
                         .filter(|&(_, d)| d <= rng_lim)
@@ -1360,7 +1362,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                     let ex = tx + (dx / d) * 2.5;
                     let ey = ty + (dy / d) * 2.5;
                     apply_hit(&mut units, i, tgt_idx, hit_dmg, stun_s, &mut kos);
-                    let extra: Vec<usize> = (0..units.len())
+                    let extra: Vec<usize> = (0..n_tick)
                         .filter(|&j| {
                             j != tgt_idx
                                 && units[j].side == enemy_side
@@ -1381,7 +1383,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                         5
                     };
                     apply_hit(&mut units, i, tgt_idx, hit_dmg, stun_s, &mut kos);
-                    let extra: Vec<usize> = (0..units.len())
+                    let extra: Vec<usize> = (0..n_tick)
                         .filter(|&j| {
                             j != tgt_idx
                                 && units[j].side == enemy_side
@@ -1396,12 +1398,12 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                 } else if matches!(ab, Ability::DpCleave | Ability::ValkSpin) {
                     let rad = if ab == Ability::ValkSpin { 1.85 } else { 1.55 };
                     apply_hit(&mut units, i, tgt_idx, hit_dmg, stun_s, &mut kos);
-                    let extra: Vec<usize> = (0..units.len())
+                    let extra: Vec<usize> = (0..n_tick)
                         .filter(|&j| {
                             j != tgt_idx
                                 && units[j].side == enemy_side
                                 && units[j].hp > 0.0
-                                && dist2d(tx, ty, units[j].x, units[j].y) <= rad
+                                && dist2d(ux, uy, units[j].x, units[j].y) <= rad
                         })
                         .collect();
                     for j in extra {
