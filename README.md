@@ -22,6 +22,32 @@ Plug in your Android phone or tablet over USB, pick how many matches you want to
 
 ---
 
+## Dashboard & Laboratory Preview
+
+### 1. Player Mode — Ready in One Click
+Clean home screen with automatic USB detection, exact match-count presets, live Top-2 KPIs, trophy deltas (`+16`, `-1`), and direct access to the Counter-Placement Laboratory.
+
+![Player Mode — Ready](docs/screenshots/01-player-ready.png)
+
+### 2. Live Session Tracking & Controls
+Real-time phase, match progress, elapsed timer, and instant **Pause / Resume / Stop** controls (with guaranteed screen resolution restore).
+
+![Player Mode — Running Live](docs/screenshots/02-player-running.png)
+
+### 3. Counter-Placement Laboratory — Optimal Solution (`38% → 76%`)
+Replays your last lost round on an 8×5 battlefield (enemy in red, your team in blue) and highlights the exact card moves & item transfer that turn a loss into a win.
+
+![Laboratory — Optimal Counter-Placement](docs/screenshots/03-lab-optimal.png)
+
+### 4. Compare Actual vs Optimal & Interactive Sandbox
+Switch back to the **actual lost-round placement** (`38.0%`) or click any card on your 4×5 grid to move/swap it and re-simulate 100 battles instantly (`64.0%`, `+26.0 pts`).
+
+| Actual Lost Round (`38.0%`) | Interactive Sandbox Test (`64.0%`) |
+| :---: | :---: |
+| ![Laboratory — Actual Placement](docs/screenshots/04-lab-actual.png) | ![Laboratory — Interactive Sandbox](docs/screenshots/05-lab-sandbox.png) |
+
+---
+
 ## What You Need Before Starting
 
 1. **A Windows PC** (Windows 10 or 11) with [Python 3.10+](https://www.python.org/downloads/) installed.
