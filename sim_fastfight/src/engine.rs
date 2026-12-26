@@ -1287,7 +1287,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                 if units[i].blaster_hex_bonus > 0.0 {
                     hit_dmg *= 1.0 + units[i].blaster_hex_bonus * dist.max(1.0);
                 }
-                let mut stun_s = 0.0;
+                let mut stun_s: f64 = 0.0;
                 if units[i].leg_lance_ko {
                     units[i].leg_lance_ko = false;
                     hit_dmg = hit_dmg.max(999_999.0);
