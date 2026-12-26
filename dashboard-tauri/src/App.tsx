@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { motion, MotionConfig } from "motion/react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { LogicalSize } from "@tauri-apps/api/dpi";
 import {
   isPermissionGranted,
   requestPermission,
@@ -8,18 +10,28 @@ import {
 import {
   DEFAULT_CONFIG,
   MOCK_LOGS,
+  apiAdbWifiConnect,
+  apiAdbWifiPair,
   apiAddBugEntry,
+  apiCaptureTestFrame,
   apiChangeDevPassword,
   apiCheckPrereqs,
+  apiDismissDirtySession,
   apiExportLogs,
+  apiExportSupportBundle,
   apiGetBotStatus,
   apiGetBugRegistry,
   apiGetDevAuthStatus,
+  apiGetDirtySession,
   apiGetMatchHistory,
+  apiLaunchClashRoyale,
+  apiListDevices,
   apiLockDevMode,
   apiOpenLogsFolder,
   apiPauseBot,
+  apiPickFolderDialog,
   apiReadConfig,
+  apiRecoverDirtySession,
   apiResetTabletScreen,
   apiResumeBot,
   apiRunAutoAudit,
@@ -33,7 +45,9 @@ import {
 } from "./lib/tauri";
 import { SPRING_SHEET } from "./lib/motion";
 import { playCue } from "./lib/sound";
+import { getStrings } from "./lib/i18n";
 import type {
+  AppLanguage,
   AuditReport,
   BotConfig,
   BotProgressPayload,
@@ -42,15 +56,21 @@ import type {
   BugStatus,
   BusyAction,
   DevAuthStatus,
+  DeviceInfo,
+  DirtySession,
   LogEntry,
   MatchRecord,
   NavTab,
   NewBugInput,
   PrereqItem,
+  RulerId,
+  ThemeMode,
 } from "./lib/types";
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { DevAuthModal } from "./components/DevAuthModal";
+import { OnboardingModal } from "./components/OnboardingModal";
+import { FocusPillView } from "./components/FocusPillView";
 import { ToastBar, type ToastNotice } from "./components/ToastBar";
 import { PlayerView } from "./views/PlayerView";
 import { OverviewView } from "./views/OverviewView";
@@ -70,11 +90,15 @@ const TAB_BY_KEY: Record<string, NavTab> = {
   "5": "settings",
 };
 
+const THEME_ORDER: ThemeMode[] = ["dark", "light", "system"];
+const LANG_ORDER: AppLanguage[] = ["fr", "en", "es"];
+
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
-  // Always start in public Player Mode; Developer Mode requires password unlock per session
   const [devMode, setDevMode] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
+  const [focusPill, setFocusPill] = useState<boolean>(false);
   const [authStatus, setAuthStatus] = useState<DevAuthStatus | null>(null);
   const [status, setStatus] = useState<BotStatusPayload>({
     state: "stopped",
@@ -85,6 +109,8 @@ export function App() {
   const [progress, setProgress] = useState<BotProgressPayload | null>(null);
   const [config, setConfig] = useState<BotConfig>(DEFAULT_CONFIG);
   const [prereqs, setPrereqs] = useState<PrereqItem[]>([]);
+  const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [dirtySession, setDirtySession] = useState<DirtySession | null>(null);
   const [history, setHistory] = useState<MatchRecord[]>([]);
   const [bugRegistry, setBugRegistry] = useState<BugRegistryPayload>({
     updated_at: "",
@@ -97,19 +123,40 @@ export function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
+  const t = getStrings(config.language);
+
+  // Apply Dark / Light / System Windows theme live
+  useEffect(() => {
+    const root = document.documentElement;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const effectiveDark =
+        config.theme === "dark" || (config.theme === "system" && mq.matches);
+      root.classList.toggle("dark", effectiveDark);
+      root.classList.toggle("light", !effectiveDark);
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [config.theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = config.language;
+  }, [config.language]);
+
   const showToast = useCallback(
     (kind: ToastNotice["kind"], text: string, action?: ToastNotice["action"]) => {
       const id = Date.now() + Math.floor(Math.random() * 1000);
       setToasts((prev) => [...prev.slice(-2), { id, kind, text, action }]);
       window.setTimeout(() => {
-        setToasts((cur) => cur.filter((t) => t.id !== id));
+        setToasts((cur) => cur.filter((item) => item.id !== id));
       }, action ? 5500 : 4200);
     },
     []
   );
 
   const dismissToast = useCallback((id: number) => {
-    setToasts((cur) => cur.filter((t) => t.id !== id));
+    setToasts((cur) => cur.filter((item) => item.id !== id));
   }, []);
 
   const notifyWindows = useCallback(async (title: string, body: string) => {
@@ -130,7 +177,9 @@ export function App() {
 
   const refreshPrereqs = useCallback(async () => {
     try {
-      setPrereqs(await apiCheckPrereqs());
+      const [pr, devs] = await Promise.all([apiCheckPrereqs(), apiListDevices()]);
+      setPrereqs(pr);
+      setDevices(devs);
     } catch (e) {
       setErrorBanner(String(e));
     }
@@ -138,7 +187,7 @@ export function App() {
 
   const refreshHistory = useCallback(async () => {
     try {
-      setHistory(await apiGetMatchHistory(30));
+      setHistory(await apiGetMatchHistory(200));
     } catch {
       // Keep current history
     }
@@ -163,21 +212,25 @@ export function App() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [st, cfg, pr, hist, bugs, auth] = await Promise.all([
+      const [st, cfg, pr, devs, hist, bugs, auth, dirty] = await Promise.all([
         apiGetBotStatus(),
         apiReadConfig(),
         apiCheckPrereqs(),
-        apiGetMatchHistory(30),
+        apiListDevices(),
+        apiGetMatchHistory(200),
         apiGetBugRegistry(),
         apiGetDevAuthStatus(),
+        apiGetDirtySession(),
       ]);
       if (!active) return;
       setStatus(st);
       setConfig(cfg);
       setPrereqs(pr);
+      setDevices(devs);
       setHistory(hist);
       setBugRegistry(bugs);
       setAuthStatus(auth);
+      setDirtySession(dirty);
       setDevMode(Boolean(auth.unlocked));
     })();
     return () => {
@@ -185,17 +238,16 @@ export function App() {
     };
   }, []);
 
-  // Silent background USB/ADB auto-detection every 5s while idle in the desktop app
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    if (status.state === "running" || status.state === "paused") return;
-    const id = window.setInterval(() => {
-      apiCheckPrereqs()
-        .then(setPrereqs)
-        .catch(() => {});
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [status.state]);
+  const persistPatch = useCallback(
+    (patch: Partial<BotConfig>) => {
+      setConfig((prev) => {
+        const next = { ...prev, ...patch, dev_mode: false };
+        apiSaveConfig(next).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
 
   const handleToggleDevMode = useCallback(() => {
     if (devMode) {
@@ -209,7 +261,7 @@ export function App() {
     }
   }, [devMode, refreshAuthStatus, showToast]);
 
-  // Global keyboard shortcuts: Ctrl+Shift+D (Dev Mode) + Ctrl+1..5 (Dev tabs)
+  // Global keyboard shortcuts inside window: Ctrl+Shift+D + Ctrl+1..5
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
@@ -250,7 +302,7 @@ export function App() {
         });
       },
       onMatch: (rec) => {
-        setHistory((prev) => [rec, ...prev].slice(0, 50));
+        setHistory((prev) => [rec, ...prev].slice(0, 200));
       },
       onError: (msg) => {
         setErrorBanner(msg);
@@ -262,6 +314,12 @@ export function App() {
       onBugsUpdated: (reg) => {
         setBugRegistry(reg);
       },
+      onPrereqsUpdated: (items) => {
+        setPrereqs(items);
+      },
+      onDevicesUpdated: (devs) => {
+        setDevices(devs);
+      },
     }).then((un) => {
       cleanup = un;
     });
@@ -269,6 +327,35 @@ export function App() {
       if (cleanup) cleanup();
     };
   }, [config.notify_on_error, notifyWindows, refreshHistory, showToast]);
+
+  // Toggle compact always-on-top Focus Pill Mini-HUD window mode
+  const handleEnterFocusPill = async () => {
+    setFocusPill(true);
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      await win.setMinSize(new LogicalSize(360, 56));
+      await win.setSize(new LogicalSize(430, 62));
+      await win.setResizable(false);
+      await win.setAlwaysOnTop(true);
+    } catch {
+      // Non-fatal in preview/restricted WM
+    }
+  };
+
+  const handleExitFocusPill = async () => {
+    setFocusPill(false);
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      await win.setAlwaysOnTop(false);
+      await win.setResizable(true);
+      await win.setMinSize(new LogicalSize(960, 620));
+      await win.setSize(new LogicalSize(1180, 740));
+    } catch {
+      // Non-fatal
+    }
+  };
 
   const handleStart = async () => {
     setBusyAction("start");
@@ -278,7 +365,7 @@ export function App() {
       setStatus(st);
       setProgress({
         match_current: 1,
-        match_total: config.default_matches,
+        match_total: config.overnight_mode ? 0 : config.default_matches,
         round: 0,
         phase: "starting",
         hp: null,
@@ -330,8 +417,71 @@ export function App() {
     setBusyAction("reset");
     try {
       const msg = await apiResetTabletScreen();
+      setDirtySession(null);
       playCue("commit");
       showToast("ok", msg);
+    } catch (e) {
+      showToast("error", String(e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRecoverDirty = async () => {
+    setBusyAction("reset");
+    try {
+      const msg = await apiRecoverDirtySession();
+      setDirtySession(null);
+      playCue("commit");
+      showToast("ok", msg);
+    } catch (e) {
+      setDirtySession(null);
+      showToast("error", String(e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDismissDirty = async () => {
+    setDirtySession(null);
+    await apiDismissDirtySession().catch(() => {});
+  };
+
+  const handleSelectDevice = async (serial: string | null) => {
+    const next = { ...config, adb_serial: serial };
+    setConfig(next);
+    try {
+      await apiSaveConfig(next);
+      await refreshPrereqs();
+      showToast(
+        "info",
+        serial ? `Appareil sélectionné : ${serial}` : "Sélection d'appareil automatique."
+      );
+    } catch (e) {
+      showToast("error", String(e));
+    }
+  };
+
+  const handlePickFolder = async (currentPath?: string): Promise<string | null> => {
+    try {
+      return await apiPickFolderDialog(currentPath ?? config.bot_root);
+    } catch (e) {
+      showToast("error", `Sélecteur de dossier indisponible : ${String(e)}`);
+      return null;
+    }
+  };
+
+  const handleExportSupport = async () => {
+    setBusyAction("support");
+    try {
+      const res = await apiExportSupportBundle();
+      try {
+        await navigator.clipboard.writeText(res.summary_text);
+      } catch {
+        // Clipboard optional
+      }
+      playCue("commit");
+      showToast("ok", "Diagnostic anonymisé exporté et résumé copié dans le presse-papiers.");
     } catch (e) {
       showToast("error", String(e));
     } finally {
@@ -377,9 +527,21 @@ export function App() {
 
   const handlePlayerMatchesChange = (n: number) => {
     const clamped = Math.max(0, Math.min(999, Math.trunc(n)));
-    const next = { ...config, default_matches: clamped };
-    setConfig(next);
-    apiSaveConfig(next).catch(() => {});
+    persistPatch({ default_matches: clamped, overnight_mode: false });
+  };
+
+  const handleRulerChange = async (ruler: RulerId) => {
+    persistPatch({ ruler });
+  };
+
+  const handleCycleTheme = () => {
+    const next = THEME_ORDER[(THEME_ORDER.indexOf(config.theme) + 1) % THEME_ORDER.length];
+    persistPatch({ theme: next });
+  };
+
+  const handleCycleLanguage = () => {
+    const next = LANG_ORDER[(LANG_ORDER.indexOf(config.language) + 1) % LANG_ORDER.length];
+    persistPatch({ language: next });
   };
 
   const handleChangeDevPassword = async (curPw: string, newPw: string) => {
@@ -403,6 +565,25 @@ export function App() {
   const openBugCount = bugRegistry.bugs.filter((b) => b.status === "open").length;
   const toTestBugCount = bugRegistry.bugs.filter((b) => b.status === "to_test").length;
   const deviceReady = Boolean(prereqs.find((p) => p.id === "adb")?.ok);
+  const modalActive = authModalOpen || onboardingOpen;
+
+  if (focusPill) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <FocusPillView
+          status={status}
+          progress={progress}
+          busyAction={busyAction}
+          t={t}
+          onStart={handleStart}
+          onPause={handlePause}
+          onResume={handleResume}
+          onStop={handleStop}
+          onExpand={handleExitFocusPill}
+        />
+      </MotionConfig>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -411,11 +592,10 @@ export function App() {
           config.high_contrast ? "high-contrast" : ""
         }`}
       >
-        {/* Background depth layer: subtly pushes back when modal opens (§12 Apple Design) */}
         <motion.div
           animate={{
-            scale: authModalOpen ? 0.985 : 1,
-            opacity: authModalOpen ? 0.72 : 1,
+            scale: modalActive ? 0.985 : 1,
+            opacity: modalActive ? 0.72 : 1,
           }}
           transition={SPRING_SHEET}
           className="flex h-full flex-col overflow-hidden origin-center"
@@ -425,7 +605,13 @@ export function App() {
             botState={status.state}
             startedAtMs={status.started_at_ms}
             progress={progress}
+            theme={config.theme}
+            language={config.language}
+            t={t}
             onToggleDevMode={handleToggleDevMode}
+            onCycleTheme={handleCycleTheme}
+            onCycleLanguage={handleCycleLanguage}
+            onEnterFocusPill={handleEnterFocusPill}
           />
 
           {!devMode ? (
@@ -435,11 +621,22 @@ export function App() {
                 progress={progress}
                 config={config}
                 prereqs={prereqs}
+                devices={devices}
+                dirtySession={dirtySession}
                 history={history}
                 busyAction={busyAction}
                 errorBanner={errorBanner}
+                t={t}
                 onMatchesChange={handlePlayerMatchesChange}
+                onRulerChange={handleRulerChange}
+                onToggleOvernight={(v) => persistPatch({ overnight_mode: v })}
                 onUpdateBotRoot={handleUpdateBotRoot}
+                onPickFolder={handlePickFolder}
+                onSelectDevice={handleSelectDevice}
+                onRecoverDirty={handleRecoverDirty}
+                onDismissDirty={handleDismissDirty}
+                onOpenOnboarding={() => setOnboardingOpen(true)}
+                onExportSupport={handleExportSupport}
                 onStart={handleStart}
                 onPause={handlePause}
                 onResume={handleResume}
@@ -461,6 +658,7 @@ export function App() {
                 openBugCount={openBugCount}
                 toTestBugCount={toTestBugCount}
                 deviceReady={deviceReady}
+                t={t}
                 onPause={handlePause}
                 onResume={handleResume}
                 onStop={handleStop}
@@ -522,7 +720,9 @@ export function App() {
                 {tab === "settings" && (
                   <SettingsView
                     config={config}
+                    devices={devices}
                     authStatus={authStatus}
+                    onPickFolder={handlePickFolder}
                     onSave={handleSaveConfig}
                     onChangePassword={handleChangeDevPassword}
                     onNotify={showToast}
@@ -532,6 +732,25 @@ export function App() {
             </div>
           )}
         </motion.div>
+
+        <OnboardingModal
+          open={onboardingOpen}
+          config={config}
+          devices={devices}
+          onClose={() => setOnboardingOpen(false)}
+          onRefreshDevices={refreshPrereqs}
+          onSelectDevice={handleSelectDevice}
+          onWifiConnect={apiAdbWifiConnect}
+          onWifiPair={apiAdbWifiPair}
+          onLaunchGame={apiLaunchClashRoyale}
+          onCaptureFrame={apiCaptureTestFrame}
+          onSelectRuler={handleRulerChange}
+          onFinishOnboarding={() => {
+            persistPatch({ onboarding_done: true });
+            setOnboardingOpen(false);
+            showToast("ok", "Configuration appareil enregistrée.");
+          }}
+        />
 
         <DevAuthModal
           open={authModalOpen}

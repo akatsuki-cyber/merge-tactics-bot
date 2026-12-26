@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AuditReport,
   AuthVerifyResult,
@@ -9,10 +10,13 @@ import type {
   BugRegistryPayload,
   BugStatus,
   DevAuthStatus,
+  DeviceInfo,
+  DirtySession,
   LogEntry,
   MatchRecord,
   NewBugInput,
   PrereqItem,
+  SupportBundleResult,
 } from "./types";
 import { FALLBACK_BUG_REGISTRY } from "./bugsFallback";
 
@@ -33,14 +37,35 @@ export const DEFAULT_CONFIG: BotConfig = {
   notify_on_error: true,
   high_contrast: false,
   dev_mode: false,
+  adb_serial: null,
+  theme: "dark",
+  language: "fr",
+  overnight_mode: false,
+  min_battery: 15,
+  max_hours: 6,
+  max_temp_c: 43,
+  minimize_to_tray: true,
+  onboarding_done: false,
 };
 
+export const MOCK_DEVICES: DeviceInfo[] = [
+  {
+    serial: "DEMO-TAB-001",
+    state: "device",
+    model: "Galaxy Tab S9",
+    is_emulator: false,
+    battery_pct: 84,
+    temp_c: 34.0,
+  },
+];
+
 export const MOCK_PREREQS: PrereqItem[] = [
-  { id: "python", label: "Python (.venv)", ok: true, optional: false, detail: "Environnement .venv détecté" },
+  { id: "python", label: "Python (.venv + libs)", ok: true, optional: false, detail: "Environnement .venv prêt (numpy, cv2, av, onnxruntime)" },
   { id: "script", label: "Script bot", ok: true, optional: false, detail: "run_tablet.py présent" },
-  { id: "adb", label: "ADB / Tablette USB", ok: true, optional: false, detail: "Connecté : d5d42253 (aperçu mock)" },
+  { id: "adb", label: "ADB / Appareil Android", ok: true, optional: false, detail: "Connecté : Galaxy Tab S9 [DEMO-TAB-001] (84% · 34°C)" },
   { id: "scrcpy", label: "scrcpy (flux H.264)", ok: true, optional: true, detail: "Actif (contrôle binaire rapide)" },
-  { id: "models", label: "Modèles IA (ONNX + Surrogate)", ok: true, optional: true, detail: "Surrogate: OK · Crop: OK · YOLO: OK" },
+  { id: "fastfight", label: "FastFight 2D Hex (Rust)", ok: true, optional: true, detail: "sim/bin/fastfight.exe actif (~7 400 combats/s)" },
+  { id: "models", label: "Modèles IA Stockfish (P1–P5)", ok: true, optional: true, detail: "6/6 actifs · Spatial:OK · VNet:OK · Policy:OK · Crop:OK · Shop:OK · Surr:OK" },
 ];
 
 export const MOCK_HISTORY: MatchRecord[] = [
@@ -401,7 +426,74 @@ export async function apiCheckPrereqs(): Promise<PrereqItem[]> {
   return invoke<PrereqItem[]>("check_prerequisites");
 }
 
-export async function apiGetMatchHistory(limit = 30): Promise<MatchRecord[]> {
+export async function apiListDevices(): Promise<DeviceInfo[]> {
+  if (!isTauriRuntime()) return MOCK_DEVICES;
+  return invoke<DeviceInfo[]>("list_devices");
+}
+
+export async function apiAdbWifiConnect(address: string): Promise<string> {
+  if (!isTauriRuntime()) return `Connecté en Wi-Fi à ${address} (aperçu)`;
+  return invoke<string>("adb_wifi_connect", { address });
+}
+
+export async function apiAdbWifiPair(address: string, code: string): Promise<string> {
+  if (!isTauriRuntime()) return `Appareil associé sur ${address} (aperçu)`;
+  return invoke<string>("adb_wifi_pair", { address, code });
+}
+
+export async function apiLaunchClashRoyale(): Promise<string> {
+  if (!isTauriRuntime()) return "Clash Royale lancé sur l'appareil (aperçu).";
+  return invoke<string>("launch_clash_royale");
+}
+
+export async function apiCaptureTestFrame(): Promise<string> {
+  if (!isTauriRuntime()) {
+    // Lightweight inline SVG preview for browser mock mode
+    const svg = encodeURIComponent(
+      `<svg xmlns='http://www.w3.org/2000/svg' width='270' height='480' viewBox='0 0 270 480'><rect width='270' height='480' fill='#15171d'/><rect x='20' y='24' width='230' height='432' rx='18' fill='#1e2129' stroke='#32ade6' stroke-opacity='0.5'/><text x='135' y='225' fill='#f5f5f7' font-family='sans-serif' font-size='15' font-weight='bold' text-anchor='middle'>Aperçu Écran Live</text><text x='135' y='252' fill='#989ea9' font-family='sans-serif' font-size='12' text-anchor='middle'>900×1600 · Clash Royale</text></svg>`
+    );
+    return `data:image/svg+xml;utf8,${svg}`;
+  }
+  return invoke<string>("capture_test_frame");
+}
+
+export async function apiExportSupportBundle(): Promise<SupportBundleResult> {
+  if (!isTauriRuntime()) {
+    return {
+      path: "logs/support_bundle_mock/",
+      summary_text: "=== Merge Tactics Control — Diagnostic Anonymisé (aperçu) ===\nVersion: v1.0.0 | Statut: Prêt",
+    };
+  }
+  return invoke<SupportBundleResult>("export_support_bundle");
+}
+
+export async function apiGetDirtySession(): Promise<DirtySession | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<DirtySession | null>("get_dirty_session");
+}
+
+export async function apiRecoverDirtySession(): Promise<string> {
+  if (!isTauriRuntime()) return "Résolution et veille écran restaurées (aperçu).";
+  return invoke<string>("recover_dirty_session");
+}
+
+export async function apiDismissDirtySession(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("dismiss_dirty_session");
+}
+
+export async function apiPickFolderDialog(defaultPath?: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    title: "Sélectionner le dossier du bot (contenant run_tablet.py)",
+    directory: true,
+    multiple: false,
+    defaultPath: defaultPath && defaultPath !== "." ? defaultPath : undefined,
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function apiGetMatchHistory(limit = 200): Promise<MatchRecord[]> {
   if (!isTauriRuntime()) return MOCK_HISTORY;
   const rows = await invoke<MatchRecord[]>("get_match_history", { limit });
   return rows;
@@ -462,6 +554,8 @@ export async function subscribeBotEvents(handlers: {
   onError: (msg: string) => void;
   onProgress?: (p: BotProgressPayload) => void;
   onBugsUpdated?: (reg: BugRegistryPayload) => void;
+  onPrereqsUpdated?: (items: PrereqItem[]) => void;
+  onDevicesUpdated?: (devs: DeviceInfo[]) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) return () => {};
   const unlisteners: UnlistenFn[] = [];
@@ -476,6 +570,14 @@ export async function subscribeBotEvents(handlers: {
   if (handlers.onBugsUpdated) {
     const cb = handlers.onBugsUpdated;
     unlisteners.push(await listen<BugRegistryPayload>("bugs:updated", (e) => cb(e.payload)));
+  }
+  if (handlers.onPrereqsUpdated) {
+    const cb = handlers.onPrereqsUpdated;
+    unlisteners.push(await listen<PrereqItem[]>("prereqs:updated", (e) => cb(e.payload)));
+  }
+  if (handlers.onDevicesUpdated) {
+    const cb = handlers.onDevicesUpdated;
+    unlisteners.push(await listen<DeviceInfo[]>("devices:updated", (e) => cb(e.payload)));
   }
   return () => {
     for (const u of unlisteners) u();

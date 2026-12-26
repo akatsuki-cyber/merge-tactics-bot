@@ -6,6 +6,24 @@ All notable milestones of **Merge Tactics Bot** are recorded here alongside GitH
 
 ---
 
+## [Unreleased] — Dashboard Desktop v1.5 (P0 Reliability + P1 Client-Ready + Stockfish P5 Alignment)
+
+### Added
+- **Native Windows Desktop Ergonomics (`dashboard-tauri/`)**:
+  - Windows System Tray (`tray-icon`) with quick controls (`Ouvrir`, `Pause/Reprendre`, `Arrêter`, `SOS Restaurer l'écran`, `Quitter`), `single-instance` guard, smart minimize-to-tray while a match is running, and global emergency shortcuts (`Ctrl+Alt+P` / `Ctrl+Alt+X`).
+  - **Focus Pill Mini-HUD** (`430×62` always-on-top draggable bar) + **Theme Engine** (`dark` / `light` / `system` Apple Light & Dark) + **Live i18n UI** (`FR` / `EN` / `ES`).
+  - **Devices & Wi-Fi ADB Hub** (`OnboardingModal`): USB/emulator multi-device picker with battery & temperature telemetry, Wi-Fi ADB connect/pair, 1-click Launch Clash Royale, live screen test capture, and all **7 Rulers** (`royale_king`, `spirit_empress`, `barbarian_king`, `elixir_loong`, `goblin_queen`, `dagger_duchess`, `standard`).
+  - **Overnight Mode (`utils/overnight_runner.py` + UI)**: propagates all CLI flags (`--planner`, `--transport`, `--ruler`, `--no-search`, `--no-record`, `--no-collect`), tees live output to stdout + `logs/overnight_bot.log`, honors `logs/.stop`, restores `stay_on_while_plugged_in`, and enforces battery (`≥ 15%`), thermal (`≤ 43°C`) and duration (`≤ 6h`) guardrails.
+  - **1-Click Anonymized Support Bundle (`support_bundle.rs`)**: exports redacted config, `bot_tail.log`, `overnight_tail.log`, `auto_audit.json`, and a Discord-ready summary (Windows usernames & ADB serials masked).
+- **Stockfish P5 Prerequisite Alignment (`prereqs.rs`)**: verifies `onnxruntime`, `sim/bin/fastfight.exe`, and the 6 active P1–P5 models (`spatial_surrogate.onnx`, `tournament_value_net.npz`, `policy_net.npz`, `shop_card_clf.onnx`, `unit_crop_clf.onnx`, `combat_surrogate.npz`).
+
+### Fixed
+- **Live Telemetry (`config/logging_config.py`, `bot_process.rs`)**: switched Python console `StreamHandler` to `sys.stdout` and unified `[PROGRESS]` / `[SUMMARY]` parsing on both `stdout` and `stderr`.
+- **UAC-Safe Persistence & Device Safety (`config_store.rs`, `dev_auth.rs`, `bot_process.rs`, `lib.rs`)**: migrated config & auth storage to `%APPDATA%` (`app_config_dir()`), replaced blocking polling with async `spawn_blocking` + background USB watcher, added `session_dirty.json` crash recovery, propagated `-s <serial>` / `ADB_SERIAL` + `stay_on_while_plugged_in` restore, and added native folder picker (`tauri-plugin-dialog`).
+- **Stats Consistency & Privacy Hygiene**: unified `#4 = -25` trophy delta in `OverviewView`, preserved interrupted matches (`place = 0`) in `stats_reader.rs`, removed personal ADB serial from browser mock data, and removed duplicate `v*` tag trigger from legacy PyInstaller workflow (`build-exe.yml`).
+
+---
+
 ## [0.6.0] — 2026-12-26 — Stockfish P5 (Symmetric Multi-Ruler Self-Play, On-Policy $V_\phi^{(1)}$, PolicyNet $\pi_\theta$ & PSRO League)
 *Author: [@akatsuki-cyber](https://github.com/akatsuki-cyber)*
 

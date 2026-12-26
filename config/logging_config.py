@@ -7,6 +7,7 @@ with one-line per-match summaries written to logs/matches.log.
 import json
 import logging
 import os
+import sys
 import uuid
 from datetime import datetime
 
@@ -28,7 +29,7 @@ def setup_logging():
     root.setLevel(logging.INFO)
 
     if not root.handlers:
-        console = logging.StreamHandler()
+        console = logging.StreamHandler(sys.stdout)
         console.setLevel(logging.INFO)
         console.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
         root.addHandler(console)

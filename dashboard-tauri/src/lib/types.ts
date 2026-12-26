@@ -1,8 +1,34 @@
 export type BotRunState = "stopped" | "running" | "paused" | "error";
 
-export type BusyAction = "start" | "stop" | "pause" | "resume" | "audit" | "reset" | null;
+export type BusyAction =
+  | "start"
+  | "stop"
+  | "pause"
+  | "resume"
+  | "audit"
+  | "reset"
+  | "support"
+  | null;
 
 export type NavTab = "overview" | "console" | "history" | "bugs" | "settings";
+
+export type RulerId =
+  | "royale_king"
+  | "barbarian_king"
+  | "spirit_empress"
+  | "dagger_duchess"
+  | "elixir_loong"
+  | "goblin_queen"
+  | "standard";
+
+export type ThemeMode = "dark" | "light" | "system";
+
+export type AppLanguage = "fr" | "en" | "es";
+
+export interface SupportBundleResult {
+  path: string;
+  summary_text: string;
+}
 
 export type LogLevel = "INFO" | "WARN" | "ERROR" | "DEBUG";
 
@@ -37,6 +63,21 @@ export interface PrereqItem {
   ok: boolean;
   optional: boolean;
   detail: string;
+}
+
+export interface DeviceInfo {
+  serial: string;
+  state: string;
+  model: string;
+  is_emulator: boolean;
+  battery_pct: number | null;
+  temp_c: number | null;
+}
+
+export interface DirtySession {
+  serial: string | null;
+  prev_stayon: string | null;
+  started_at_ms: number;
 }
 
 export interface MatchRecord {
@@ -105,7 +146,7 @@ export interface BotConfig {
   bot_root: string;
   planner: "expectimax" | "search" | "greedy";
   transport: "auto" | "scrcpy" | "adb";
-  ruler: "royale_king";
+  ruler: RulerId;
   default_matches: number;
   record_flight: boolean;
   auto_search: boolean;
@@ -114,6 +155,15 @@ export interface BotConfig {
   notify_on_error: boolean;
   high_contrast: boolean;
   dev_mode: boolean;
+  adb_serial?: string | null;
+  theme: ThemeMode;
+  language: AppLanguage;
+  overnight_mode: boolean;
+  min_battery: number;
+  max_hours: number;
+  max_temp_c: number;
+  minimize_to_tray: boolean;
+  onboarding_done: boolean;
 }
 
 export interface AuditReport {

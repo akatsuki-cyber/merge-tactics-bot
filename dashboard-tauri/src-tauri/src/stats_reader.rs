@@ -40,12 +40,15 @@ pub fn parse_summary_line(line: &str, idx: usize) -> Option<MatchRecord> {
     } else {
         "Live".to_string()
     };
-    let place = extract_after(line, "place=")
+    // Preserve interrupted matches as place=0 instead of silently dropping them
+    let raw_place = extract_after(line, "place=")
         .and_then(|s| s.parse::<u8>().ok())
         .unwrap_or(0);
-    if !(1..=4).contains(&place) {
-        return None;
-    }
+    let place = if (1..=4).contains(&raw_place) {
+        raw_place
+    } else {
+        0
+    };
     let modifier = extract_after(line, "mod=").unwrap_or("none").to_string();
     let duration_s = extract_after(line, "dur=")
         .and_then(|s| s.trim_end_matches('s').parse::<u32>().ok())
@@ -107,7 +110,7 @@ pub fn read_match_history(bot_root: &Path, limit: usize) -> Vec<MatchRecord> {
         .enumerate()
         .filter_map(|(idx, line)| parse_summary_line(line, idx))
         .collect();
-    if records.len() > limit {
+    if limit > 0 && records.len() > limit {
         records = records.split_off(records.len() - limit);
     }
     records.reverse();
