@@ -74,9 +74,10 @@ class OpponentArchetype:
     weights: StrategyWeights
     search_config: object = None
     power_weights: object = None
+    planner_factory: object = None
 
 
-def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS, include_loong=False):
+def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS, include_loong=False, include_goblin_queen=False):
     """Return policy variants for synthetic opponents; none are real-player data."""
     base = (
         OpponentArchetype("mirror_royale_king", "royale_king", baseline_weights),
@@ -135,8 +136,9 @@ def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS, include_loong=False):
             ),
         ),
     )
+    out = base
     if include_loong:
-        return base + (
+        out = out + (
             OpponentArchetype(
                 "elixir_loong_tempo",
                 "elixir_loong",
@@ -148,7 +150,21 @@ def opponent_archetypes(baseline_weights=BASELINE_WEIGHTS, include_loong=False):
                 ),
             ),
         )
-    return base
+    if include_goblin_queen:
+        out = out + (
+            OpponentArchetype(
+                "goblin_queen_swarm",
+                "goblin_queen",
+                replace(
+                    baseline_weights,
+                    rk_loss_rounds=0,
+                    w_goblin_econ=6.0,
+                    mid_game_reserve=1,
+                    max_cycle_buys=6,
+                ),
+            ),
+        )
+    return out
 
 
 def _select_opponents(seed, baseline_weights=BASELINE_WEIGHTS, pool=None):
@@ -1408,7 +1424,7 @@ class SimPlayer:
             self.state.copies[u] = self.units[u]
 
 
-def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
+def _run_deploy_turn(p, pool, q_rng, match_modifier="none", action_callback=None):
     """Execute one full deploy phase for player `p` against the shared pool."""
     mod_rules = get_modifier(match_modifier)
     mod_known = get_modifier(p.state.modifier)
@@ -1428,6 +1444,11 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
             # Official Elixir Loong quests: Win 2 / 3 / 5 rounds
             for tier, win_req in ((1, 2), (2, 3), (3, 5)):
                 if p.rounds_won >= win_req and p.quests_claimed < tier:
+                    p.claim_ruler_quest(tier, pool, q_rng)
+        elif p.ruler_type == "goblin_queen":
+            # Season 12 Goblin Queen quests: merges / KOs with round fallback
+            for tier, merge_req, rnd_fallback in ((1, 3, 3), (2, 10, 5), (3, 20, 7)):
+                if (p.merges_done >= merge_req or p.state.round_num >= rnd_fallback) and p.quests_claimed < tier:
                     p.claim_ruler_quest(tier, pool, q_rng)
         else:
             # Official Spirit Empress quests: 3 / 20 / 45 merges (with round safety fallback)
@@ -1453,6 +1474,8 @@ def _run_deploy_turn(p, pool, q_rng, match_modifier="none"):
             for i, n in enumerate(p.shop)
         ]
         choice, tag = p.planner.choose_action(cards, p.elixir, p.state)
+        if action_callback is not None:
+            action_callback(p, cards, choice, tag, match_modifier)
 
         if choice is None and p.planner.ruler.enable_active_selling:
             wanted = p.planner._wanted_unaffordable_card(cards, p.elixir, p.state)
@@ -1651,10 +1674,16 @@ def play_4player_lobby(
     r4_scout_miscount_prob=0.0,
     round_callback=None,
     pre_deploy_callback=None,
+    candidate_ruler="royale_king",
+    scouting_mode="legacy",
+    use_fastfight=False,
+    action_callback=None,
 ):
     """Simulate a full Season 12 4-player lobby until 1 winner remains."""
     if opponent_mode not in ("mixed", "legacy"):
         raise ValueError("opponent_mode must be 'mixed' or 'legacy'")
+    if scouting_mode not in ("legacy", "fair_symmetric"):
+        raise ValueError("scouting_mode must be 'legacy' or 'fair_symmetric'")
 
     shop_rng = random.Random(_seed_for(seed, 0x510F))
     pairing_rng = random.Random(_seed_for(seed, 0xA1A1))
@@ -1664,13 +1693,19 @@ def play_4player_lobby(
     q_rngs = [random.Random(_seed_for(seed, 0x0E57, i)) for i in range(4)]
     pool = SharedPool(shop_rng)
 
+    cand_rid = (
+        "spirit_empress"
+        if candidate_ruler == "empress"
+        else str(candidate_ruler or "royale_king")
+    )
+    cand_sim_ruler = "empress" if cand_rid == "spirit_empress" else cand_rid
     cand_planner = (
         candidate_planner_factory(candidate_weights)
         if candidate_planner_factory is not None
-        else DeployPlanner(None, None, ruler_id="royale_king", weights=candidate_weights)
+        else DeployPlanner(None, None, ruler_id=cand_rid, weights=candidate_weights)
     )
     candidate = SimPlayer(
-        0, "Candidate_RK", "royale_king",
+        0, f"Candidate_{cand_sim_ruler}", cand_sim_ruler,
         cand_planner,
         quest_scores=quest_scores,
         forced_quests=forced_quests,
@@ -1707,9 +1742,11 @@ def play_4player_lobby(
         legacy_opponents = opponents
 
     def _make_opp_planner(profile):
+        if getattr(profile, "planner_factory", None) is not None:
+            return profile.planner_factory(profile.weights)
         rid = (
             profile.ruler_type
-            if profile.ruler_type in ("royale_king", "barbarian_king", "elixir_loong")
+            if profile.ruler_type in ("royale_king", "barbarian_king", "elixir_loong", "goblin_queen")
             else ("spirit_empress" if profile.ruler_type == "empress" else "standard")
         )
         if profile.search_config is not None:
@@ -1736,13 +1773,22 @@ def play_4player_lobby(
     ]
 
     if match_modifier and match_modifier != "none":
-        candidate.state.modifier = match_modifier if candidate_knows_modifier else None
+        if scouting_mode == "fair_symmetric":
+            for p in players:
+                p.state.modifier = match_modifier
+        else:
+            candidate.state.modifier = match_modifier if candidate_knows_modifier else None
 
     for p in players:
         st = starter_rng.choice(STARTING_TROOPS)
         pool.take(st)
         p.units[st] = 1
         p.shop = pool.draw_shop(p.unlocked_personal)
+
+    fastfight_eng = None
+    if use_fastfight:
+        from sim.fastfight_bridge import get_default_engine
+        fastfight_eng = get_default_engine()
 
     round_num = 1
     while sum(1 for p in players if p.alive) > 1 and round_num <= 14:
@@ -1759,6 +1805,13 @@ def play_4player_lobby(
             ghost = pairing_rng.choice(paired_order[:-1])
             pairings.append((paired_order[-1], ghost, True))
             ghost_seats.add(paired_order[-1].seat)
+
+        # Map each alive seat -> its exact next paired opponent (for fair symmetric scouting)
+        paired_opp = {}
+        for pa, pb, is_gh in pairings:
+            paired_opp[pa.seat] = pb
+            if not is_gh:
+                paired_opp[pb.seat] = pa
 
         for p in alive_players:
             if round_num > 1:
@@ -1777,7 +1830,29 @@ def play_4player_lobby(
 
         for p in alive_players:
             if (
-                p.seat == 0
+                scouting_mode == "fair_symmetric"
+                and hasattr(p.planner, "pool_tracker")
+            ):
+                # Fair P5 symmetric scouting: EVERY seat sees ONLY its next opponent's
+                # deployed field (no hidden bench, no unscouted opponents) + decays stale info!
+                pt = p.planner.pool_tracker
+                pt.update_own(p.state.copies)
+                pt.unlocked_personal = set(p.unlocked_personal)
+                pt.prune_stale_opponents(round_num, max_age=2)
+                for dead_p in players:
+                    if not dead_p.alive and dead_p.seat != p.seat:
+                        pt.eliminate_opponent(dead_p.seat)
+                if scout_pool_from_round is None or round_num >= scout_pool_from_round:
+                    opp_p = paired_opp.get(p.seat)
+                    if opp_p is not None and opp_p.seat != p.seat:
+                        # Convert deployed field units (not bench!) into visible copy counts
+                        vis_copies = {}
+                        for nm, st in opp_p.select_field():
+                            vis_copies[nm] = vis_copies.get(nm, 0) + (1 if st == 1 else (2 if st == 2 else (4 if st == 3 else 8)))
+                        pt.update_opponent(opp_p.seat, vis_copies, round_num=round_num)
+            elif (
+                scouting_mode == "legacy"
+                and p.seat == 0
                 and scout_pool_from_round is not None
                 and round_num >= scout_pool_from_round
                 and hasattr(p.planner, "pool_tracker")
@@ -1791,7 +1866,9 @@ def play_4player_lobby(
                 for dead_p in players:
                     if not dead_p.alive and dead_p.seat != 0:
                         pt.eliminate_opponent(dead_p.seat)
-            _run_deploy_turn(p, pool, q_rngs[p.seat], match_modifier=match_modifier)
+            _run_deploy_turn(
+                p, pool, q_rngs[p.seat], match_modifier=match_modifier, action_callback=action_callback
+            )
 
         if round_callback is not None:
             round_callback(round_num, players, match_modifier)
@@ -1807,17 +1884,62 @@ def play_4player_lobby(
                     eff_pa_size = 5
             fa = pa.select_field(enemy_board_size=eff_pb_size)
             fb = pb.select_field(enemy_board_size=eff_pa_size)
-            winner, surv, gob_a, gob_b, kos_a, kos_b = simulate_battle(
-                fa, pa.mods, pa.ruler_type, pa.rounds_lost,
-                fb, pb.mods, pb.ruler_type, pb.rounds_lost,
-                random.Random(_seed_for(seed, 0xBA771E, round_num, pairing_index)),
-                match_modifier=match_modifier,
-            )
+            b_seed = _seed_for(seed, 0xBA771E, round_num, pairing_index)
+            if fastfight_eng is not None:
+                out2d = fastfight_eng.simulate_one(
+                    {
+                        "units": [{"name": nm, "star": st} for nm, st in fa],
+                        "items": list(pa.mods["equipments"]),
+                        "extra_traits": dict(pa.mods["extra_traits"]),
+                        "ruler": pa.ruler_type,
+                        "rounds_lost": pa.rounds_lost,
+                        "undead_kos": pa.mods["undead_kos"],
+                        "num_dummies": pa.mods["num_dummies"],
+                    },
+                    {
+                        "units": [{"name": nm, "star": st} for nm, st in fb],
+                        "items": list(pb.mods["equipments"]),
+                        "extra_traits": dict(pb.mods["extra_traits"]),
+                        "ruler": pb.ruler_type,
+                        "rounds_lost": pb.rounds_lost,
+                        "undead_kos": pb.mods["undead_kos"],
+                        "num_dummies": pb.mods["num_dummies"],
+                    },
+                    match_modifier=match_modifier,
+                    seed=b_seed,
+                )
+                winner = out2d["winner"]
+                surv = out2d["survivors_a"] if winner == "A" else (out2d["survivors_b"] if winner == "B" else 0)
+                gob_a, gob_b = out2d["goblin_elixir_a"], out2d["goblin_elixir_b"]
+                kos_a, kos_b = out2d["kos_a"], out2d["kos_b"]
+            else:
+                winner, surv, gob_a, gob_b, kos_a, kos_b = simulate_battle(
+                    fa, pa.mods, pa.ruler_type, pa.rounds_lost,
+                    fb, pb.mods, pb.ruler_type, pb.rounds_lost,
+                    random.Random(b_seed),
+                    match_modifier=match_modifier,
+                )
             pa.elixir += gob_a
             pa.mods["undead_kos"] += kos_a
             if not pb_is_ghost:
                 pb.elixir += gob_b
                 pb.mods["undead_kos"] += kos_b
+
+            # Season 12 Goblin Queen passive: ~33% chance per KO to spawn a bonus 2-elixir Goblin copy
+            for pl_g, kos_g, active_g in ((pa, kos_a, True), (pb, kos_b, not pb_is_ghost)):
+                if active_g and pl_g.ruler_type == "goblin_queen" and kos_g > 0:
+                    gq_rng = random.Random(_seed_for(seed, 0x60B1, round_num, pl_g.seat))
+                    g_cands = [u for u in ("goblin", "spear_goblin", "dart_goblin") if pool.counts.get(u, 0) > 0]
+                    if g_cands and gq_rng.random() < min(0.75, 0.30 * kos_g):
+                        g_u = gq_rng.choice(g_cands)
+                        if pl_g.total_slots_used() < pl_g.max_total_slots() or (pl_g.units.get(g_u, 0) % 2 == 1):
+                            pool.take(g_u)
+                            prev_g = pl_g.units.get(g_u, 0)
+                            pl_g.units[g_u] = prev_g + 1
+                            pl_g.state.copies[g_u] = prev_g + 1
+                            if prev_g in (1, 3, 7):
+                                pl_g.merges_done += 1
+                                pl_g.elixir += 1
 
             if winner == "A":
                 pa.rounds_won += 1
@@ -1879,6 +2001,9 @@ def play_4player_lobby(
         "place": place,
         "trophies": TROPHY_BY_PLACE[place],
         "seat_places": {p.seat: ordered.index(p) + 1 for p in players},
+        "seat_trophies": {p.seat: TROPHY_BY_PLACE[ordered.index(p) + 1] for p in players},
+        "seat_names": {p.seat: p.name for p in players},
+        "seat_rulers": {p.seat: p.ruler_type for p in players},
         "rounds": cand.state.round_num,
         "quests": cand.quests_claimed,
         "rewards": list(cand.state.rewards_taken),
@@ -1886,6 +2011,49 @@ def play_4player_lobby(
         "stars_3plus": sum(1 for _, st in final_field if st >= 3),
         "synergies": syns,
     }
+
+
+def play_symmetric_4player_lobby(
+    seed,
+    seat_specs,
+    match_modifier="none",
+    use_fastfight=False,
+    scout_pool_from_round=2,
+    pre_deploy_callback=None,
+    round_callback=None,
+    action_callback=None,
+):
+    """Strictly symmetric 4-seat lobby (`scouting_mode='fair_symmetric'`, zero Seat-0 privilege).
+
+    `seat_specs` must be a sequence of 4 `OpponentArchetype` instances (one per seat).
+    Every seat shares identical scouting rules (only next paired opponent's deployed field),
+    shared modifier visibility, and can run any planner (`ExpectimaxPlanner`, `PolicyNet`, etc.).
+    """
+    if len(seat_specs) != 4:
+        raise ValueError("play_symmetric_4player_lobby requires exactly 4 seat specs")
+    s0 = seat_specs[0]
+    # Ensure opponent archetype names are unique for `_select_opponents`
+    opps = tuple(
+        replace(sp, name=f"seat{idx}_{sp.name}")
+        for idx, sp in enumerate(seat_specs[1:], start=1)
+    )
+    return play_4player_lobby(
+        seed,
+        s0.weights,
+        opponent_mode="mixed",
+        opponent_pool=opps,
+        candidate_planner_factory=s0.planner_factory,
+        scout_pool_from_round=scout_pool_from_round,
+        candidate_power_weights=s0.power_weights,
+        match_modifier=match_modifier,
+        candidate_knows_modifier=True,
+        pre_deploy_callback=pre_deploy_callback,
+        round_callback=round_callback,
+        candidate_ruler=s0.ruler_type,
+        scouting_mode="fair_symmetric",
+        use_fastfight=use_fastfight,
+        action_callback=action_callback,
+    )
 
 
 def evaluate_config(

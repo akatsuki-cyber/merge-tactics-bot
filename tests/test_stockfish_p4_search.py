@@ -134,6 +134,16 @@ class TestStockfishP4Search(unittest.TestCase):
         self.assertGreater(res_pairs["instant_merge_prob"], res_clean["instant_merge_prob"] + 0.25)
         self.assertGreater(res_pairs["roll_ev"], res_clean["roll_ev"] + 0.30)
 
+        # Depleted-pool sanity check: when opponents hold all remaining copies, Bellman must HOLD (roll_ev <= 0)
+        pt_empty = PoolTracker()
+        pt_empty.update_own(st_clean.copies)
+        pt_empty.update_opponent(1, {k: 8 for k in st_clean.copies}, round_num=4)
+        pt_empty.update_opponent(2, {"mega_knight": 4, "spear_goblin": 8, "archer_queen": 4}, round_num=4)
+        res_empty = eng.evaluate_stop_vs_roll(
+            st_clean.copies, elixir=8, state=st_clean, tracker=pt_empty, team_cap=5, depth=2
+        )
+        self.assertGreater(res_clean["roll_ev"], res_empty["roll_ev"] + 0.20)
+
         # Shop candidate ranking: instant 3* musketeer strictly beats weak 1* bomber cycle
         cands = [
             (ShopCard("musketeer", 3, (255, 1460), is_merge=True), "merge"),

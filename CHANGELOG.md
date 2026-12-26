@@ -6,6 +6,22 @@ All notable milestones of **Merge Tactics Bot** are recorded here alongside GitH
 
 ---
 
+## [0.6.0] — 2026-12-26 — Stockfish P5 (Symmetric Multi-Ruler Self-Play, On-Policy $V_\phi^{(1)}$, PolicyNet $\pi_\theta$ & PSRO League)
+*Author: [@akatsuki-cyber](https://github.com/akatsuki-cyber)*
+
+### Added
+- **Strictly Symmetric 5-Ruler / 11-Modifier Arena (`sim/tournament_lab.py`, `config/rulers.py`)**:
+  - Eliminated Seat-0 scouting omniscience (`scouting_mode="fair_symmetric"`): every seat scouts only its next paired opponent's deployed field (never hidden bench), prunes stale snapshots, and shares league modifier visibility.
+  - Added 5th Season 12 ruler `goblin_queen`, `OpponentArchetype.planner_factory` (all 4 seats running full `ExpectimaxPlanner`), `play_symmetric_4player_lobby()`, and optional native Rust `use_fastfight=True` (`7,404` 6v6 battles/s local, `12,955`/s CI).
+- **On-Policy Self-Play Pipeline & AWR Policy Network $\pi_\theta(a \mid s)$ (`core/policy_net.py`, `ml/train_p5_selfplay.py`)**:
+  - Trained across symmetric 5-ruler 11-modifier lobbies with counterfactual monotonicity regularization (`3★ >> 3-copy`, `+elixir >> -elixir`) and causal promotion gate for $V_\phi$ (keeping monotonic `models/tournament_value_net.npz` until an on-policy candidate passes both RMSE & causal checks).
+  - **AWR `PolicyNet` $\pi_\theta(a \mid s)$ exported** (`models/policy_net.npz`, `71.8 KB`, `1.6 µs/action`): **`93.7 %`** Top-1 holdout accuracy (`93.6 %` high-advantage on `7,626` unseen decisions), wired into `ExpectimaxPlanner` (`enable_policy_prior=True`, CRN fair-symmetric OOS `n=200`: `Top 2 74.0% → 75.0%`, `+0.10 ± 0.35` trophies).
+- **PSRO Multi-Ruler League (`sim/psro_league.py`, `sim/psro_league.json`)**:
+  - Empirical 7-policy × 5-ruler × 11-modifier symmetric meta-game solved via Regret-Matching+ (`duality_gap = 0.000317`, `nash_exploitability = 0.0002`).
+- **Governance & Security**: Enabled GitHub Branch Protection on `main` (PR required, `@akatsuki-cyber` code owner review, strict `verify` CI check, no force pushes).
+
+---
+
 ## [0.5.0] — 2026-12-26 — Stockfish P1 → P4 (Vision, Rust 2D Hex, Spatial & Value Nets, Bellman & Nash 1v1)
 *Author: [@akatsuki-cyber](https://github.com/akatsuki-cyber)*
 
