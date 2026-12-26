@@ -12,6 +12,10 @@ Analyze matchups at `~7,400–12,900 duels/s` in the interactive 2D Hexagonal Co
 
 > **Non-Commercial Research & Fan Content Notice**: This material is unofficial and is not endorsed by Supercell. For more information see [Supercell's Fan Content Policy](https://supercell.com/en/fan-content-policy/). Automating live gameplay may violate Supercell's Terms of Service — use the offline **2D Hex Combat Lab**, **headless tournament simulator**, and read-only **`--observe` shadow mode** for compliant analysis and research.
 
+<p align="center">
+  <img src="docs/screenshots/demo-combat-lab.gif" alt="2D Hex Combat Laboratory — Live Last Loss Replay, AI Counter-Placement, Equipment & Damage PMF (100% English UI)" width="900" />
+</p>
+
 ---
 
 ## Why Use Merge Tactics Bot?
