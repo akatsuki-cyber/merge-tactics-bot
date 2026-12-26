@@ -115,8 +115,12 @@ class FastFightEngine:
     def _kill_proc_locked(self):
         if self._proc is not None:
             try:
-                if self._proc.stdin:
-                    self._proc.stdin.close()
+                for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
                 self._proc.terminate()
                 self._proc.wait(timeout=1.5)
             except Exception:
