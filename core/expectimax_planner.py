@@ -37,6 +37,8 @@ from core.combat_surrogate import (
     encode_team,
 )
 from core.icm import analyze_icm, analyze_icm_markov
+from core.policy_net import encode_action_features, get_shared_policy_net
+from core.tournament_value_net import encode_tournament_state
 from core.strategy import MAX_DISTINCT_TROOPS
 from core.turn_search import DEFAULT_SEARCH_CONFIG, TurnSearchPlanner
 
@@ -108,6 +110,9 @@ class ExpectimaxConfig:
     bellman_max_round: int = 6
     enable_bellman_shop_rerank: bool = False
     bellman_rerank_weight: float = 2.0
+    # Stockfish P5: Neural Policy Network pi_theta(a | s) tie-break prior
+    enable_policy_prior: bool = True
+    policy_prior_weight: float = 4.0
 
 
 DEFAULT_EXPECTIMAX_CONFIG = ExpectimaxConfig()
@@ -299,6 +304,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             value_net=get_shared_value_net(),
             surrogate=self.surrogate,
         )
+        self.policy_net = get_shared_policy_net()
         if self.board_manager is not None:
             self.board_manager.surrogate = self.surrogate
 
@@ -936,6 +942,54 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                     for r in ranked_m:
                         bell_merge_q[r["card"].name] = r["q_val"]
 
+                policy_merge_logits = {}
+                if (
+                    ecfg.enable_policy_prior
+                    and len(keep_merges) >= 2
+                    and self.policy_net is not None
+                    and self.policy_net.ready
+                ):
+                    ctx_p = self.bellman._context_from_state(
+                        state,
+                        team_cap=self._team_cap(state),
+                        ruler_id=getattr(self.ruler, "id", "royale_king"),
+                        base_p=base_p,
+                        tracker=tracker,
+                    )
+                    s_vec = encode_tournament_state(
+                        round_num=ctx_p["round_num"],
+                        team_cap=ctx_p["team_cap"],
+                        hp=ctx_p["hp"],
+                        lobby_hps=ctx_p["lobby_hps"],
+                        elixir=elixir,
+                        copies=state.copies,
+                        ruler_id=ctx_p["ruler_id"],
+                        loss_bonuses=ctx_p["loss_bonuses"],
+                        quest_tier=ctx_p["quest_tier"],
+                        num_equipments=ctx_p["num_equipments"],
+                        num_dummies=ctx_p["num_dummies"],
+                        extra_traits=ctx_p["extra_traits"],
+                        has_extra_team_size=ctx_p["has_extra_team_size"],
+                        next_opp_is_ghost=ctx_p["next_opp_is_ghost"],
+                        board_win_prob=base_p if base_p is not None else 0.5,
+                        is_post_deploy=False,
+                    )
+                    a_vecs = [
+                        encode_action_features(
+                            card=c,
+                            tag="merge",
+                            copies=state.copies,
+                            elixir=elixir,
+                            active_troops=active,
+                            carry_troops=carries,
+                            pool_draw_prob=tracker.draw_prob(c.name) if tracker is not None else 0.0,
+                        )
+                        for c in keep_merges
+                    ]
+                    _, logits_m = self.policy_net.action_distribution(s_vec, a_vecs)
+                    for c, lg in zip(keep_merges, logits_m):
+                        policy_merge_logits[c.name] = float(lg)
+
                 def _surr_merge_key(c):
                     base_k = self._merge_sort_key(c, state, tracker)
                     bonus = 0.0
@@ -944,6 +998,8 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                         bonus += urg * (ecfg.w_surr_merge * dp + ecfg.w_margin_new * dm)
                     if c.name in bell_merge_q:
                         bonus += ecfg.bellman_rerank_weight * bell_merge_q[c.name]
+                    if c.name in policy_merge_logits:
+                        bonus += ecfg.policy_prior_weight * policy_merge_logits[c.name]
                     if bonus == 0.0:
                         return base_k
                     return (base_k[0], base_k[1] - bonus, base_k[2])

@@ -18,12 +18,13 @@ merge-tactics-bot/
 ├── docs/                   # Guides utilisateur & architecture
 ├── config/                 # Données Saison 12 : unités, traits, quêtes, modificateurs, géométrie 900×1600
 ├── core/                   # Cœur IA, vision & transport
-│   ├── expectimax_planner.py   # Décision tour par tour (Bellman Stopping + ICM Markovien + surrogate)
+│   ├── expectimax_planner.py   # Décision tour par tour (Bellman Stopping + PolicyNet + ICM Markovien)
 │   ├── bellman_search.py       # Recherche Expectimax profondeur 2–3 + arrêt optimal sur V_phi(s)
+│   ├── policy_net.py           # Réseau de politique AWR pi_theta(a | s) P5 (84 dims, 1,8 µs/action)
 │   ├── turn_search.py          # Recherche combinatoire + PoolTracker hypergéométrique
 │   ├── strategy.py             # RunState, DeployPlanner (achats, financement, ventes 0-tap)
 │   ├── spatial_surrogate.py    # Set-Transformer 2D ONNX P3 (0,48 ms, dist. dégâts 15 classes)
-│   ├── tournament_value_net.py # Réseau de valeur tournoi V_phi(s) P3 (NumPy 2 µs, E[Trophées])
+│   ├── tournament_value_net.py # Réseau de valeur on-policy V_phi(s) P5 (NumPy 2 µs, 76,1 % Top 2)
 │   ├── combat_surrogate.py     # Réseau MLP NumPy legacy (91,46 % W/L holdout)
 │   ├── icm.py                  # ICM Markovien 4J P4 (Ghost Rounds + overflow PV négatif + PMF 15 classes)
 │   ├── pool_tracker.py         # Probabilités exactes du pool partagé + prior bayésien & buckets exacts
@@ -36,10 +37,10 @@ merge-tactics-bot/
 │   ├── scrcpy_controller.py    # Flux vidéo H.264 + contrôle binaire (+ auto-reconnexion & MP4)
 │   └── adb_controller.py       # Transport ADB de secours
 ├── data/                   # Registre structuré des bugs (`bugs_registry.json`) & méta-recherches
-├── sim/                    # Simulateur 4J (`tournament_lab.py`), 2D Hex (`combat_2d.py`), pont Rust (`fastfight_bridge.py`)
+├── sim/                    # Simulateur 4J (`tournament_lab.py`), 2D Hex (`combat_2d.py`), ligue PSRO (`psro_league.py`), pont Rust (`fastfight_bridge.py`)
 ├── sim_fastfight/          # Moteur natif Rust 2D Hex (`dt=0,1s`, 12 traits, 12 objets liés, daemon NDJSON)
-├── ml/                     # Entraînement surrogate, Set-Transformer 2D, V_phi(s) & classifieurs ONNX
-├── models/                 # Poids compilés (`spatial_surrogate.onnx`, `tournament_value_net.npz`, `shop_card_clf.onnx`, `unit_crop_clf.onnx`, `combat_surrogate.npz`)
+├── ml/                     # Entraînement surrogate, Set-Transformer 2D, V_phi(s), PolicyNet P5 & classifieurs ONNX
+├── models/                 # Poids compilés (`spatial_surrogate.onnx`, `tournament_value_net.npz`, `policy_net.npz`, `shop_card_clf.onnx`, `unit_crop_clf.onnx`, `combat_surrogate.npz`)
 ├── templates/              # Templates OpenCV (unités, récompenses, modificateurs, rulers, boutons)
 ├── utils/                  # Auto-audit (`auto_audit.py`), replay MP4 (`audit_video.py`), calibration (`calibrate_lab.py`), stats (`stats_report.py`)
 └── tests/                  # 40+ suites unitaires complètes (`unittest`)
