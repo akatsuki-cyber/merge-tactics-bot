@@ -10,7 +10,7 @@ Vue d'ensemble structurée des composants du projet.
 merge-tactics-bot/
 ├── bot.py                  # Boucle principale : phases, orbes, quêtes, [PROGRESS], .pause/.stop
 ├── run_tablet.py           # Wrapper tablette : force 900×1600 puis garantit wm size reset
-├── dashboard-tauri/        # Dashboard desktop Windows v1.0.0 (Tauri v2 + React/TS + Rust)
+├── dashboard-tauri/        # Dashboard desktop Windows v2.0.0 (Tauri v2 + React/TS + Rust)
 │   ├── src/                # Interface : PlayerView, Overview, Console, History, Bugs, Settings
 │   └── src-tauri/src/      # Backend Rust : bot_process, bugs_reader, dev_auth, config_store, prereqs, stats_reader
 ├── dashboard.py            # Launcher Python de secours (customtkinter)
@@ -43,7 +43,7 @@ merge-tactics-bot/
 ├── models/                 # Poids compilés (`spatial_surrogate.onnx`, `tournament_value_net.npz`, `policy_net.npz`, `shop_card_clf.onnx`, `unit_crop_clf.onnx`, `combat_surrogate.npz`)
 ├── templates/              # Templates OpenCV (unités, récompenses, modificateurs, rulers, boutons)
 ├── utils/                  # Auto-audit (`auto_audit.py`), replay MP4 (`audit_video.py`), calibration (`calibrate_lab.py`), stats (`stats_report.py`)
-└── tests/                  # 40+ suites unitaires complètes (`unittest`)
+└── tests/                  # 48 suites unitaires complètes (`unittest`, 355 tests)
 ```
 
 ---

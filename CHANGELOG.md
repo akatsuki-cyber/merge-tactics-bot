@@ -6,6 +6,23 @@ All notable milestones of **Merge Tactics Bot** are recorded here alongside GitH
 
 ---
 
+## [2.0.0] — 2026-12-26 — Merge Tactics Control v2.0, Interactive 2D Hex Combat Lab & S12 Fidelity
+*Author: [@akatsuki-cyber](https://github.com/akatsuki-cyber)*
+
+### Added
+- **Interactive 2D Hexagonal Combat Laboratory (`dashboard-tauri/`)**:
+  - Enlarged Season 12 `8×5` hexagonal arena backed by the embedded native Rust `fastfight` engine (`~4 ms` for 200 duels), with inline WebP troop/leader/equipment portraits, trait synergy icons, star tiers (`1★–4★`), and direct drag-and-drop / right-click manipulation.
+  - One-click **Last Lost Round** replay (`utils/lab_replay.py`) with localized combat modifiers, AI counter-placement optimizer, and visual combat/legendary equipment picker.
+- **Visual Decision Autopsy & Live Control UX**:
+  - Round-by-round visual replay with team portraits, trait synergies, visual **Shop Decision Trace**, Lab export, and shareable Victory Card PNG export.
+  - Player Mode upgrades: Android USB/Wi-Fi detection, visual Leader portrait selector, Night Mode, 0-click Coach HUD, and live trophy delta tracking (`+16` / `-1`).
+- **Season 12 Combat Fidelity & Field Evaluation**:
+  - Updated Season 12 combat fidelity, human-board Field League (`sim/field_env.py`), paired CRN A/B gatekeeper (`utils/paired_ab.py`), `MT_LAST_LOOK` pre-combat counter-placement, and live battle/trophy vision (`355` passing tests across `48` suites).
+- **Release Hygiene & Legal Compliance**:
+  - Unified project & Tauri desktop versioning on `v2.0.0`, added canonical Supercell Fan Content Policy & Terms of Service research notices, and sanitized repository metadata/history.
+
+---
+
 ## [0.6.0] — 2026-12-26 — Stockfish P5 (Symmetric Multi-Ruler Self-Play, On-Policy $V_\phi^{(1)}$, PolicyNet $\pi_\theta$ & PSRO League)
 *Author: [@akatsuki-cyber](https://github.com/akatsuki-cyber)*
 

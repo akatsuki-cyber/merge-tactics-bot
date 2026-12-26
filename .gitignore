@@ -28,6 +28,7 @@ HANDOFF_LLM.md
 RAPPEL_DEMAIN_TABLETTE.md
 REPRISE_PROJET.md
 ROADMAP_STOCKFISH.md
+PLAN_ACTION_MARKETING.md
 AGENTS.md
 PROMPT_GEMINI_*.md
 .agents/
@@ -40,6 +41,7 @@ dashboard-tauri/src-tauri/target/
 sim_fastfight/target/
 sim/bin/
 dist_exe/
-merge-tactics-dashboard.exe
+/*.exe
+merge-tactics-dashboard*.exe
 config/dashboard_config.json
 config/dev_auth.json

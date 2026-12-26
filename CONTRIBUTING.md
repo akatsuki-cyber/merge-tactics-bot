@@ -29,7 +29,7 @@ source .venv/bin/activate
 # 2. Install Python dependencies
 pip install -r requirements.txt
 
-# 3. Run syntax check + full test suite (~60s, 320+ tests)
+# 3. Run syntax check + full test suite (~60s, 355 tests)
 python -m compileall -q bot.py run_tablet.py config core sim ml tests utils
 python -m unittest discover -s tests -p "test_*.py"
 ```

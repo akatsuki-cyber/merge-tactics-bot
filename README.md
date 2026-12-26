@@ -1,13 +1,16 @@
-# Merge Tactics Bot & Control Dashboard
+# Merge Tactics AI Lab & Control Dashboard (`v2.0.0`)
 
-**An autonomous AI assistant and native Windows desktop app for *Clash Royale: Merge Tactics* (Season 12).**
+**An open-source AI research engine, native Rust 2D Hex combat simulator, and Windows desktop control app for *Clash Royale: Merge Tactics* (Season 12).**
 
-Plug in your Android phone or tablet over USB, pick how many matches you want to play in the Windows dashboard, and let the bot handle shopping, merges, equipment, orbs, quests, and tactical positioning automatically.
+Analyze matchups at `~7,400–12,900 duels/s` in the interactive 2D Hexagonal Combat Laboratory, audit round-by-round decisions offline, observe live matches in zero-input `--observe` shadow mode, or explore the full Expectimax/Bellman, Markovian ICM, Nash 1v1, and ONNX vision research stack.
 
+![Version](https://img.shields.io/badge/Release-v2.0.0-6366F1.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Platform](https://img.shields.io/badge/Windows-Desktop%20App-38BDF8.svg)
 ![Android](https://img.shields.io/badge/Android-USB%20%2F%20ADB-3DDC84.svg)
-![Tests](https://img.shields.io/badge/Tests-350%2B%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-355%20passing-brightgreen.svg)
+
+> **Non-Commercial Research & Fan Content Notice**: This material is unofficial and is not endorsed by Supercell. For more information see [Supercell's Fan Content Policy](https://supercell.com/en/fan-content-policy/). Automating live gameplay may violate Supercell's Terms of Service — use the offline **2D Hex Combat Lab**, **headless tournament simulator**, and read-only **`--observe` shadow mode** for compliant analysis and research.
 
 ---
 
@@ -59,10 +62,10 @@ Review every recorded match round-by-round with visual team portraits, trait syn
 
 ## Quick Start (3 Steps)
 
-### Step 1 — Download the Project & Dashboard
+### Step 1 — Download the Project & Dashboard (`v2.0.0`)
 1. Clone or download this repository to a folder on your PC (for example `C:\merge-tactics-bot`).
-2. Download the ready-to-use Windows app `merge-tactics-dashboard.exe` from the latest GitHub Release (or [`build-tauri-exe.yml`](.github/workflows/build-tauri-exe.yml)) and place it inside the project folder.
-3. *(Optional, for faster tactical placement)* Download `fastfight.exe` from [`build-fastfight.yml`](.github/workflows/build-fastfight.yml) and place it in `sim/bin/fastfight.exe`. *(If skipped, the bot automatically uses its built-in Python engine.)*
+2. Download the ready-to-use Windows app (`merge-tactics-dashboard.exe` portable or `Merge.Tactics.Control_2.0.0_x64-setup.exe` installer) from the latest **[GitHub Release (`v2.0.0`)](https://github.com/akatsuki-cyber/merge-tactics-bot/releases/latest)** (or [`build-tauri-exe.yml`](.github/workflows/build-tauri-exe.yml)) and place the portable `.exe` inside the project folder.
+3. *(Optional, for faster tactical placement)* Download `fastfight.exe` from the latest release (or [`build-fastfight.yml`](.github/workflows/build-fastfight.yml)) and place it in `sim/bin/fastfight.exe`. *(If skipped, the engine automatically falls back to its 1:1 Python 2D Hex reference `sim/combat_2d.py`.)*
 
 ### Step 2 — One-Time Setup
 Open **PowerShell** inside the project folder and run:
@@ -91,7 +94,7 @@ python -m venv .venv
 
 - **[Dashboard User Guide](docs/DASHBOARD_GUIDE.md)** — Walkthrough of Player Mode, Laboratory, live progress, and Developer Mode.
 - **[Technical Architecture](docs/ARCHITECTURE.md)** — Deep dive into the AI engine, 2D simulator, neural networks, and vision stack.
-- **[Contributing Guide](CONTRIBUTING.md)** — How to test and contribute (no Android device required — the simulator and 350+ tests run 100% headless).
+- **[Contributing Guide](CONTRIBUTING.md)** — How to test and contribute (no Android device required — the simulator and 355 tests run 100% headless).
 - **[Changelog](CHANGELOG.md)** — Full version history and improvements.
 
 ---
@@ -129,15 +132,17 @@ cd sim_fastfight && cargo test --release && cargo build --release
 ├── ml/ & models/            # Training pipelines & exported ONNX/NumPy models
 ├── utils/                   # Lab replay, paired CRN A/B, auto-audit, video replay
 ├── docs/ & scripts/         # Guides and Windows .bat shortcuts
-└── tests/                   # 45+ unittest suites (350+ passing tests)
+└── tests/                   # 48 unittest suites (355 passing tests)
 ```
 
 </details>
 
 ---
 
-## License, Attribution & Disclaimer
+## License, Attribution & Legal Disclaimer
 
-- **License**: Released under the **[MIT License](LICENSE)**.
+- **License**: Source code is released under the **[MIT License](LICENSE)**.
 - **Third-Party Data Attribution (MIT)**: Non-visual Season 12 reference datasets under `data/reference/` (`field_s12.json`, `troop_stats_reference.json`, `s12_mechanics.json`, `combat_params_s12.json`) are adapted from [`arapchonok/CR-Merge-Tactics-AI-Bot`](https://github.com/arapchonok/CR-Merge-Tactics-AI-Bot) under the MIT License (see [`data/reference/LICENSE_MIT_ARAPCHONOK.txt`](data/reference/LICENSE_MIT_ARAPCHONOK.txt)).
-- **Disclaimer**: This repository is an independent open-source AI and computer-vision research/educational project. It is **not affiliated with, endorsed, sponsored, or specifically approved by Supercell**, and Supercell is not responsible for it. Use responsibly and in accordance with applicable Terms of Service.
+- **Supercell Fan Content Policy**: *This material is unofficial and is not endorsed by Supercell. For more information see [Supercell's Fan Content Policy](https://supercell.com/en/fan-content-policy/).*
+- **Terms of Service & Fair Play**: This repository is a **non-commercial open-source AI, game-theory, and computer-vision research project**. Automating live matches on Supercell servers violates Supercell's Terms of Service and may result in account sanctions. Users are strongly advised to restrict usage to the **offline 2D Hex Combat Laboratory**, **headless simulator (`sim/`)**, **offline video audit (`utils/audit_video.py`)**, and **read-only `--observe` shadow mode** (`0` taps, `0` swipes).
+- **Trademarks & Visual Assets**: *Clash Royale*, *Merge Tactics*, and all associated troop names, icons, and visual assets are trademarks and copyrights of Supercell Oy, included solely for non-commercial fan/research analysis. Any rights-holder removal request opened via GitHub Issues will be honored promptly.

@@ -1,4 +1,4 @@
-# Guide du Dashboard — Merge Tactics Control v1.0.0
+# Guide du Dashboard — Merge Tactics Control v2.0.0
 
 Application desktop Windows native (**Tauri v2** + React/TypeScript + backend Rust) conçue pour piloter le bot avec une empreinte RAM/CPU minimale.
 
@@ -25,7 +25,7 @@ Accessible via le bouton **`Mode Dev`** (barre de titre) ou le raccourci clavier
 - **Hash cryptographique PBKDF2-HMAC-SHA256** (`100 000` itérations, sel CSPRNG `16` octets, comparaison en temps constant `subtle::ConstantTimeEq`) vérifié 100 % côté Rust (`src-tauri/src/dev_auth.rs`).
 - **Anti force brute** : verrouillage `30 s` après `5` tentatives échouées.
 - **Anti-XSS / Anti-SQLi** : aucune base SQL, CSP strict (`script-src 'self'; object-src 'none'`), validation stricte des caractères de contrôle, zéro écho de la saisie dans les erreurs.
-- **Mot de passe personnel** : modifiable dans **Paramètres → Sécurité du Mode Développeur**, stocké hors Git dans `config/dev_auth.json`.
+- **Mot de passe personnel** : modifiable dans **Paramètres → Sécurité du Mode Développeur**, stocké hors Git dans `config/dev_auth.json` *(pensez à remplacer le mot de passe initial dès la première utilisation)*.
 - **Verrouillage automatique** : l'application démarre toujours en Mode Joueur et se reverrouille dès le retour en Mode Joueur.
 
 ### Les 6 onglets Développeur
@@ -49,3 +49,7 @@ Le workflow GitHub Actions [`.github/workflows/build-tauri-exe.yml`](../.github/
 - l'installeur Windows NSIS (`bundle/nsis/*.exe`)
 
 Déclenchement manuel (`workflow_dispatch`) ou automatique sur tag Git `v*`.
+
+---
+
+> **Avis légal (Supercell Fan Content Policy)** : Ce matériel n'est pas officiel et n'est pas approuvé par Supercell. Pour plus d'informations, consultez la [Politique de contenu des fans de Supercell](https://supercell.com/en/fan-content-policy/). L'automatisation de parties en ligne peut enfreindre les Conditions d'Utilisation ; privilégiez le **Labo Combat 2D hors-ligne**, le simulateur et le mode lecture seule `--observe`.
