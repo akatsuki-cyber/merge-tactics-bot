@@ -456,6 +456,21 @@ class FlightRecorder:
         self.record_event(mid, rnd, "anomaly", payload)
         return fpath
 
+    def record_battle_start_enemy(self, state, enemy_units, extra=None):
+        """Log enemy half-board units observed at `battle_start` for Field bank extraction."""
+        if not self.enabled or not enemy_units:
+            return
+        mid, _ = self._ensure_match(state)
+        rnd = int(getattr(state, "round_num", 0)) if state is not None else 0
+        serialized = [
+            u.to_dict() if hasattr(u, "to_dict") else dict(u)
+            for u in enemy_units
+        ]
+        payload = {"enemy_units": serialized, "count": len(serialized)}
+        if extra:
+            payload.update(extra)
+        self.record_event(mid, rnd, "battle_start_enemy", payload)
+
     def record_event(self, match_id, round_num, kind, payload=None):
         """Append a structured JSONL event for `match_id` without blocking."""
         if not self.enabled:

@@ -57,6 +57,7 @@ pub struct LogEventPayload {
 pub struct BotRuntime {
     pub child: Option<Child>,
     pub status: BotStatusPayload,
+    pub last_progress: Option<BotProgressPayload>,
     pub log_seq: u64,
 }
 
@@ -70,8 +71,49 @@ impl Default for BotRuntime {
                 started_at_ms: None,
                 message: "Prêt".into(),
             },
+            last_progress: None,
             log_seq: 0,
         }
+    }
+}
+
+fn process_bot_stream_line(
+    app: &AppHandle,
+    rt_arc: &Arc<Mutex<BotRuntime>>,
+    line: &str,
+) {
+    let (level, tag, msg) = classify_log_line(line);
+    let seq = {
+        if let Ok(mut rt) = rt_arc.lock() {
+            rt.log_seq += 1;
+            rt.log_seq
+        } else {
+            0
+        }
+    };
+    let ev = LogEventPayload {
+        id: seq,
+        ts: now_hms(),
+        level: level.clone(),
+        tag,
+        message: msg.clone(),
+    };
+    let _ = app.emit("bot:log", &ev);
+    if line.contains("[PROGRESS]") {
+        if let Some(prog) = parse_progress_line(line) {
+            if let Ok(mut rt) = rt_arc.lock() {
+                rt.last_progress = Some(prog.clone());
+            }
+            let _ = app.emit("bot:progress", &prog);
+        }
+    }
+    if line.contains("[SUMMARY]") {
+        if let Some(rec) = parse_summary_line(line, seq as usize) {
+            let _ = app.emit("bot:match_summary", &rec);
+        }
+    }
+    if level == "ERROR" {
+        let _ = app.emit("bot:error", &msg);
     }
 }
 
@@ -238,91 +280,42 @@ pub fn spawn_bot(
         message: format!("Actif (PID {pid}) · {} / {}", cfg.planner, cfg.transport),
     };
 
+    let init_progress = BotProgressPayload {
+        match_current: 0,
+        match_total: cfg.default_matches,
+        round: 0,
+        phase: "starting".into(),
+        hp: None,
+    };
     {
         let mut rt = runtime_arc.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
         rt.child = Some(child);
         rt.status = status.clone();
+        rt.last_progress = Some(init_progress.clone());
     }
     let _ = app.emit("bot:status", &status);
-    let _ = app.emit(
-        "bot:progress",
-        &BotProgressPayload {
-            match_current: 0,
-            match_total: cfg.default_matches,
-            round: 0,
-            phase: "starting".into(),
-            hp: None,
-        },
-    );
+    let _ = app.emit("bot:progress", &init_progress);
 
-    // Stream stdout
+    // Stream stdout & stderr identically so Python logging (stdout or stderr)
+    // ALWAYS pushes [PROGRESS] and [SUMMARY] events in real time with zero polling.
     if let Some(out_stream) = stdout {
         let app_c = app.clone();
         let rt_c = runtime_arc.clone();
         thread::spawn(move || {
             let reader = BufReader::new(out_stream);
             for line in reader.lines().map_while(Result::ok) {
-                let (level, tag, msg) = classify_log_line(&line);
-                let seq = {
-                    if let Ok(mut rt) = rt_c.lock() {
-                        rt.log_seq += 1;
-                        rt.log_seq
-                    } else {
-                        0
-                    }
-                };
-                let ev = LogEventPayload {
-                    id: seq,
-                    ts: now_hms(),
-                    level: level.clone(),
-                    tag,
-                    message: msg.clone(),
-                };
-                let _ = app_c.emit("bot:log", &ev);
-                if line.contains("[PROGRESS]") {
-                    if let Some(prog) = parse_progress_line(&line) {
-                        let _ = app_c.emit("bot:progress", &prog);
-                    }
-                }
-                if line.contains("[SUMMARY]") {
-                    if let Some(rec) = parse_summary_line(&line, seq as usize) {
-                        let _ = app_c.emit("bot:match_summary", &rec);
-                    }
-                }
-                if level == "ERROR" {
-                    let _ = app_c.emit("bot:error", &msg);
-                }
+                process_bot_stream_line(&app_c, &rt_c, &line);
             }
         });
     }
 
-    // Stream stderr
     if let Some(err_stream) = stderr {
         let app_c = app.clone();
         let rt_c = runtime_arc.clone();
         thread::spawn(move || {
             let reader = BufReader::new(err_stream);
             for line in reader.lines().map_while(Result::ok) {
-                let (level, tag, msg) = classify_log_line(&line);
-                let seq = {
-                    if let Ok(mut rt) = rt_c.lock() {
-                        rt.log_seq += 1;
-                        rt.log_seq
-                    } else {
-                        0
-                    }
-                };
-                let ev = LogEventPayload {
-                    id: seq,
-                    ts: now_hms(),
-                    level: level.clone(),
-                    tag,
-                    message: msg.clone(),
-                };
-                let _ = app_c.emit("bot:log", &ev);
-                if level == "ERROR" {
-                    let _ = app_c.emit("bot:error", &msg);
-                }
+                process_bot_stream_line(&app_c, &rt_c, &line);
             }
         });
     }

@@ -277,3 +277,111 @@ def reconcile_state_with_perception(
         "bench_named": len(bench_units),
         "changes": changes,
     }
+
+
+# ---------------------------------------------------------------------------
+# Lot 4 — Anti-Hallucination Visual Evidence & Occlusion Track Guards
+# (inspired by arapchonok `dd2/vision.py` & `mt_actions.py`, adapted for 900x1600)
+# ---------------------------------------------------------------------------
+
+def reserve_deployment_needed(
+    board_count: int,
+    bench_count: int,
+    team_cap: int,
+) -> bool:
+    """Return True when selling any reserve would leave us unable to fill `team_cap`.
+
+    Multi-ruler guard: protects minimum deployable bodies across ALL rulers
+    (Royale King, Barbarian King, Spirit Empress, Elixir Loong, Goblin Queen,
+    Dagger Duchess) so liquidation never drops below the active board cap.
+    """
+    b = max(0, int(board_count))
+    r = max(0, int(bench_count))
+    cap = max(1, int(team_cap))
+    return b < cap and (b + r) <= cap
+
+
+def verify_sale_evidence(
+    unit_name: str,
+    star: int,
+    before_elixir,
+    after_elixir,
+    slot_still_occupied: bool,
+    elapsed_s: float = 0.0,
+    min_settle_s: float = 0.45,
+) -> bool:
+    """Require independent visual evidence (elixir refund + slot clearance/settle) for a sale.
+
+    Never infer a sale from optimistic shadow state alone: the elixir refund must
+    reach at least `before_elixir + sell_value(unit_name, star)`, and either the
+    source slot must be visually vacated or the settle window must have elapsed
+    after confirmed refund (board popups can linger briefly on screen).
+    """
+    from config.unit_costs import sell_value
+
+    if before_elixir is None or after_elixir is None or not unit_name:
+        return False
+    expected_refund = sell_value(str(unit_name), star=max(1, min(4, int(star or 1))))
+    paid = int(after_elixir) >= int(before_elixir) + expected_refund
+    if not paid:
+        return False
+    return (not slot_still_occupied) or (float(elapsed_s) >= float(min_settle_s))
+
+
+def verify_item_removal_evidence(
+    before_has_item: bool,
+    after_has_item: bool,
+    inventory_has_item_after: bool,
+) -> bool:
+    """Confirm an equipment item was removed only when it vanished from bearer AND returned to tray."""
+    return bool(before_has_item and (not after_has_item) and inventory_has_item_after)
+
+
+class OcclusionTrackGuard:
+    """Short-window (<= 0.6s) temporal guard against transient visual occlusions.
+
+    Prevents a spell VFX, gold orb, or deploy banner from turning a confirmed
+    board unit into a hallucinated empty hex or overwriting its identity on a
+    single noisy frame.
+    """
+
+    def __init__(self, window_s: float = 0.60):
+        self.window_s = float(window_s)
+        self._tracks = {}  # (row, col) -> (name, star, ts)
+        self.obscured = set()
+
+    def reset(self):
+        self._tracks.clear()
+        self.obscured.clear()
+
+    def invalidate_hex(self, pos):
+        self._tracks.pop(pos, None)
+        self.obscured.discard(pos)
+
+    def update(self, observed_units: dict, now_ts: float) -> dict:
+        """Merge `observed_units: {(r, c): (name, star)}` with occlusion memory.
+
+        - Confirmed `(name, star)` detections refresh the track timestamp.
+        - Missing hexes still within `window_s` are flagged in `self.obscured`
+          and NOT immediately declared vacant.
+        - Stale tracks older than `window_s` expire naturally.
+        """
+        self.obscured.clear()
+        next_tracks = {}
+        merged = dict(observed_units)
+
+        for pos, val in observed_units.items():
+            if val is not None and val[0]:
+                next_tracks[pos] = (val[0], int(val[1] or 1), float(now_ts))
+
+        for pos, (nm, st, ts) in self._tracks.items():
+            if pos in next_tracks:
+                continue
+            age = float(now_ts) - ts
+            if 0.0 <= age <= self.window_s:
+                self.obscured.add(pos)
+                next_tracks[pos] = (nm, st, ts)
+                merged[pos] = (nm, st)
+
+        self._tracks = next_tracks
+        return merged

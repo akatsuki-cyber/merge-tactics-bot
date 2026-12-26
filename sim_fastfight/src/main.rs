@@ -2,6 +2,7 @@
 
 mod data;
 mod engine;
+mod lookahead;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -10,6 +11,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{simulate_combat, BattleInput, BattleOutput, TeamInput, UnitInput};
+use crate::lookahead::{run_shop_lookahead, LookaheadRequest};
+
+const ENGINE_VERSION: u32 = 2;
 
 #[derive(Deserialize)]
 struct DaemonRequest {
@@ -17,11 +21,19 @@ struct DaemonRequest {
     cmd: String,
     #[serde(default)]
     battles: Vec<BattleInput>,
+    #[serde(default)]
+    lookahead: Option<LookaheadRequest>,
 }
 
 #[derive(Serialize)]
 struct DaemonResponse {
     results: Vec<BattleOutput>,
+}
+
+#[derive(Serialize)]
+struct VersionResponse {
+    version: u32,
+    capabilities: Vec<&'static str>,
 }
 
 fn run_daemon() {
@@ -43,6 +55,30 @@ fn run_daemon() {
                 if req.cmd == "quit" {
                     break;
                 }
+                if req.cmd == "version" {
+                    let vresp = VersionResponse {
+                        version: ENGINE_VERSION,
+                        capabilities: vec!["combat_v2", "buildings", "tiles", "card_levels", "lookahead_v1"],
+                    };
+                    if let Ok(js) = serde_json::to_string(&vresp) {
+                        let _ = writeln!(out, "{}", js);
+                        let _ = out.flush();
+                    }
+                    continue;
+                }
+                if req.cmd == "lookahead" {
+                    if let Some(lreq) = req.lookahead {
+                        let lresp = run_shop_lookahead(&lreq);
+                        if let Ok(js) = serde_json::to_string(&lresp) {
+                            let _ = writeln!(out, "{}", js);
+                            let _ = out.flush();
+                        }
+                    } else {
+                        let _ = writeln!(out, "{{\"error\":\"missing lookahead payload\"}}");
+                        let _ = out.flush();
+                    }
+                    continue;
+                }
                 let results: Vec<BattleOutput> =
                     req.battles.iter().map(simulate_combat).collect();
                 let resp = DaemonResponse { results };
@@ -63,12 +99,12 @@ fn run_bench(n: usize) {
     let sample = BattleInput {
         team_a: TeamInput {
             units: vec![
-                UnitInput { name: "knight".into(), star: 2, row: Some(0), col: Some(1) },
-                UnitInput { name: "valkyrie".into(), star: 2, row: Some(0), col: Some(3) },
-                UnitInput { name: "dark_prince".into(), star: 2, row: Some(1), col: Some(2) },
-                UnitInput { name: "musketeer".into(), star: 3, row: Some(3), col: Some(0) },
-                UnitInput { name: "magic_archer".into(), star: 2, row: Some(3), col: Some(4) },
-                UnitInput { name: "archer_queen".into(), star: 2, row: Some(2), col: Some(2) },
+                UnitInput { name: "knight".into(), star: 2, row: Some(0), col: Some(1), tile: None, card_level: None },
+                UnitInput { name: "valkyrie".into(), star: 2, row: Some(0), col: Some(3), tile: None, card_level: None },
+                UnitInput { name: "dark_prince".into(), star: 2, row: Some(1), col: Some(2), tile: None, card_level: None },
+                UnitInput { name: "musketeer".into(), star: 3, row: Some(3), col: Some(0), tile: None, card_level: None },
+                UnitInput { name: "magic_archer".into(), star: 2, row: Some(3), col: Some(4), tile: None, card_level: None },
+                UnitInput { name: "archer_queen".into(), star: 2, row: Some(2), col: Some(2), tile: None, card_level: None },
             ],
             items: vec![serde_json::json!(["pekka_sword", 3])],
             extra_traits: HashMap::new(),
@@ -76,15 +112,17 @@ fn run_bench(n: usize) {
             rounds_lost: 1,
             undead_kos: 0,
             num_dummies: 0,
+            card_level: None,
+            special_tiles: HashMap::new(),
         },
         team_b: TeamInput {
             units: vec![
-                UnitInput { name: "mega_knight".into(), star: 2, row: Some(0), col: Some(2) },
-                UnitInput { name: "giant".into(), star: 2, row: Some(0), col: Some(0) },
-                UnitInput { name: "pekka".into(), star: 2, row: Some(1), col: Some(3) },
-                UnitInput { name: "princess".into(), star: 2, row: Some(3), col: Some(4) },
-                UnitInput { name: "firecracker".into(), star: 3, row: Some(3), col: Some(1) },
-                UnitInput { name: "bandit".into(), star: 2, row: Some(1), col: Some(0) },
+                UnitInput { name: "mega_knight".into(), star: 2, row: Some(0), col: Some(2), tile: None, card_level: None },
+                UnitInput { name: "giant".into(), star: 2, row: Some(0), col: Some(0), tile: None, card_level: None },
+                UnitInput { name: "pekka".into(), star: 2, row: Some(1), col: Some(3), tile: None, card_level: None },
+                UnitInput { name: "princess".into(), star: 2, row: Some(3), col: Some(4), tile: None, card_level: None },
+                UnitInput { name: "firecracker".into(), star: 3, row: Some(3), col: Some(1), tile: None, card_level: None },
+                UnitInput { name: "bandit".into(), star: 2, row: Some(1), col: Some(0), tile: None, card_level: None },
             ],
             items: vec![serde_json::json!(["maidens_shield", 0])],
             extra_traits: HashMap::new(),
@@ -92,9 +130,12 @@ fn run_bench(n: usize) {
             rounds_lost: 2,
             undead_kos: 0,
             num_dummies: 0,
+            card_level: None,
+            special_tiles: HashMap::new(),
         },
         modifier: "bebida_monstruosa".into(),
         seed: 1,
+        ability_time_scale: 1.0,
     };
 
     let t0 = Instant::now();

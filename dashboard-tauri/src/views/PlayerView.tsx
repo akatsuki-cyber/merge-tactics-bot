@@ -21,6 +21,7 @@ import {
   Heart,
   Star,
   Info,
+  FlaskConical,
 } from "lucide-react";
 import type {
   BotConfig,
@@ -58,6 +59,7 @@ interface PlayerViewProps {
   onRefreshPrereqs: () => Promise<void>;
   onResetScreen: () => void;
   onOpenDevMode: () => void;
+  onOpenLab: () => void;
 }
 
 const MATCH_PRESETS: Array<SegmentOption<number>> = [
@@ -114,6 +116,8 @@ function friendlyPhase(phase: string): string {
       return "Achats & placement";
     case "battle":
       return "Combat en cours";
+    case "transition":
+      return "Transition de manche...";
     case "paused":
       return "Session en pause";
     case "starting":
@@ -149,6 +153,7 @@ export function PlayerView({
   onRefreshPrereqs,
   onResetScreen,
   onOpenDevMode,
+  onOpenLab,
 }: PlayerViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [exactInput, setExactInput] = useState(() =>
@@ -811,9 +816,16 @@ export function PlayerView({
 
           {/* Last 5 Matches */}
           <Card className="p-4 md:col-span-7 flex flex-col">
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex items-center justify-between gap-2">
               <h2 className="type-section text-ink">Tes dernières parties</h2>
-              <span className="type-caption text-inkMuted">5 plus récentes</span>
+              <button
+                type="button"
+                onClick={onOpenLab}
+                className="press-tactile inline-flex items-center gap-1.5 rounded-inner border border-accent/35 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/20"
+              >
+                <FlaskConical className="h-3.5 w-3.5" />
+                Laboratoire (dernière défaite)
+              </button>
             </div>
 
             {history.length === 0 ? (
@@ -835,6 +847,17 @@ export function PlayerView({
                         >
                           {badge.text}
                         </span>
+                        {m.trophies !== null && m.trophies !== undefined && (
+                          <span
+                            className={`inline-flex w-10 shrink-0 items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                              m.trophies >= 0
+                                ? "border-statusOk/35 bg-statusOk/12 text-statusOk"
+                                : "border-statusErr/35 bg-statusErr/12 text-statusErr"
+                            }`}
+                          >
+                            {m.trophies >= 0 ? `+${m.trophies}` : m.trophies}
+                          </span>
+                        )}
                         <span className="w-7 shrink-0 font-mono font-medium text-ink tabular-nums">
                           {m.round}
                         </span>

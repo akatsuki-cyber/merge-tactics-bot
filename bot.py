@@ -18,6 +18,7 @@ import cv2
 
 from core.adb_controller import ADBController
 from core.async_runner import AsyncDecisionRunner
+from core.battle_board_reader import read_battle_start_enemy_board
 from core.scrcpy_controller import ScrcpyController
 from core.image_processing import ImageProcessor
 from core.dataset_collector import AutoDatasetCollector
@@ -162,6 +163,7 @@ class MergeTacticsBot:
         self._last_reward_claimed_ts = 0.0
         self._last_reward_sig = None
         self._rulers_checked_round = 0
+        self._battle_enemy_logged_round = 0
         self._battle_shop_buys = 0
         self._last_battle_shop_ts = 0.0
         self._idle_non_match_since = None
@@ -350,6 +352,7 @@ class MergeTacticsBot:
         self._last_reward_claimed_ts = 0.0
         self._last_reward_sig = None
         self._rulers_checked_round = 0
+        self._battle_enemy_logged_round = 0
         self._battle_shop_buys = 0
         self._last_battle_shop_ts = 0.0
         self._orb_taps = []
@@ -757,11 +760,24 @@ class MergeTacticsBot:
             if not pos:
                 continue
             if name == "rematch":
-                place = self.game_logic.reader.results_placement(screen)
+                reader = self.game_logic.reader
+                trophy_box = [
+                    reader.results_trophy_delta(screen)
+                    if hasattr(reader, "results_trophy_delta")
+                    else None
+                ]
+                place = reader.results_placement(screen)
                 if place is None:
+                    def _poll_results(f):
+                        if trophy_box[0] is None and hasattr(reader, "results_trophy_delta"):
+                            td_poll = reader.results_trophy_delta(f)
+                            if td_poll is not None:
+                                trophy_box[0] = td_poll
+                        return reader.results_placement(f)
+
                     _, place = wait_for_frame(
                         self.adb,
-                        lambda f: self.game_logic.reader.results_placement(f),
+                        _poll_results,
                         timeout_s=1.40,
                         poll_s=0.08,
                         min_wait_s=0.12,
@@ -770,6 +786,9 @@ class MergeTacticsBot:
                 if place is not None:
                     self.game_logic.run_state.final_place = place
                     logger.info(f"[END] final placement detected: #{place}/4")
+                if trophy_box[0] is not None:
+                    self.game_logic.run_state.trophy_delta = trophy_box[0]
+                    logger.info(f"[END] trophy delta detected: {trophy_box[0]:+d}")
             if name == "rematch" and stop_on_rematch:
                 logger.info("[END] results screen reached (match complete)")
                 self._log_match_summary()
@@ -957,10 +976,13 @@ class MergeTacticsBot:
                 self._pending_round_record["all_hps"] = list(all_hps)
         return summary
 
-    def _emit_progress(self, matches_done, max_matches, phase):
+    def _emit_progress(self, matches_done, max_matches, phase, match_started=False):
         """Emit a compact structured [PROGRESS] log line on state transitions for live dashboards."""
         st = self.game_logic.run_state
-        cur_match = matches_done + (1 if phase in ("deploy", "battle") else 0)
+        in_match = phase in ("deploy", "battle", "transition") or (match_started and phase == "paused")
+        cur_match = matches_done + (1 if in_match else 0)
+        if max_matches and cur_match > max_matches:
+            cur_match = max_matches
         sig = (cur_match, max_matches or 0, st.round_num, phase, st.current_hp)
         if getattr(self, "_last_progress_sig", None) == sig:
             return
@@ -1008,7 +1030,7 @@ class MergeTacticsBot:
                 if not was_paused:
                     was_paused = True
                     logger.info("[BOT] paused (logs/.pause) — waiting for resume")
-                    self._emit_progress(matches_done, max_matches, "paused")
+                    self._emit_progress(matches_done, max_matches, "paused", match_started=match_started)
                 time.sleep(0.4)
                 continue
             elif was_paused:
@@ -1332,9 +1354,32 @@ class MergeTacticsBot:
                 match_started = True
                 self._idle_non_match_since = None
                 self._emit_progress(matches_done, max_matches, "battle")
+                entering_battle = (self._last_phase != "battle")
                 self._last_phase = "battle"
                 self._deploy_played = False
                 self._deploy_done_elixir = None
+                st_b = self.game_logic.run_state
+                if entering_battle and self._battle_enemy_logged_round != st_b.round_num:
+                    self._battle_enemy_logged_round = st_b.round_num
+                    try:
+                        perc_b = getattr(self.game_logic.reader, "perception", None)
+                        enemy_bs = read_battle_start_enemy_board(screen, perception=perc_b)
+                        if enemy_bs:
+                            sh_cnt = sum(1 for u in enemy_bs if u.has_shield)
+                            gl_cnt = sum(1 for u in enemy_bs if u.banner_glare)
+                            logger.info(
+                                f"[BATTLE-BOARD] R{st_b.round_num} captured {len(enemy_bs)} enemy unit(s) "
+                                f"(shields={sh_cnt}, banner_glare={gl_cnt})"
+                            )
+                            rec_b = getattr(self, "flight_recorder", None)
+                            if rec_b is not None and hasattr(rec_b, "record_battle_start_enemy"):
+                                rec_b.record_battle_start_enemy(
+                                    st_b,
+                                    enemy_bs,
+                                    extra={"shields": sh_cnt, "banner_glare": gl_cnt},
+                                )
+                    except Exception as e:
+                        logger.debug(f"[BATTLE-BOARD] enemy capture skipped: {e}")
                 # Stay responsive for elixir orbs all battle long (no 8s
                 # blocking board scan that steals deploy time), and opportunistically
                 # buy safe merges / free Spear Goblin cycles from the live shop.
@@ -1348,8 +1393,15 @@ class MergeTacticsBot:
                 time.sleep(BATTLE_POLL_WAIT)
 
             else:
-                # Lobby, results, or transition screen
-                self._emit_progress(matches_done, max_matches, "lobby")
+                # Lobby, results, or brief deploy<->battle animation transition.
+                # While inside an active match, keep match counter steady (`transition`)
+                # instead of reverting match=2/2 -> 1/2 lobby on every round animation!
+                ui_phase = (
+                    "transition"
+                    if (match_started and self._last_phase in ("deploy", "battle"))
+                    else "lobby"
+                )
+                self._emit_progress(matches_done, max_matches, ui_phase, match_started=match_started)
                 stop_here = (
                     match_started
                     and max_matches is not None

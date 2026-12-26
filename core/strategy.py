@@ -130,6 +130,8 @@ class RunState:
     total_orbs: int = 0
     total_board_moves: int = 0
     final_place: int = None
+    trophy_delta: int = None
+    manual_locked_hexes: set = field(default_factory=set)
     rewards_taken: list = field(default_factory=list)
     started_at: float = field(default_factory=time.time)
     match_id: str = field(default_factory=make_match_id)
@@ -154,6 +156,7 @@ class RunState:
         self.scout_intel = {}
         self.scout_threat_high = False
         self.next_opp_is_ghost = False
+        self.manual_locked_hexes.clear()
         # Do not keep survived cycle cards trapped in pending_sell across rounds
         # (except free-cycle Spear Goblin < 3*, Tier D traps, and dead 5th copies above 3*!).
         self.pending_sell = {
@@ -418,9 +421,10 @@ class RunState:
         stars_2 = sum(1 for n in active if self.star(n) >= 2)
         stars_3 = sum(1 for n in active if self.star(n) >= 3)
         place_seg = f"place={self.final_place} | " if self.final_place in (1, 2, 3, 4) else ""
+        troph_seg = f"trophies={self.trophy_delta:+d} | " if self.trophy_delta is not None else ""
         mod_seg = f"mod={self.modifier} | " if self.modifier else ""
         return (
-            f"ruler={ruler_label or 'unknown'} | {place_seg}{mod_seg}dur={elapsed}s | R{self.round_num} | "
+            f"ruler={ruler_label or 'unknown'} | {place_seg}{troph_seg}{mod_seg}dur={elapsed}s | R{self.round_num} | "
             f"hp={self.current_hp}/10 | loss_bonuses={self.loss_bonuses} | "
             f"buys={len(self.purchases)} sells={self.total_sells} | "
             f"orbs={self.total_orbs} board_moves={self.total_board_moves} | "

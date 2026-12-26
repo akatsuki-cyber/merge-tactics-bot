@@ -16,6 +16,7 @@ pub struct MatchRecord {
     pub id: String,
     pub timestamp: String,
     pub place: u8,
+    pub trophies: Option<i32>,
     pub modifier: String,
     pub round: String,
     pub duration_s: u32,
@@ -46,6 +47,7 @@ pub fn parse_summary_line(line: &str, idx: usize) -> Option<MatchRecord> {
     if !(1..=4).contains(&place) {
         return None;
     }
+    let trophies = extract_after(line, "trophies=").and_then(|s| s.parse::<i32>().ok());
     let modifier = extract_after(line, "mod=").unwrap_or("none").to_string();
     let duration_s = extract_after(line, "dur=")
         .and_then(|s| s.trim_end_matches('s').parse::<u32>().ok())
@@ -87,6 +89,7 @@ pub fn parse_summary_line(line: &str, idx: usize) -> Option<MatchRecord> {
         id: format!("m-{idx}"),
         timestamp,
         place,
+        trophies,
         modifier,
         round,
         duration_s,
@@ -143,4 +146,29 @@ pub fn run_auto_audit_json(bot_root: &Path, last_matches: u32) -> Result<serde_j
     }
     serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("JSON auto_audit invalide : {e}"))
+}
+
+pub fn run_lab_replay_json(bot_root: &Path, args: &[String]) -> Result<serde_json::Value, String> {
+    let py = resolve_python_exe(bot_root);
+    let script = bot_root.join("utils").join("lab_replay.py");
+    if !script.is_file() {
+        return Err(format!("Script introuvable : {}", script.display()));
+    }
+    let mut cmd = Command::new(py);
+    cmd.current_dir(bot_root).arg("-u").arg(script);
+    for a in args {
+        cmd.arg(a);
+    }
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Échec exécution lab_replay.py : {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("lab_replay.py exit={} : {}", out.status, stderr.trim()));
+    }
+    serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("JSON lab_replay invalide : {e}"))
 }

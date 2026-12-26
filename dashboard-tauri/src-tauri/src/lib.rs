@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
-use bot_process::{BotRunState, BotRuntime, BotStatusPayload};
+use bot_process::{BotProgressPayload, BotRunState, BotRuntime, BotStatusPayload};
 use bugs_reader::{BugRegistryPayload, NewBugInput};
 use config_store::BotConfig;
 use dev_auth::{AuthVerifyResult, DevAuthState, DevAuthStatus};
@@ -27,6 +27,12 @@ struct AppState {
 fn get_bot_status(state: State<'_, AppState>) -> Result<BotStatusPayload, String> {
     let rt = state.runtime.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
     Ok(rt.status.clone())
+}
+
+#[tauri::command]
+fn get_bot_progress(state: State<'_, AppState>) -> Result<Option<BotProgressPayload>, String> {
+    let rt = state.runtime.lock().map_err(|_| "Verrou runtime corrompu".to_string())?;
+    Ok(rt.last_progress.clone())
 }
 
 #[tauri::command]
@@ -259,6 +265,65 @@ fn run_auto_audit(
 }
 
 #[tauri::command]
+fn get_lab_lost_rounds(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let lim = limit.unwrap_or(15).clamp(1, 50);
+    stats_reader::run_lab_replay_json(
+        Path::new(&cfg.bot_root),
+        &["--list-lost".into(), "--limit".into(), lim.to_string()],
+    )
+}
+
+#[tauri::command]
+fn analyze_lab_round(
+    state: State<'_, AppState>,
+    match_id: Option<String>,
+    round: Option<u32>,
+    seeds: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    let mut args = vec![
+        "--analyze".into(),
+        "--seeds".into(),
+        seeds.unwrap_or(80).clamp(16, 400).to_string(),
+    ];
+    if let (Some(mid), Some(rnd)) = (match_id, round) {
+        args.push("--match-id".into());
+        args.push(mid);
+        args.push("--round".into());
+        args.push(rnd.to_string());
+    }
+    stats_reader::run_lab_replay_json(Path::new(&cfg.bot_root), &args)
+}
+
+#[tauri::command]
+fn simulate_lab_custom(
+    state: State<'_, AppState>,
+    payload_json: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Verrou config corrompu".to_string())?
+        .clone();
+    stats_reader::run_lab_replay_json(
+        Path::new(&cfg.bot_root),
+        &["--simulate-custom".into(), payload_json],
+    )
+}
+
+#[tauri::command]
 fn read_config(state: State<'_, AppState>) -> Result<BotConfig, String> {
     let cfg = state
         .config
@@ -367,6 +432,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bot_status,
+            get_bot_progress,
             start_bot,
             stop_bot,
             reset_tablet_screen,
@@ -382,6 +448,9 @@ pub fn run() {
             lock_dev_mode,
             change_dev_password,
             run_auto_audit,
+            get_lab_lost_rounds,
+            analyze_lab_round,
+            simulate_lab_custom,
             read_config,
             save_config,
             export_logs,

@@ -15,9 +15,10 @@ import os
 import subprocess
 import threading
 
-from sim.combat_2d import simulate_combat_2d
+from sim.combat_2d import ENGINE_VERSION, simulate_combat_2d
 
 logger = logging.getLogger(__name__)
+_STALE_WARNED = False
 
 DEFAULT_BINARY_PATHS = (
     os.path.join("sim", "bin", "fastfight.exe"),
@@ -27,14 +28,53 @@ DEFAULT_BINARY_PATHS = (
 )
 
 
-def find_fastfight_binary(explicit_path=None):
-    if explicit_path and os.path.isfile(explicit_path):
-        return os.path.abspath(explicit_path)
+def _newest_rust_src_mtime(root):
+    src_dir = os.path.join(root, "sim_fastfight", "src")
+    if not os.path.isdir(src_dir):
+        return 0.0
+    newest = 0.0
+    for fn in os.listdir(src_dir):
+        if fn.endswith(".rs"):
+            try:
+                mt = os.path.getmtime(os.path.join(src_dir, fn))
+                if mt > newest:
+                    newest = mt
+            except OSError:
+                pass
+    return newest
+
+
+def find_fastfight_binary(explicit_path=None, allow_stale=False):
+    global _STALE_WARNED
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for rel in DEFAULT_BINARY_PATHS:
-        cand = os.path.join(root, rel)
-        if os.path.isfile(cand):
-            return cand
+    allow_stale = allow_stale or (os.environ.get("MT_ALLOW_STALE_FASTFIGHT", "0") == "1")
+    src_mtime = 0.0 if allow_stale else _newest_rust_src_mtime(root)
+
+    candidates = []
+    if explicit_path and os.path.isfile(explicit_path):
+        candidates.append(os.path.abspath(explicit_path))
+    else:
+        for rel in DEFAULT_BINARY_PATHS:
+            cand = os.path.join(root, rel)
+            if os.path.isfile(cand):
+                candidates.append(cand)
+
+    for cand in candidates:
+        if src_mtime > 0.0:
+            try:
+                if os.path.getmtime(cand) + 1.0 < src_mtime:
+                    if not _STALE_WARNED:
+                        _STALE_WARNED = True
+                        logger.warning(
+                            "[FASTFIGHT] Ignoring stale Rust binary %s (older than sim_fastfight/src/*.rs; "
+                            "rebuild with `cargo build --release` or CI build-fastfight.yml). Using Python v%d.",
+                            cand,
+                            ENGINE_VERSION,
+                        )
+                    continue
+            except OSError:
+                continue
+        return cand
     return None
 
 
@@ -68,6 +108,20 @@ class FastFightEngine:
                 encoding="utf-8",
                 bufsize=1,
             )
+            # Protocol version handshake: ensure binary matches Python ENGINE_VERSION
+            self._proc.stdin.write('{"cmd":"version"}\n')
+            self._proc.stdin.flush()
+            vline = self._proc.stdout.readline()
+            vdata = json.loads(vline) if vline else {}
+            if not isinstance(vdata, dict) or int(vdata.get("version", 0)) != ENGINE_VERSION:
+                logger.warning(
+                    "[FASTFIGHT] Rust binary version mismatch (got %s, expected %d); falling back to Python",
+                    vdata.get("version"),
+                    ENGINE_VERSION,
+                )
+                self._kill_proc_locked()
+                self._rust_failed = True
+                return None
             return self._proc
         except Exception as e:
             logger.warning(f"[FASTFIGHT] failed to spawn Rust daemon ({e}); falling back to Python")
@@ -103,6 +157,8 @@ class FastFightEngine:
                 b["team_b"],
                 match_modifier=b.get("modifier", "none"),
                 seed=int(b.get("seed", 42)),
+                ability_time_scale=b.get("ability_time_scale"),
+                use_s12_ref_stats=b.get("use_s12_ref_stats"),
             )
             for b in battles
         ]
@@ -111,6 +167,31 @@ class FastFightEngine:
         return self.simulate_batch(
             [{"team_a": team_a, "team_b": team_b, "modifier": match_modifier, "seed": int(seed)}]
         )[0]
+
+    def shop_lookahead(self, lookahead_req: dict) -> dict:
+        """Run Monte-Carlo end-of-deploy shop lookahead in Rust (or 1:1 Python fallback)."""
+        if self.binary_path and not self._rust_failed:
+            with self._lock:
+                proc = self._ensure_daemon_locked()
+                if proc is not None:
+                    try:
+                        req = json.dumps(
+                            {"cmd": "lookahead", "lookahead": lookahead_req},
+                            separators=(",", ":"),
+                        )
+                        proc.stdin.write(req + "\n")
+                        proc.stdin.flush()
+                        line = proc.stdout.readline()
+                        if line:
+                            resp = json.loads(line)
+                            if isinstance(resp, dict) and "option_values" in resp:
+                                return resp
+                    except Exception as e:
+                        logger.warning(f"[FASTFIGHT] lookahead daemon error ({e}); falling back to Python")
+                        self._kill_proc_locked()
+                        self._rust_failed = True
+        from core.bellman_search import simulate_shop_lookahead_py
+        return simulate_shop_lookahead_py(lookahead_req)
 
     def _kill_proc_locked(self):
         if self._proc is not None:

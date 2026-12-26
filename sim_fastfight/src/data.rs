@@ -34,6 +34,10 @@ pub enum Ability {
     BbDash,
     GkDash,
     SkCleaveSum,
+    KnightTaunt,
+    RgCloak,
+    Collector,
+    InfernoRamp,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,7 +103,108 @@ pub fn normalize_equipment(eq: &str) -> &str {
         "legendary_equipment_lance" => "legendary_lance",
         "legendary_equipment_axe" => "legendary_axe",
         "legendary_equipment_dagger" => "duchess_dagger",
+        "pekkas_sword" => "pekka_sword",
+        "dagger" => "duchess_dagger",
         other => other,
+    }
+}
+
+pub fn normalize_modifier(m: &str) -> &str {
+    match m {
+        "smart_trade" => "negocios_fructiferos",
+        "first_free" => "invita_la_casa",
+        "monster_drink" => "bebida_monstruosa",
+        "orb_galore" => "orbes_por_doquier",
+        "pandoras_bench" | "pandora_s_bench" => "el_banco_de_pandora",
+        "last_stand" => "ultimo_esfuerzo",
+        "jump_tile" | "jump" => "tile_training",
+        "damage_tile" | "cursed" => "cursed_tile",
+        "invis_tile" | "invisibility" => "invisibility_tile",
+        "you_re_mine" => "youre_mine",
+        other => other,
+    }
+}
+
+pub fn normalize_tile(t: &str) -> Option<&'static str> {
+    match t {
+        "jump" | "jump_tile" | "tile_training" => Some("jump"),
+        "invisibility" | "invisibility_tile" | "invis" | "invis_tile" => Some("invisibility"),
+        "cursed" | "cursed_tile" | "damage_tile" => Some("cursed"),
+        "wormhole" | "wormhole_tile" => Some("wormhole"),
+        _ => None,
+    }
+}
+
+pub fn is_building_id(name: &str) -> bool {
+    matches!(
+        name,
+        "elixir_collector"
+            | "tesla"
+            | "x_bow"
+            | "mortar"
+            | "inferno_tower"
+            | "tombstone"
+            | "the_echo"
+            | "cannon"
+    )
+}
+
+pub fn building_star_stats(name: &str, star: usize) -> Option<(f64, f64, f64)> {
+    let idx = star.clamp(1, 4) - 1;
+    match name {
+        "elixir_collector" => Some(([800.0, 1200.0, 1800.0, 2700.0][idx], 0.0, 99.0)),
+        "tesla" => Some((
+            [600.0, 900.0, 1350.0, 2025.0][idx],
+            [60.0, 96.0, 153.0, 244.0][idx],
+            [0.71, 0.60, 0.50, 0.41][idx],
+        )),
+        "x_bow" => Some((
+            [600.0, 900.0, 1350.0, 2025.0][idx],
+            [200.0, 320.0, 512.0, 819.0][idx],
+            [0.50, 0.42, 0.35, 0.29][idx],
+        )),
+        "mortar" => Some((
+            [600.0, 900.0, 1350.0, 2025.0][idx],
+            [240.0, 384.0, 614.0, 982.0][idx],
+            [2.50, 2.08, 1.75, 1.47][idx],
+        )),
+        "inferno_tower" => Some((
+            [800.0, 1200.0, 1800.0, 2700.0][idx],
+            [20.0, 32.0, 51.0, 81.0][idx],
+            [0.50, 0.42, 0.35, 0.29][idx],
+        )),
+        "tombstone" => Some(([200.0, 800.0, 2000.0, 4000.0][idx], 0.0, 99.0)),
+        "the_echo" => Some(([600.0, 900.0, 1350.0, 2025.0][idx], 0.0, 99.0)),
+        "cannon" => Some((
+            [600.0, 900.0, 1350.0, 2025.0][idx],
+            [120.0, 192.0, 307.0, 491.0][idx],
+            [0.90, 0.80, 0.70, 0.60][idx],
+        )),
+        _ => None,
+    }
+}
+
+pub fn ability_cast_time(name: &str) -> f64 {
+    match name {
+        "magic_archer" => 1.2,
+        "knight" => 1.4,
+        "goblin_machine" => 1.5,
+        "musketeer" => 1.8,
+        "pekka" | "royal_giant" => 2.0,
+        "boss_bandit" | "witch" | "bandit" | "golden_knight" | "skeleton_king" => 2.1,
+        "giant" => 2.2,
+        "mega_knight" => 2.4,
+        "bomber" | "princess" => 2.7,
+        "archer_queen" => 3.0,
+        "royal_ghost" => 0.0,
+        _ => 2.1,
+    }
+}
+
+pub fn card_level_scale(level: Option<i32>) -> f64 {
+    match level {
+        Some(lvl) if (1..16).contains(&lvl) => 1.02_f64.powi(lvl - 16),
+        _ => 1.0,
     }
 }
 
@@ -144,7 +249,7 @@ pub fn troop_spec(name: &str) -> TroopSpec {
         },
         "knight" => TroopSpec {
             hp: 1220.0, dmg: 92.0, hit_speed: 1.35, range_hex: 1.4, move_speed: 1.45,
-            ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
+            ability: Ability::KnightTaunt, ability_cd: 4.0, ability_val: 0.20,
             role: Role::Front, traits: &["noble", "tank"],
         },
         "spear_goblin" => TroopSpec {
@@ -195,7 +300,7 @@ pub fn troop_spec(name: &str) -> TroopSpec {
         },
         "royal_ghost" => TroopSpec {
             hp: 860.0, dmg: 108.0, hit_speed: 1.60, range_hex: 1.4, move_speed: 1.60,
-            ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
+            ability: Ability::RgCloak, ability_cd: 5.0, ability_val: 3.0,
             role: Role::Mid, traits: &["undead", "assassin"],
         },
         "valkyrie" => TroopSpec {
@@ -265,7 +370,7 @@ pub fn troop_spec(name: &str) -> TroopSpec {
             ability: Ability::SkCleaveSum, ability_cd: 5.0, ability_val: 2.0,
             role: Role::Front, traits: &["undead", "warrior"],
         },
-        // Special objects
+        // Special objects & buildings
         "trait_dummy" => TroopSpec {
             hp: 950.0, dmg: 0.0, hit_speed: 99.0, range_hex: 1.0, move_speed: 0.0,
             ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
@@ -273,6 +378,46 @@ pub fn troop_spec(name: &str) -> TroopSpec {
         },
         "skeleton" => TroopSpec {
             hp: 240.0, dmg: 52.0, hit_speed: 1.25, range_hex: 1.3, move_speed: 1.55,
+            ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
+            role: Role::Mid, traits: &[],
+        },
+        "elixir_collector" => TroopSpec {
+            hp: 800.0, dmg: 0.0, hit_speed: 99.0, range_hex: 1.0, move_speed: 0.0,
+            ability: Ability::Collector, ability_cd: 10.0, ability_val: 1.0,
+            role: Role::Back, traits: &[],
+        },
+        "tesla" => TroopSpec {
+            hp: 600.0, dmg: 60.0, hit_speed: 0.71, range_hex: 2.0, move_speed: 0.0,
+            ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
+            role: Role::Front, traits: &[],
+        },
+        "x_bow" => TroopSpec {
+            hp: 600.0, dmg: 200.0, hit_speed: 0.50, range_hex: 8.0, move_speed: 0.0,
+            ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
+            role: Role::Back, traits: &[],
+        },
+        "mortar" => TroopSpec {
+            hp: 600.0, dmg: 240.0, hit_speed: 2.50, range_hex: 6.0, move_speed: 0.0,
+            ability: Ability::PrincessAoe, ability_cd: 0.0, ability_val: 0.50,
+            role: Role::Back, traits: &[],
+        },
+        "inferno_tower" => TroopSpec {
+            hp: 800.0, dmg: 20.0, hit_speed: 0.50, range_hex: 3.0, move_speed: 0.0,
+            ability: Ability::InfernoRamp, ability_cd: 0.0, ability_val: 8.0,
+            role: Role::Mid, traits: &[],
+        },
+        "tombstone" => TroopSpec {
+            hp: 200.0, dmg: 0.0, hit_speed: 99.0, range_hex: 1.0, move_speed: 0.0,
+            ability: Ability::SummonSkels, ability_cd: 3.0, ability_val: 1.0,
+            role: Role::Back, traits: &[],
+        },
+        "the_echo" => TroopSpec {
+            hp: 600.0, dmg: 0.0, hit_speed: 99.0, range_hex: 1.0, move_speed: 0.0,
+            ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
+            role: Role::Front, traits: &[],
+        },
+        "cannon" => TroopSpec {
+            hp: 600.0, dmg: 120.0, hit_speed: 0.90, range_hex: 3.5, move_speed: 0.0,
             ability: Ability::None, ability_cd: 0.0, ability_val: 0.0,
             role: Role::Mid, traits: &[],
         },

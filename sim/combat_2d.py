@@ -15,10 +15,16 @@ matching `sim_fastfight/` (Rust) specification-for-specification:
 """
 
 from dataclasses import dataclass, field
+import json
 import math
+import os
+from pathlib import Path
 
+from config.modifiers import normalize_modifier_id
 from config.traits import TROOP_TRAITS, trait_counts
 from config.unit_roles import troop_role
+
+ENGINE_VERSION = 2
 
 # Arena geometry constants
 ROWS_PER_SIDE = 4
@@ -64,7 +70,7 @@ TROOP_2D_SPECS = {
     "bomber":            (680.0,  126.0, 1.75, 3.6, 1.35, "splash_2",      0.0, 0.70),
     "firecracker":       (640.0,  108.0, 1.75, 4.2, 1.40, "cone_3",        0.0, 0.60),
     "goblin":            (720.0,  104.0, 1.15, 1.4, 1.75, "gob_elixir",    0.0, 6.0),
-    "knight":           (1220.0,   92.0, 1.35, 1.4, 1.45, "none",          0.0, 0.0),
+    "knight":           (1220.0,   92.0, 1.35, 1.4, 1.45, "knight_taunt",  4.0, 0.20),
     "spear_goblin":      (560.0,   84.0, 1.35, 3.5, 1.50, "none",          0.0, 0.0),
     # 3 Elixir
     "dart_goblin":       (650.0,   76.0, 0.83, 4.4, 1.55, "poison_pct",    0.0, 0.020),
@@ -75,7 +81,7 @@ TROOP_2D_SPECS = {
     "magic_archer":      (720.0,   92.0, 1.10, 4.8, 1.40, "line_pierce",   0.0, 0.75),
     "musketeer":         (984.0,   98.0, 1.10, 4.4, 1.40, "musk_push",     3.5, 1.25),
     "pekka":            (1396.0,  340.0, 2.30, 1.5, 1.25, "pekka_sweep",   4.5, 1.45),
-    "royal_ghost":       (860.0,  108.0, 1.60, 1.4, 1.60, "none",          0.0, 0.0),
+    "royal_ghost":       (860.0,  108.0, 1.60, 1.4, 1.60, "rg_cloak",      5.0, 3.00),
     "valkyrie":         (1354.0,  135.0, 1.40, 1.5, 1.45, "valk_spin",     0.0, 0.75),
     # 4 Elixir
     "bandit":           (1080.0,  162.0, 1.10, 1.4, 1.75, "dash_burst",    4.0, 1.70),
@@ -91,10 +97,117 @@ TROOP_2D_SPECS = {
     "boss_bandit":      (1580.0,  165.0, 1.25, 1.5, 1.70, "bb_dash",       4.5, 1.55),
     "golden_knight":    (1280.0,  149.0, 1.15, 1.4, 1.70, "gk_dash",       4.0, 1.65),
     "skeleton_king":    (1620.0,  150.0, 1.45, 1.5, 1.40, "sk_cleave_sum", 5.0, 2.0),
-    # Special arena objects
+    # Special arena objects & Season 12 defensive buildings
     "trait_dummy":       (950.0,    0.0, 99.0, 1.0, 0.00, "none",          0.0, 0.0),
     "skeleton":          (240.0,   52.0, 1.25, 1.3, 1.55, "none",          0.0, 0.0),
+    "elixir_collector":  (800.0,    0.0, 99.0, 1.0, 0.00, "collector",    10.0, 1.0),
+    "tesla":             (600.0,   60.0, 0.71, 2.0, 0.00, "none",          0.0, 0.0),
+    "x_bow":             (600.0,  200.0, 0.50, 8.0, 0.00, "none",          0.0, 0.0),
+    "mortar":            (600.0,  240.0, 2.50, 6.0, 0.00, "princess_aoe",  0.0, 0.50),
+    "inferno_tower":     (800.0,   20.0, 0.50, 3.0, 0.00, "inferno_ramp",  0.0, 8.0),
+    "tombstone":         (200.0,    0.0, 99.0, 1.0, 0.00, "summon_skels",  3.0, 1.0),
+    "the_echo":          (600.0,    0.0, 99.0, 1.0, 0.00, "none",          0.0, 0.0),
+    "cannon":            (600.0,  120.0, 0.90, 3.5, 0.00, "none",          0.0, 0.0),
 }
+
+# Season 12 exact building star tables (HP[1..4], DMG[1..4], hit_speed[1..4])
+# Adapted from arapchonok/CR-Merge-Tactics-AI-Bot (MIT License) / mergetactics.gg S12.
+BUILDING_IDS = frozenset({
+    "elixir_collector",
+    "tesla",
+    "x_bow",
+    "mortar",
+    "inferno_tower",
+    "tombstone",
+    "the_echo",
+    "cannon",
+})
+
+BUILDING_STAR_TABLES = {
+    "elixir_collector": ((800.0, 1200.0, 1800.0, 2700.0), (0.0, 0.0, 0.0, 0.0), (99.0, 99.0, 99.0, 99.0)),
+    "tesla":            ((600.0,  900.0, 1350.0, 2025.0), (60.0, 96.0, 153.0, 244.0), (0.71, 0.60, 0.50, 0.41)),
+    "x_bow":            ((600.0,  900.0, 1350.0, 2025.0), (200.0, 320.0, 512.0, 819.0), (0.50, 0.42, 0.35, 0.29)),
+    "mortar":           ((600.0,  900.0, 1350.0, 2025.0), (240.0, 384.0, 614.0, 982.0), (2.50, 2.08, 1.75, 1.47)),
+    "inferno_tower":    ((800.0, 1200.0, 1800.0, 2700.0), (20.0, 32.0, 51.0, 81.0), (0.50, 0.42, 0.35, 0.29)),
+    "tombstone":        ((200.0,  800.0, 2000.0, 4000.0), (0.0, 0.0, 0.0, 0.0), (99.0, 99.0, 99.0, 99.0)),
+    "the_echo":         ((600.0,  900.0, 1350.0, 2025.0), (0.0, 0.0, 0.0, 0.0), (99.0, 99.0, 99.0, 99.0)),
+    "cannon":           ((600.0,  900.0, 1350.0, 2025.0), (120.0, 192.0, 307.0, 491.0), (0.90, 0.80, 0.70, 0.60)),
+}
+
+# Measured Season 12 ability cast/windup durations in seconds (from 817 recorded fights,
+# arapchonok/CR-Merge-Tactics-AI-Bot MIT). Prevents unrealistically fast fights and
+# overrating expensive cast-heavy units in late rounds. Set MT_FIGHT_TEMPO=0 to disable.
+ABILITY_CAST_TIME = {
+    "magic_archer": 1.2,
+    "knight": 1.4,
+    "goblin_machine": 1.5,
+    "musketeer": 1.8,
+    "pekka": 2.0,
+    "royal_giant": 2.0,
+    "boss_bandit": 2.1,
+    "witch": 2.1,
+    "bandit": 2.1,
+    "golden_knight": 2.1,
+    "skeleton_king": 2.1,
+    "giant": 2.2,
+    "mega_knight": 2.4,
+    "bomber": 2.7,
+    "princess": 2.7,
+    "archer_queen": 3.0,
+    "royal_ghost": 0.0,  # stays active while invisible
+}
+DEFAULT_ABILITY_CAST_TIME = 2.1
+
+# Special tile aliases
+TILE_ALIASES = {
+    "jump": "jump",
+    "jump_tile": "jump",
+    "tile_training": "jump",
+    "invisibility": "invisibility",
+    "invisibility_tile": "invisibility",
+    "invis": "invisibility",
+    "invis_tile": "invisibility",
+    "cursed": "cursed",
+    "cursed_tile": "cursed",
+    "damage_tile": "cursed",
+    "wormhole": "wormhole",
+    "wormhole_tile": "wormhole",
+}
+
+
+def normalize_tile_id(tile_id):
+    if not tile_id:
+        return None
+    return TILE_ALIASES.get(str(tile_id).strip().lower())
+
+
+def card_level_scale(level) -> float:
+    """Supercell card-level scaling relative to Level 16 reference (`1.02**(level - 16)`)."""
+    if level is None or isinstance(level, bool):
+        return 1.0
+    try:
+        lvl = int(level)
+    except (TypeError, ValueError):
+        return 1.0
+    if 1 <= lvl < 16:
+        return 1.02 ** (lvl - 16)
+    return 1.0
+
+
+_S12_REF_CACHE = None
+
+
+def load_s12_troop_reference():
+    """Load mergetactics.gg S12 Dec 8 lvl-16 troop reference table (cached)."""
+    global _S12_REF_CACHE
+    if _S12_REF_CACHE is None:
+        ref_path = Path(__file__).resolve().parent.parent / "data" / "reference" / "troop_stats_reference.json"
+        if ref_path.is_file():
+            raw = json.loads(ref_path.read_text(encoding="utf-8"))
+            _S12_REF_CACHE = raw.get("troops", raw) if isinstance(raw, dict) else {}
+        else:
+            _S12_REF_CACHE = {}
+    return _S12_REF_CACHE
 
 # Equipment ID alias normalization (live template names <-> canonical simulator IDs)
 EQUIPMENT_ALIASES = {
@@ -110,6 +223,8 @@ EQUIPMENT_ALIASES = {
     "legendary_equipment_lance": "legendary_lance",
     "legendary_equipment_axe": "legendary_axe",
     "legendary_equipment_dagger": "duchess_dagger",
+    "pekkas_sword": "pekka_sword",
+    "dagger": "duchess_dagger",
 }
 
 _TANK_ITEMS = frozenset({
@@ -248,9 +363,12 @@ class Unit2D:
     goblin_step: int = 0
     is_summon: bool = False
     is_dummy: bool = False
+    is_building: bool = False
+    cursed_tile: bool = False
     # Runtime combat state
     atk_cd: float = 0.0
     abil_timer: float = 0.0
+    cast_lock_timer: float = 0.0
     stun_timer: float = 0.0
     slow_timer: float = 0.0
     cloak_timer: float = 0.0
@@ -260,6 +378,8 @@ class Unit2D:
     cape_haste_timer: float = 0.0
     ranger_stacks: int = 0
     goblin_hits: int = 0
+    inferno_target_idx: int = -1
+    inferno_hits: int = 0
     clan_triggered: bool = False
     demolisher_done: bool = False
     mp_pancake_done: bool = False
@@ -282,23 +402,50 @@ class Unit2D:
 
 
 def _normalize_team_spec(team_spec):
-    """Accept flexible team dicts (`units`, `items`, `extra_traits`, `ruler`, `rounds_lost`, `undead_kos`, `num_dummies`)."""
+    """Accept flexible team dicts (`units`, `items`, `extra_traits`, `ruler`, `rounds_lost`, `undead_kos`, `num_dummies`, `card_level`, `special_tiles`)."""
     raw_units = []
+    default_lvl = team_spec.get("card_level")
     for item in team_spec.get("units") or ():
         if isinstance(item, dict):
+            nm = str(item["name"])
+            if nm == "stab_goblin":
+                nm = "goblin"
             raw_units.append(
                 {
-                    "name": str(item["name"]),
+                    "name": nm,
                     "star": max(1, min(4, int(item.get("star", 1)))),
                     "row": item.get("row"),
                     "col": item.get("col"),
+                    "tile": normalize_tile_id(item.get("tile")),
+                    "card_level": item.get("card_level", default_lvl),
                 }
             )
         else:
-            nm, st = item[0], int(item[1])
+            nm, st = str(item[0]), int(item[1])
+            if nm == "stab_goblin":
+                nm = "goblin"
             row = item[2] if len(item) >= 4 else None
             col = item[3] if len(item) >= 4 else None
-            raw_units.append({"name": str(nm), "star": max(1, min(4, st)), "row": row, "col": col})
+            raw_units.append(
+                {
+                    "name": nm,
+                    "star": max(1, min(4, st)),
+                    "row": row,
+                    "col": col,
+                    "tile": None,
+                    "card_level": default_lvl,
+                }
+            )
+    raw_tiles = {}
+    for k, v in (team_spec.get("special_tiles") or {}).items():
+        norm_t = normalize_tile_id(v)
+        if not norm_t:
+            continue
+        if isinstance(k, (tuple, list)) and len(k) == 2:
+            raw_tiles[(int(k[0]), int(k[1]))] = norm_t
+        elif isinstance(k, str) and "," in k:
+            parts = k.split(",", 1)
+            raw_tiles[(int(parts[0].strip()), int(parts[1].strip()))] = norm_t
     return {
         "units": raw_units,
         "items": list(team_spec.get("items") or ()),
@@ -307,6 +454,7 @@ def _normalize_team_spec(team_spec):
         "rounds_lost": int(team_spec.get("rounds_lost") or 0),
         "undead_kos": int(team_spec.get("undead_kos") or 0),
         "num_dummies": int(team_spec.get("num_dummies") or 0),
+        "special_tiles": raw_tiles,
     }
 
 
@@ -345,14 +493,17 @@ def _apply_equipment(unit, eq_id):
         unit.dagger_hits += 8
 
 
-def _build_team_2d(team_spec, side, match_modifier="none"):
+def _build_team_2d(team_spec, side, match_modifier="none", use_s12_ref_stats=False):
     spec = _normalize_team_spec(team_spec)
+    mod_id = normalize_modifier_id(match_modifier)
     is_a = (side == 0)
     raw_units = spec["units"]
     placements = default_layout_for_team(raw_units)
     pos_by_idx = {idx: pos for idx, pos in placements}
+    special_tiles = spec["special_tiles"]
+    s12_ref = load_s12_troop_reference() if use_s12_ref_stats else {}
 
-    names = [u["name"] for u in raw_units if u["name"] != "trait_dummy"]
+    names = [u["name"] for u in raw_units if u["name"] != "trait_dummy" and u["name"] not in BUILDING_IDS]
     counts = trait_counts(names)
     if spec["ruler"] == "barbarian_king":
         counts["clan"] = counts.get("clan", 0) + 1
@@ -375,6 +526,28 @@ def _build_team_2d(team_spec, side, match_modifier="none"):
     ruler_as = 1.0 + (0.15 * spec["rounds_lost"] if spec["ruler"] == "barbarian_king" else 0.0)
     undead_mult = 1.0 + UNDEAD_KO[und_s] * spec["undead_kos"]
 
+    has_explicit_tile = any(u.get("tile") for u in raw_units) or bool(special_tiles)
+    mod_default_tile = {
+        "tile_training": ("jump", (0, 2)),
+        "cursed_tile": ("cursed", (0, 2)),
+        "invisibility_tile": ("invisibility", (3, 2)),
+    }.get(mod_id)
+    mod_tile_idx = None
+    if mod_default_tile is not None and not has_explicit_tile and raw_units:
+        target_rc = mod_default_tile[1]
+        cands = [
+            i for i, u in enumerate(raw_units)
+            if u["name"] != "trait_dummy" and u["name"] not in BUILDING_IDS
+        ]
+        if cands:
+            mod_tile_idx = min(
+                cands,
+                key=lambda i: (
+                    abs(pos_by_idx[i][0] - target_rc[0]) + abs(pos_by_idx[i][1] - target_rc[1]),
+                    i,
+                ),
+            )
+
     units = []
     for idx, u_in in enumerate(raw_units):
         name = u_in["name"]
@@ -382,10 +555,32 @@ def _build_team_2d(team_spec, side, match_modifier="none"):
         base_hp, base_dmg, hit_spd, rng_hex, mv_spd, abil, abil_cd, abil_val = TROOP_2D_SPECS.get(
             name, (900.0, 100.0, 1.35, 1.5, 1.45, "none", 0.0, 0.0)
         )
-        is_dummy = (name == "trait_dummy")
-        hp = base_hp if is_dummy else base_hp * STAR_HP_MULT[st]
-        dmg = 0.0 if is_dummy else base_dmg * STAR_DMG_MULT[st]
-        as_mult = ruler_as
+        is_dummy = (name in ("trait_dummy", "the_echo"))
+        is_building = (name in BUILDING_IDS)
+        if is_building and name in BUILDING_STAR_TABLES:
+            hp_tbl, dmg_tbl, hs_tbl = BUILDING_STAR_TABLES[name]
+            hp = hp_tbl[st - 1]
+            dmg = dmg_tbl[st - 1]
+            hit_spd = hs_tbl[st - 1]
+            if name == "elixir_collector":
+                abil_cd = (10.0, 8.0, 5.0, 3.0)[st - 1]
+        elif use_s12_ref_stats and name in s12_ref and not is_dummy:
+            ref_row = s12_ref[name]
+            hp = float(ref_row["hp"][st - 1])
+            dmg = float(ref_row["damage"][st - 1])
+            hit_spd = float(ref_row["hit_speed"])
+            rng_hex = max(1.4, float(ref_row["range"]) + 0.4)
+        else:
+            hp = base_hp if is_dummy else base_hp * STAR_HP_MULT[st]
+            dmg = 0.0 if is_dummy else base_dmg * STAR_DMG_MULT[st]
+
+        if not is_dummy and not is_building:
+            lvl_scale = card_level_scale(u_in.get("card_level"))
+            if lvl_scale != 1.0:
+                hp *= lvl_scale
+                dmg *= lvl_scale
+
+        as_mult = ruler_as if not is_building else 1.0
         shield = 0.0
         tank_shield = 0.0
         lifesteal = 0.0
@@ -397,7 +592,9 @@ def _build_team_2d(team_spec, side, match_modifier="none"):
             shield += 0.25 * hp
         if abil == "mp_pancake":
             abil_cd = (12.0, 12.0, 10.0, 8.0, 6.0)[st]
-        if abil == "gob_elixir":
+        elif abil == "rg_cloak":
+            abil_cd = (5.0, 5.0, 4.0, 3.0, 1.0)[st]
+        elif abil == "gob_elixir":
             base_hits = (6, 6, 5, 4, 3)[st]
             abil_val = float(max(2, base_hits - GOBLIN_HIT_REDUCTION[gob_s]))
 
@@ -420,10 +617,21 @@ def _build_team_2d(team_spec, side, match_modifier="none"):
             dmg *= undead_mult
 
         row_loc, col_loc = pos_by_idx[idx]
+        unit_tile = u_in.get("tile") or special_tiles.get((row_loc, col_loc))
+        if unit_tile is None and mod_tile_idx == idx and mod_default_tile is not None:
+            unit_tile = mod_default_tile[0]
+
         # Mirror enemy column so symmetric layouts align properly across the center line
         col_g = col_loc if is_a else (COLS - 1 - col_loc)
         row_g = side_row_to_global(row_loc, is_a)
+        if unit_tile == "wormhole" and not is_dummy and not is_building:
+            row_g = (TOTAL_ROWS - 1) - row_g
         wx, wy = hex_to_world(row_g, col_g)
+
+        start_cloak = 5.0 if (unit_tile == "invisibility" and not is_dummy) else 0.0
+        is_cursed = (unit_tile == "cursed" and not is_dummy and not is_building)
+        if is_cursed:
+            dmg *= 1.50
 
         u2d = Unit2D(
             name=name,
@@ -458,18 +666,21 @@ def _build_team_2d(team_spec, side, match_modifier="none"):
             warrior_ms=WARRIOR_MS[war_s] if "warrior" in traits else 0.0,
             goblin_step=gob_s if "goblin" in traits else 0,
             is_dummy=is_dummy,
+            is_building=is_building,
+            cursed_tile=is_cursed,
+            cloak_timer=start_cloak,
         )
         # Superstar precharge fills starting ability bar
         if u2d.superstar_step and u2d.ability_cd > 0.0:
             u2d.abil_timer = u2d.ability_cd * SUPER_PRECHARGE[u2d.superstar_step]
-        # Assassin opening leap onto enemy backline column!
-        if is_ass and not is_dummy:
+        # Assassin or Jump Tile opening leap onto enemy backline column!
+        if (is_ass or unit_tile == "jump") and not is_dummy and not is_building:
             leap_row_g = (TOTAL_ROWS - 1) if is_a else 0
             u2d.x, u2d.y = hex_to_world(leap_row_g, col_g)
         units.append(u2d)
 
     # Ace Captain receives 3x Ace bonus
-    real_non_dummy = [u for u in units if not u.is_dummy]
+    real_non_dummy = [u for u in units if not u.is_dummy and not u.is_building]
     if ace_s and real_non_dummy:
         captain = max(real_non_dummy, key=lambda u: u.max_hp + 6.0 * (u.dmg / max(0.2, u.hit_speed)))
         if "ace" in TROOP_TRAITS.get(captain.name, ()):
@@ -496,7 +707,7 @@ def _build_team_2d(team_spec, side, match_modifier="none"):
 
             eq_norm = EQUIPMENT_ALIASES.get(str(eq_id), str(eq_id))
             bearer = None
-            if b_idx is not None and 0 <= b_idx < len(units) and not units[b_idx].is_dummy:
+            if b_idx is not None and 0 <= b_idx < len(units) and not units[b_idx].is_dummy and not units[b_idx].is_building:
                 bearer = units[b_idx]
             elif b_name:
                 matches = [u for u in real_non_dummy if u.name == b_name]
@@ -511,16 +722,17 @@ def _build_team_2d(team_spec, side, match_modifier="none"):
                     dps_i += 1
             _apply_equipment(bearer, eq_norm)
 
-    # Modifier `bebida_monstruosa`: lowest-HP real troop gains +100% HP and +50% DMG!
-    if match_modifier == "bebida_monstruosa" and real_non_dummy:
+    # Modifier `bebida_monstruosa` / `monster_drink`: lowest-HP real troop gains +100% HP and +50% DMG!
+    if mod_id == "bebida_monstruosa" and real_non_dummy:
         monster = min(real_non_dummy, key=lambda u: (u.max_hp, u.name))
         monster.max_hp *= 2.0
         monster.hp *= 2.0
         monster.dmg *= 1.50
 
-    # Spawn extra Trait Dummies (if not already explicitly present in `units`)
+    # Spawn extra Trait Dummies (including `trait_dummy` modifier if none explicitly present)
     existing_dummies = sum(1 for u in units if u.is_dummy)
-    extra_dummies = max(0, spec["num_dummies"] - existing_dummies)
+    target_dummies = spec["num_dummies"] + (1 if mod_id == "trait_dummy" and existing_dummies == 0 and spec["num_dummies"] == 0 else 0)
+    extra_dummies = max(0, target_dummies - existing_dummies)
     for d_i in range(extra_dummies):
         d_col = (2, 1, 3, 0, 4)[d_i % 5]
         d_row_g = side_row_to_global(0, is_a)
@@ -640,6 +852,11 @@ def _apply_hit_2d(attacker, target, raw_dmg, stun_s, allies_of_target, enemies_o
                 for e in enemies_of_target:
                     if e.hp > 0.0 and _dist2d(target.x, target.y, e.x, e.y) <= 2.3:
                         e.hp -= bomb * (1.0 - e.dmg_reduction)
+            if target.cursed_tile:
+                cursed_blast = 0.25 * target.max_hp
+                for e in enemies_of_target:
+                    if e.hp > 0.0 and _dist2d(target.x, target.y, e.x, e.y) <= 2.0:
+                        e.hp -= cursed_blast * (1.0 - e.dmg_reduction)
             return True
     return False
 
@@ -674,22 +891,41 @@ def _spawn_skeletons_2d(owner, team, count):
         )
 
 
-def simulate_combat_2d(team_a_spec, team_b_spec, match_modifier="none", seed=42):
+def simulate_combat_2d(
+    team_a_spec,
+    team_b_spec,
+    match_modifier="none",
+    seed=42,
+    ability_time_scale=None,
+    use_s12_ref_stats=None,
+):
     """Run one complete deterministic 2D Hex battle at `dt = 0.1s`.
 
     Returns dict:
         - `winner`: `"A"`, `"B"`, or `"draw"`
-        - `survivors_a`, `survivors_b`: surviving non-summon non-dummy counts
+        - `survivors_a`, `survivors_b`: surviving non-summon non-dummy non-building counts
         - `damage_to_a`, `damage_to_b`: exact HP damage (`1 + survivors` to loser)
         - `kos_a`, `kos_b`: total KOs scored by each side
-        - `goblin_elixir_a`, `goblin_elixir_b`: combat elixir generated by Goblins
+        - `goblin_elixir_a`, `goblin_elixir_b`: combat elixir generated by Goblins / Collectors
         - `hp_frac_a`, `hp_frac_b`: remaining HP fractions
         - `duration_s`: combat duration in seconds
         - `score`: continuous evaluation score for placement optimization
     """
+    if ability_time_scale is None:
+        ability_time_scale = 0.0 if os.environ.get("MT_FIGHT_TEMPO", "1") == "0" else 1.0
+    else:
+        ability_time_scale = max(0.0, float(ability_time_scale))
+    if use_s12_ref_stats is None:
+        use_s12_ref_stats = os.environ.get("MT_S12_REF_STATS", "0") == "1"
+    mod_id = normalize_modifier_id(match_modifier)
+
     rng = SplitMix64(seed)
-    team_a = _build_team_2d(team_a_spec, side=0, match_modifier=match_modifier)
-    team_b = _build_team_2d(team_b_spec, side=1, match_modifier=match_modifier)
+    team_a = _build_team_2d(
+        team_a_spec, side=0, match_modifier=mod_id, use_s12_ref_stats=bool(use_s12_ref_stats)
+    )
+    team_b = _build_team_2d(
+        team_b_spec, side=1, match_modifier=mod_id, use_s12_ref_stats=bool(use_s12_ref_stats)
+    )
 
     if not team_a and not team_b:
         return {
@@ -746,10 +982,12 @@ def simulate_combat_2d(team_a_spec, team_b_spec, match_modifier="none", seed=42)
         t_sec = tick * DT
         frenzy = FRENZY_MULT if tick >= FRENZY_START_TICK else 1.0
 
-        # Modifier `ultimo_esfuerzo`: last surviving non-dummy troop deals +100% DMG!
-        if match_modifier == "ultimo_esfuerzo":
+        # Modifier `ultimo_esfuerzo` / `last_stand`: last surviving non-dummy troop deals +100% DMG!
+        if mod_id == "ultimo_esfuerzo":
             for alive_side in (alive_a, alive_b):
-                real_alive = [u for u in alive_side if not u.is_dummy and not u.is_summon]
+                real_alive = [
+                    u for u in alive_side if not u.is_dummy and not u.is_summon and not u.is_building
+                ]
                 if len(real_alive) == 1 and not real_alive[0].last_stand_applied:
                     real_alive[0].last_stand_applied = True
                     real_alive[0].dmg *= 2.0
@@ -788,8 +1026,34 @@ def simulate_combat_2d(team_a_spec, team_b_spec, match_modifier="none", seed=42)
                     u.cape_haste_timer = max(0.0, u.cape_haste_timer - DT)
                 if u.slow_timer > 0.0:
                     u.slow_timer = max(0.0, u.slow_timer - DT)
+                # Cursed Tile DoT burn (5% max HP/s) + explosion on self-burn KO
+                if u.cursed_tile:
+                    u.hp -= 0.05 * u.max_hp * DT
+                    if u.hp <= 0.0:
+                        cursed_blast = 0.25 * u.max_hp
+                        for e in enemies_all:
+                            if e.hp > 0.0 and _dist2d(u.x, u.y, e.x, e.y) <= 2.0:
+                                e.hp -= cursed_blast * (1.0 - e.dmg_reduction)
+                        continue
                 if u.stun_timer > 0.0:
                     u.stun_timer = max(0.0, u.stun_timer - DT)
+                    continue
+                if u.cast_lock_timer > 0.0:
+                    u.cast_lock_timer = max(0.0, u.cast_lock_timer - DT)
+                    continue
+
+                # Passive timed structures (Elixir Collector / Tombstone) act without needing target in range
+                if u.ability == "collector" and u.ability_cd > 0.0:
+                    u.abil_timer += DT
+                    if u.abil_timer >= u.ability_cd:
+                        u.abil_timer -= u.ability_cd
+                        gob_elx[s_idx] += 1
+                    continue
+                if u.is_building and u.ability == "summon_skels" and u.ability_cd > 0.0:
+                    u.abil_timer += DT
+                    if u.abil_timer >= u.ability_cd:
+                        u.abil_timer -= u.ability_cd
+                        _spawn_skeletons_2d(u, allies_all, int(u.ability_val))
                     continue
 
                 tgt = _pick_target(u, defenders)
@@ -797,8 +1061,10 @@ def simulate_combat_2d(team_a_spec, team_b_spec, match_modifier="none", seed=42)
                     break
 
                 dist = _dist2d(u.x, u.y, tgt.x, tgt.y)
-                # Move closer if out of range
+                # Move closer if out of range (buildings are immobile)
                 if dist > u.range_hex:
+                    if u.is_building or u.move_speed <= 0.0:
+                        continue
                     ms_mult = 1.0 + (u.warrior_ms if t_sec >= 5.0 else 0.0)
                     if u.slow_timer > 0.0:
                         ms_mult *= 0.65
@@ -878,6 +1144,16 @@ def simulate_combat_2d(team_a_spec, team_b_spec, match_modifier="none", seed=42)
                                 _apply_hit_2d(u, e, u.dmg * u.ability_val, 0.0, enemies_all, allies_all, ko_box)
                     elif u.ability == "rg_stun":
                         _apply_hit_2d(u, tgt, u.dmg * u.ability_val, 0.6, enemies_all, allies_all, ko_box)
+                    elif u.ability == "knight_taunt":
+                        u.shield += u.max_hp * u.ability_val
+                    elif u.ability == "rg_cloak":
+                        u.cloak_timer = max(u.cloak_timer, u.ability_val)
+
+                    if ability_time_scale > 0.0:
+                        cast_t = ABILITY_CAST_TIME.get(u.name, DEFAULT_ABILITY_CAST_TIME)
+                        if cast_t > 0.0:
+                            u.cast_lock_timer = max(u.cast_lock_timer, cast_t * ability_time_scale)
+                            continue
 
                 u.atk_cd -= DT * eff_as
                 if u.atk_cd > 0.0:
@@ -905,6 +1181,15 @@ def simulate_combat_2d(team_a_spec, team_b_spec, match_modifier="none", seed=42)
 
                 if u.ability == "poison_pct":
                     hit_dmg += tgt.max_hp * u.ability_val
+                elif u.ability == "inferno_ramp":
+                    tgt_id = id(tgt)
+                    if u.inferno_target_idx == tgt_id:
+                        u.inferno_hits += 1
+                    else:
+                        u.inferno_target_idx = tgt_id
+                        u.inferno_hits = 1
+                    ramp_mult = min(u.ability_val, float(1 << min(3, (u.inferno_hits - 1) // 2)))
+                    hit_dmg *= ramp_mult
 
                 # Goblin hit-counter -> combat elixir proc!
                 if u.ability == "gob_elixir":
@@ -962,8 +1247,8 @@ def simulate_combat_2d(team_a_spec, team_b_spec, match_modifier="none", seed=42)
                 else:
                     _apply_hit_2d(u, tgt, hit_dmg, stun_s, enemies_all, allies_all, ko_box)
 
-    surv_a = sum(1 for u in team_a if u.hp > 0.0 and not u.is_summon and not u.is_dummy)
-    surv_b = sum(1 for u in team_b if u.hp > 0.0 and not u.is_summon and not u.is_dummy)
+    surv_a = sum(1 for u in team_a if u.hp > 0.0 and not u.is_summon and not u.is_dummy and not u.is_building)
+    surv_b = sum(1 for u in team_b if u.hp > 0.0 and not u.is_summon and not u.is_dummy and not u.is_building)
     rem_hp_a = sum(max(0.0, u.hp) for u in team_a if not u.is_dummy and not u.is_summon)
     rem_hp_b = sum(max(0.0, u.hp) for u in team_b if not u.is_dummy and not u.is_summon)
     frac_a = rem_hp_a / init_hp_a

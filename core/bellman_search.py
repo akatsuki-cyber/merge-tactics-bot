@@ -569,3 +569,190 @@ class BellmanExpectimaxEngine:
             })
         ranked.sort(key=lambda r: -r["q_val"])
         return ranked
+
+
+# ---------------------------------------------------------------------------
+# Lot 3 — Monte-Carlo Shop Lookahead (1:1 Python twin of `sim_fastfight/src/lookahead.rs`)
+# ---------------------------------------------------------------------------
+
+def _lookahead_star(c: int) -> int:
+    if c >= 8:
+        return 4
+    if c >= 4:
+        return 3
+    if c >= 2:
+        return 2
+    return 1
+
+
+def _lookahead_eval_roster(copies: dict, elixir: int, team_cap: int) -> float:
+    from config.traits import TROOP_TRAITS
+
+    units = []
+    for nm, cnt in copies.items():
+        if cnt <= 0:
+            continue
+        st = _lookahead_star(cnt)
+        cost = float(unit_costs.get(nm, 3))
+        star_mult = (0.0, 1.0, 3.1, 7.2, 14.5)[st]
+        units.append(((1.6 + 0.55 * cost) * star_mult, nm, st))
+    units.sort(key=lambda x: -x[0])
+    cap = min(len(units), max(1, int(team_cap)))
+
+    board_val = 0.0
+    tr_counts = {}
+    for pwr, nm, _ in units[:cap]:
+        board_val += pwr
+        for tr in TROOP_TRAITS.get(nm, ()):
+            tr_counts[tr] = tr_counts.get(tr, 0) + 1
+
+    bench_val = 0.0
+    for nm, cnt in copies.items():
+        if cnt == 3:
+            bench_val += 1.4 + 0.3 * float(unit_costs.get(nm, 3))
+        elif cnt == 7:
+            bench_val += 2.8 + 0.4 * float(unit_costs.get(nm, 3))
+
+    syn_val = 0.0
+    for c in tr_counts.values():
+        if c >= 6:
+            syn_val += 14.0
+        elif c >= 4:
+            syn_val += 7.0
+        elif c >= 2:
+            syn_val += 2.6
+
+    elx_val = min(18.0, float(max(0, int(elixir)))) * 0.95
+    return board_val + syn_val + bench_val + elx_val
+
+
+def _lookahead_apply_buy(
+    copies: dict,
+    pool: dict,
+    elixir: int,
+    troop: str,
+    cost: int,
+    tag: str,
+    ruler: str,
+    merge_elixir_active: bool,
+    sell_next_round_elixir: int,
+) -> int:
+    prev = copies.get(troop, 0)
+    elx = max(0, int(elixir) - int(cost))
+    if pool.get(troop, 0) > 0:
+        pool[troop] -= 1
+    nxt = prev + 1
+    copies[troop] = nxt
+    if prev in (1, 3, 7):
+        elx += 1
+        if ruler in ("spirit_empress", "empress"):
+            elx += 1
+        if merge_elixir_active:
+            elx += 1
+    if tag in ("cycle", "spear_cycle", "spear_merge", "merge_sell"):
+        st = _lookahead_star(nxt)
+        elx += sell_value(troop, star=st) + int(sell_next_round_elixir)
+        pool[troop] = pool.get(troop, 0) + nxt
+        copies.pop(troop, None)
+    return elx
+
+
+def simulate_shop_lookahead_py(req: dict) -> dict:
+    """1:1 Python twin of Rust `sim_fastfight/src/lookahead.rs::run_shop_lookahead`."""
+    from sim.combat_2d import SplitMix64
+
+    base_copies = {k: int(v) for k, v in (req.get("copies") or {}).items() if int(v) > 0}
+    base_pool = {k: int(v) for k, v in (req.get("pool") or {}).items()}
+    candidates = list(req.get("candidates") or ())
+    elixir0 = int(req.get("elixir", 0))
+    team_cap = int(req.get("team_cap", 4))
+    ruler = str(req.get("ruler") or "royale_king")
+    samples = int(req.get("samples", 32))
+    max_steps = int(req.get("max_steps", 6))
+    seed = int(req.get("seed", 20261224))
+    sell_next = int(req.get("sell_next_round_elixir", 0))
+    merge_elx = bool(req.get("merge_elixir_active", False))
+
+    stop_val = _lookahead_eval_roster(base_copies, elixir0, team_cap)
+    if not candidates or samples <= 0:
+        return {
+            "best_index": -1,
+            "stop_value": round(stop_val, 3),
+            "option_values": [],
+            "samples": 0,
+        }
+
+    pool_names = sorted(base_pool.keys())
+    option_values = [0.0] * len(candidates)
+
+    for ci, cand in enumerate(candidates):
+        c_troop = str(cand["troop"])
+        c_cost = int(cand["cost"])
+        c_tag = str(cand.get("tag") or "buy")
+        total = 0.0
+        for s_idx in range(samples):
+            rng = SplitMix64((seed + s_idx * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)
+            copies = dict(base_copies)
+            pool = dict(base_pool)
+            elx = _lookahead_apply_buy(
+                copies, pool, elixir0, c_troop, c_cost, c_tag, ruler, merge_elx, sell_next
+            )
+            for _ in range(max_steps):
+                if elx < 2:
+                    break
+                avail = [nm for nm in pool_names if pool.get(nm, 0) > 0]
+                if not avail:
+                    break
+                shop = []
+                for _ in range(3):
+                    if not avail:
+                        break
+                    idx = int(rng.next_u64() % len(avail))
+                    # swap_remove parity with Rust Vec::swap_remove
+                    shop.append(avail[idx])
+                    avail[idx] = avail[-1]
+                    avail.pop()
+                if not shop:
+                    break
+                best_v = _lookahead_eval_roster(copies, elx, team_cap)
+                best_pick = None
+                for nm in shop:
+                    cost = unit_costs.get(nm, 3)
+                    if cost > elx:
+                        continue
+                    if is_free_cycle_troop(nm):
+                        tag = "spear_merge" if copies.get(nm, 0) == 1 else "spear_cycle"
+                    elif nm in copies:
+                        tag = "merge"
+                    else:
+                        tag = "buy"
+                    c_try = dict(copies)
+                    p_try = dict(pool)
+                    e_try = _lookahead_apply_buy(
+                        c_try, p_try, elx, nm, cost, tag, ruler, merge_elx, sell_next
+                    )
+                    v = _lookahead_eval_roster(c_try, e_try, team_cap)
+                    if v > best_v:
+                        best_v = v
+                        best_pick = (nm, cost, tag)
+                if best_pick is None:
+                    break
+                elx = _lookahead_apply_buy(
+                    copies, pool, elx, best_pick[0], best_pick[1], best_pick[2], ruler, merge_elx, sell_next
+                )
+            total += _lookahead_eval_roster(copies, elx, team_cap)
+        option_values[ci] = total / float(samples)
+
+    best_idx = -1
+    best_val = stop_val
+    for i, v in enumerate(option_values):
+        if v > best_val:
+            best_val = v
+            best_idx = i
+
+    return {
+        "best_index": best_idx,
+        "stop_value": round(stop_val, 3),
+        "option_values": [round(v, 3) for v in option_values],
+        "samples": samples,
+    }

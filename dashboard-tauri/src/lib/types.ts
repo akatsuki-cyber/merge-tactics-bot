@@ -2,7 +2,7 @@ export type BotRunState = "stopped" | "running" | "paused" | "error";
 
 export type BusyAction = "start" | "stop" | "pause" | "resume" | "audit" | "reset" | null;
 
-export type NavTab = "overview" | "console" | "history" | "bugs" | "settings";
+export type NavTab = "overview" | "console" | "history" | "lab" | "bugs" | "settings";
 
 export type LogLevel = "INFO" | "WARN" | "ERROR" | "DEBUG";
 
@@ -43,12 +43,75 @@ export interface MatchRecord {
   id: string;
   timestamp: string;
   place: number;
+  trophies?: number | null;
   modifier: string;
   round: string;
   duration_s: number;
   stars_2plus: number;
   stars_3: number;
   synergies: string[];
+}
+
+export interface LabUnitSpec {
+  name: string;
+  star: number;
+  row: number;
+  col: number;
+}
+
+export interface LabTeamSpec {
+  units: LabUnitSpec[];
+  items: Array<[string, number] | string>;
+  extra_traits?: Record<string, number>;
+  ruler?: string;
+  rounds_lost?: number;
+  undead_kos?: number;
+  num_dummies?: number;
+}
+
+export interface LabSimMetrics {
+  backend: string;
+  seeds: number;
+  winrate: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  avg_dmg_dealt: number;
+  avg_dmg_taken: number;
+  avg_duration_s: number;
+  avg_score: number;
+}
+
+export interface LabLostRoundSummary {
+  id: string;
+  match_id: string;
+  round: number;
+  ts: string;
+  ruler: string;
+  modifier: string;
+  modifier_label: string;
+  hp_start?: number | null;
+  hp_end?: number | null;
+  hp_delta?: number | null;
+  final_place?: number | null;
+  our_count: number;
+  enemy_count: number;
+  enemy_source: string;
+  has_enemy_board: boolean;
+}
+
+export interface LabAnalysisResult {
+  ok: boolean;
+  error?: string;
+  round_info?: LabLostRoundSummary & {
+    troop_labels?: Record<string, string>;
+    item_labels?: Record<string, string>;
+  };
+  enemy_spec?: LabTeamSpec;
+  actual?: { spec: LabTeamSpec; metrics: LabSimMetrics };
+  optimal?: { spec: LabTeamSpec; metrics: LabSimMetrics; strategy: string };
+  delta_winrate?: number;
+  recommendations?: string[];
 }
 
 export interface BugEntry {

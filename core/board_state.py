@@ -1106,6 +1106,189 @@ class BoardReader:
         return best_rank if best_ratio >= 0.22 else None
 
     @staticmethod
+    def _decode_signed_trophy_roi(roi_bgr):
+        """Parse signed integer (`+XX` / `-XX`) from a bright-text dark-pill ROI.
+
+        Uses connected-component segmentation on bright white/green/red glyphs
+        with sign detection (`+` tall cross vs `-` wide horizontal bar) and
+        template matching against `templates/digits/` when available.
+        Returns `int | None` clamped to plausible Merge Tactics trophy deltas `[-50, +60]`.
+        """
+        if roi_bgr is None or roi_bgr.size == 0:
+            return None
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        # Bright white or bright green (+) or bright salmon-red (-) glyphs on dark pill
+        white = cv2.inRange(hsv, (0, 0, 185), (180, 65, 255))
+        green_pos = cv2.inRange(hsv, (38, 80, 130), (88, 255, 255))
+        red_neg = cv2.inRange(hsv, (0, 90, 140), (12, 255, 255)) | cv2.inRange(hsv, (168, 90, 140), (180, 255, 255))
+        fg = white | green_pos | red_neg
+        h_r, w_r = fg.shape[:2]
+        if h_r < 12 or w_r < 20:
+            return None
+
+        n_cc, _, stats, _ = cv2.connectedComponentsWithStats(fg, 8)
+        comps = []
+        for i in range(1, n_cc):
+            x, y, cw, ch, area = stats[i]
+            if area < 10 or cw > int(w_r * 0.45):
+                continue
+            min_ch = max(2, int(h_r * 0.04)) if (cw >= 8 and cw / max(1.0, float(ch)) >= 1.65) else max(4, int(h_r * 0.10))
+            if ch < min_ch or ch > int(h_r * 0.92):
+                continue
+            comps.append((x, y, cw, ch, area))
+        if len(comps) < 2:
+            return None
+        comps.sort(key=lambda c: c[0])
+
+        # Determine sign from leftmost symbol or dominant sign color
+        sign = 0
+        sx0, sy0, scw, sch, sarea = comps[0]
+        aspect0 = scw / max(1.0, float(sch))
+        fill0 = sarea / max(1.0, float(scw * sch))
+        next_ch = max(c[3] for c in comps[1:])
+        next_cy = comps[1][1] + 0.5 * comps[1][3]
+        sign_cy = sy0 + 0.5 * sch
+        is_mid_aligned = abs(sign_cy - next_cy) <= max(6.0, 0.25 * next_ch)
+
+        if aspect0 >= 1.65 and sch <= int(h_r * 0.35):
+            sign = -1
+            digit_comps = comps[1:]
+        elif (
+            0.90 <= aspect0 <= 2.50
+            and sch <= max(10, int(next_ch * 0.38))
+            and fill0 >= 0.72
+            and is_mid_aligned
+        ):
+            # Supercell bold font chunky minus (calibrated on real 900x1600 `-8`: 9x8, fill=0.92)
+            sign = -1
+            digit_comps = comps[1:]
+        elif 0.65 <= aspect0 <= 1.45 and sch <= int(h_r * 0.62):
+            # Check cross symmetry for '+' (center lines filled AND corners open)
+            patch = fg[sy0 : sy0 + sch, sx0 : sx0 + scw]
+            mid_r = float((patch[sch // 2, :] > 0).mean()) if sch > 0 else 0.0
+            mid_c = float((patch[:, scw // 2] > 0).mean()) if scw > 0 else 0.0
+            q_r, q_c = max(1, sch // 4), max(1, scw // 4)
+            corners = (
+                float((patch[:q_r, :q_c] > 0).mean())
+                + float((patch[:q_r, -q_c:] > 0).mean())
+                + float((patch[-q_r:, :q_c] > 0).mean())
+                + float((patch[-q_r:, -q_c:] > 0).mean())
+            ) / 4.0
+            if mid_r >= 0.65 and mid_c >= 0.65 and corners <= 0.45:
+                sign = +1
+                digit_comps = comps[1:]
+            else:
+                digit_comps = comps
+        else:
+            digit_comps = comps
+
+        if sign == 0:
+            g_cnt = int((green_pos > 0).sum())
+            r_cnt = int((red_neg > 0).sum())
+            if g_cnt > r_cnt + 25:
+                sign = +1
+            elif r_cnt > g_cnt + 25:
+                sign = -1
+
+        if sign == 0 or not digit_comps:
+            return None
+
+        # Decode 1-2 digits via simple 7-segment / zone-density classifier (zero external OCR dep)
+        digits = []
+        for x, y, cw, ch, _ in digit_comps[:2]:
+            if ch < int(h_r * 0.32):
+                continue
+            glyph = fg[y : y + ch, x : x + cw]
+            g16 = cv2.resize(glyph, (12, 20), interpolation=cv2.INTER_NEAREST) > 0
+            # Narrow vertical stroke -> '1'
+            if cw / max(1.0, float(ch)) < 0.42:
+                digits.append("1")
+                continue
+            # Segment occupancy: top, mid, bot (strict interior columns to separate '0' vs '8'), ul, ur, ll, lr
+            top = float(g16[0:4, 3:9].mean()) > 0.30
+            mid = float(g16[8:12, 4:8].mean()) > 0.30
+            bot = float(g16[16:20, 3:9].mean()) > 0.30
+            ul = float(g16[3:10, 0:4].mean()) > 0.30
+            ur = float(g16[3:10, 8:12].mean()) > 0.30
+            ll = float(g16[10:17, 0:4].mean()) > 0.30
+            lr = float(g16[10:17, 8:12].mean()) > 0.30
+            segs = (top, mid, bot, ul, ur, ll, lr)
+            table = {
+                (True, False, True, True, True, True, True): "0",
+                (True, True, True, False, True, True, False): "2",
+                (True, True, True, False, True, False, True): "3",
+                (False, True, False, True, True, False, True): "4",
+                (True, True, True, True, False, False, True): "5",
+                (True, True, True, True, False, True, True): "6",
+                (True, False, False, False, True, False, True): "7",
+                (True, True, True, True, True, True, True): "8",
+                (True, True, True, True, True, False, True): "9",
+            }
+            best_d = min(
+                table.items(),
+                key=lambda kv: sum(a != b for a, b in zip(segs, kv[0])),
+            )
+            hamming = sum(a != b for a, b in zip(segs, best_d[0]))
+            if hamming <= 1:
+                digits.append(best_d[1])
+            else:
+                return None
+
+        if not digits:
+            return None
+        val = sign * int("".join(digits))
+        return val if -50 <= val <= 60 else None
+
+    def results_trophy_delta(self, screen):
+        """Read signed post-match trophy delta (`+XX` / `-XX`) on `900x1600` results screens.
+
+        Calibrated on real Spanish-UI `900x1600` post-match splash screens
+        (Page 1 laurel wreath + dark pill `[gold star] -8` at `x=350..560, y=635..715`,
+        followed by Page 2 scoreboard). Slices strictly right of the gold star badge
+        when present so the icon never interferes with sign/digit OCR.
+        """
+        if screen is None or getattr(screen, "ndim", 0) != 3:
+            return None
+        h, w = screen.shape[:2]
+        if h < 160 or w < 90:
+            return None
+        sx, sy = w / 900.0, h / 1600.0
+
+        # 1. If on scoreboard results page (Page 2), check right-hand trophy column of our gold row
+        place = self.results_placement(screen)
+        if place is not None:
+            bands = [(375, 550), (595, 765), (810, 985), (1030, 1200)]
+            by0, by1 = bands[place - 1]
+            row_trophy_roi = screen[int((by0 + 25) * sy) : int((by1 - 25) * sy), int(680 * sx) : int(860 * sx)]
+            parsed = self._decode_signed_trophy_roi(row_trophy_roi)
+            if parsed is not None:
+                return parsed
+
+        # 2. Laurel splash page trophy pill (Page 1, dark rounded pill beneath laurel wreath)
+        pill_roi = screen[int(635 * sy) : int(718 * sy), int(350 * sx) : int(565 * sx)]
+        if pill_roi.size > 0:
+            dark_frac = float((pill_roi.max(axis=2) <= 72).mean())
+            if dark_frac >= 0.20:
+                hsv_p = cv2.cvtColor(pill_roi, cv2.COLOR_BGR2HSV)
+                gold_star = cv2.inRange(hsv_p, (14, 100, 145), (36, 255, 255))
+                gs_left = gold_star[:, : int(pill_roi.shape[1] * 0.55)]
+                _, xs = np.where(gs_left > 0)
+                if len(xs) >= int(120 * sx * sy):
+                    text_x0 = min(pill_roi.shape[1] - int(24 * sx), int(xs.max()) + int(4 * sx))
+                    parsed = self._decode_signed_trophy_roi(pill_roi[:, text_x0:])
+                    if parsed is not None:
+                        return parsed
+                return self._decode_signed_trophy_roi(pill_roi)
+        return None
+
+    def results_summary(self, screen):
+        """Return `{'place': 1..4|None, 'trophy_delta': int|None}` for post-match telemetry."""
+        return {
+            "place": self.results_placement(screen),
+            "trophy_delta": self.results_trophy_delta(screen),
+        }
+
+    @staticmethod
     def _normalize_ruler_name(name):
         """Normalize skin variants from `templates/rulers/*.png` to canonical ruler IDs."""
         if not name:

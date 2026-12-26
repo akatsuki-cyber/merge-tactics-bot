@@ -20,6 +20,7 @@ Pure Python, zero ADB/OpenCV dependency, ~0.2-1.0 ms per solve.
 """
 
 from dataclasses import dataclass
+import os
 
 from config.traits import TROOP_TRAITS
 from config.unit_roles import troop_role
@@ -83,6 +84,31 @@ SHORT_RANGE_SHOOTERS = frozenset({
     "bomber",
     "goblin_demolisher",
 })
+
+# Lot 3 (arapchonok empirical human-row invariant across 3,281 live units):
+# 93% of ranged shooters stay in rows 2-3 and 92% of melee stay in rows 0-1,
+# with roamers allowed on any row. Prevents simulator blind-spot exploits.
+HUMAN_ROW_ROAMERS = frozenset({
+    "mini_pekka",
+    "boss_bandit",
+    "goblin_demolisher",
+})
+
+
+def is_human_usual_row(name: str, row: int) -> bool:
+    """Return True if `row` (0=front .. 3=back) respects empirical human row priors."""
+    if not name or name in HUMAN_ROW_ROAMERS or name == "trait_dummy":
+        return True
+    role = _fast_role(name)
+    if role == "back":
+        return int(row) >= 2
+    return int(row) <= 1
+
+
+def _human_row_priors_enabled(override=None) -> bool:
+    if override is not None:
+        return bool(override)
+    return os.environ.get("MT_HUMAN_ROW_PRIORS", "0") == "1"
 
 
 @dataclass(frozen=True)
@@ -303,11 +329,14 @@ def score_layout(
     w_tank_back_pen = weights.w_tank_back_pen
     w_shield_front = weights.w_shield_front
 
+    use_human_rows = _human_row_priors_enabled()
     for (r, c), name in layout.items():
         role = _fast_role(name)
         st = float(star_map.get(name, 1))
         # Star weight scales tactical importance (3* carry matters far more than 1* filler!)
         imp = 0.75 + 0.55 * st
+        if use_human_rows and not is_human_usual_row(name, r):
+            score -= 60.0 * imp
         side = _SIDE_BY_COL[c] if 0 <= c < COLS else _side_of_col(c)
         if name in _TANK_NAMES:
             our_tank_count += 1
@@ -1702,3 +1731,179 @@ def solve_placement_nash_1v1(
             for i in np.argsort(-expected_vs_blend)
         ],
     }
+
+
+# ---------------------------------------------------------------------------
+# Lot 3 — Pre-Combat `Last Look` (Multi-Ruler Item Carrier + Formation Search)
+# ---------------------------------------------------------------------------
+
+def last_look_enabled(override=None) -> bool:
+    """Enabled by default after passing strict OOS CRN Gatekeeper (+3.05 troph, p=0.0124)."""
+    if override is not None:
+        return bool(override)
+    return os.environ.get("MT_LAST_LOOK", "1") != "0"
+
+
+def last_look_optimize(
+    team_spec: dict,
+    opp_spec: dict,
+    match_modifier: str = "none",
+    seed: int = 7717,
+    *,
+    locked_hexes=None,
+    enforce_human_rows: bool = True,
+    max_moves: int = 1,
+    min_gain: float = 0.04,
+    quick_seeds: int = 3,
+    verify_seeds: int = 6,
+) -> dict:
+    """Pre-combat Last Look pass: optimize item carriers & 1-2 formation swaps via FastFight.
+
+    - Multi-ruler: optimizes ANY equipped S12 item (sword, dagger, shield, lance, axe, etc.),
+      not Dagger Duchess only.
+    - Respects `is_human_usual_row` (when `enforce_human_rows=True`) so fragile carries are
+      never sent to row 0 to exploit simulator blind spots.
+    - Respects `locked_hexes`: if the player manually moved a unit this round, skips formation
+      drags touching locked hexes (or all drags if `locked_hexes == "all"`).
+    - Uses out-of-sample verification seeds (`seed + 10_000`) so candidates must beat the
+      current board by `min_gain` on unseen seeds before any move is accepted.
+    """
+    from sim.combat_2d import BUILDING_IDS, default_layout_for_team
+    from sim.fastfight_bridge import get_default_engine
+
+    units_in = [dict(u) for u in (team_spec.get("units") or ())]
+    if not units_in or not (opp_spec.get("units") or ()):
+        return dict(team_spec)
+
+    # Ensure every unit has concrete (row, col)
+    placements = default_layout_for_team(units_in)
+    for idx, (r, c) in placements:
+        if units_in[idx].get("row") is None or units_in[idx].get("col") is None:
+            units_in[idx]["row"], units_in[idx]["col"] = r, c
+
+    cur_spec = dict(team_spec, units=units_in, items=list(team_spec.get("items") or ()))
+    eng = get_default_engine()
+
+    def _eval_win_score(specs, seed_base, n_seeds):
+        battles = []
+        for sp in specs:
+            for k in range(n_seeds):
+                battles.append({
+                    "team_a": sp,
+                    "team_b": opp_spec,
+                    "modifier": match_modifier,
+                    "seed": int(seed_base) + k,
+                })
+        outs = eng.simulate_batch(battles)
+        res = []
+        pos = 0
+        for _ in specs:
+            w_sum = 0.0
+            sc_sum = 0.0
+            for _ in range(n_seeds):
+                o = outs[pos]
+                pos += 1
+                w = 1.0 if o["winner"] == "A" else (0.5 if o["winner"] == "draw" else 0.0)
+                w_sum += w
+                sc_sum += float(o.get("score", 0.0))
+            res.append((w_sum / n_seeds, sc_sum / n_seeds))
+        return res
+
+    # 1. Item carrier optimization (multi-ruler, all 12 S12 equipment items)
+    eligible_bearers = [
+        i for i, u in enumerate(cur_spec["units"])
+        if u["name"] != "trait_dummy" and u["name"] not in BUILDING_IDS
+    ]
+    if cur_spec["items"] and len(eligible_bearers) >= 2:
+        items_now = list(cur_spec["items"])
+        for it_idx, entry in enumerate(items_now):
+            eq_id = entry[0] if isinstance(entry, (list, tuple)) else (
+                entry.get("item") if isinstance(entry, dict) else str(entry)
+            )
+            cands = [cur_spec]
+            for b_i in eligible_bearers:
+                new_items = list(items_now)
+                new_items[it_idx] = [eq_id, b_i]
+                cands.append(dict(cur_spec, items=new_items))
+            q_scores = _eval_win_score(cands, seed, quick_seeds)
+            best_c = max(range(1, len(cands)), key=lambda i: (q_scores[i][0], q_scores[i][1]))
+            if q_scores[best_c][0] > q_scores[0][0] + 1e-6 or q_scores[best_c][1] > q_scores[0][1] + 5.0:
+                v_scores = _eval_win_score([cur_spec, cands[best_c]], seed + 10_000, verify_seeds)
+                if (v_scores[1][0] - v_scores[0][0]) >= min_gain or (
+                    v_scores[1][0] >= v_scores[0][0] and (v_scores[1][1] - v_scores[0][1]) >= 12.0
+                ):
+                    cur_spec = cands[best_c]
+                    items_now = list(cur_spec["items"])
+
+    # 2. Focused formation search (1-2 drags, respecting human rows & locked_hexes)
+    if locked_hexes == "all" or max_moves <= 0:
+        return cur_spec
+    locked_set = set(locked_hexes or ())
+    movable = [
+        i for i, u in enumerate(cur_spec["units"])
+        if u["name"] != "trait_dummy"
+        and u["name"] not in BUILDING_IDS
+        and (u["row"], u["col"]) not in locked_set
+    ]
+    if not movable:
+        return cur_spec
+
+    for _step in range(max_moves):
+        units = cur_spec["units"]
+        occ = {(u["row"], u["col"]): idx for idx, u in enumerate(units)}
+        cand_specs = [cur_spec]
+        seen_keys = {tuple((u["row"], u["col"]) for u in units)}
+
+        # Generate high-leverage legal moves: mirror flips & key lane shifts
+        for i in movable:
+            r0, c0 = units[i]["row"], units[i]["col"]
+            nm_i = units[i]["name"]
+            target_cells = [(r0, COLS - 1 - c0), (r0, 0), (r0, 2), (r0, 4)]
+            # Also try adjacent row inside legal human band
+            alt_r = (1 if r0 == 0 else 0) if r0 <= 1 else (2 if r0 == 3 else 3)
+            target_cells.append((alt_r, c0))
+            for tr, tc in target_cells:
+                if (tr, tc) == (r0, c0) or (tr, tc) in locked_set:
+                    continue
+                if enforce_human_rows and not is_human_usual_row(nm_i, tr):
+                    continue
+                j = occ.get((tr, tc))
+                if j is not None:
+                    if j not in movable:
+                        continue
+                    if enforce_human_rows and not is_human_usual_row(units[j]["name"], r0):
+                        continue
+                new_units = [dict(u) for u in units]
+                new_units[i]["row"], new_units[i]["col"] = tr, tc
+                if j is not None:
+                    new_units[j]["row"], new_units[j]["col"] = r0, c0
+                key = tuple((u["row"], u["col"]) for u in new_units)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    cand_specs.append(dict(cur_spec, units=new_units))
+                if len(cand_specs) >= 12:
+                    break
+            if len(cand_specs) >= 12:
+                break
+
+        if len(cand_specs) <= 1:
+            break
+
+        q_scores = _eval_win_score(cand_specs, seed + 17 * _step, quick_seeds)
+        # Keep top 2 finalists for OOS verification
+        top_finalists = sorted(
+            range(1, len(cand_specs)),
+            key=lambda i: (q_scores[i][0], q_scores[i][1]),
+            reverse=True,
+        )[:2]
+        v_list = [cur_spec] + [cand_specs[i] for i in top_finalists]
+        v_scores = _eval_win_score(v_list, seed + 20_000 + 31 * _step, verify_seeds)
+        best_f = max(range(1, len(v_list)), key=lambda i: (v_scores[i][0], v_scores[i][1]))
+        gain_w = v_scores[best_f][0] - v_scores[0][0]
+        gain_sc = v_scores[best_f][1] - v_scores[0][1]
+        if gain_w >= min_gain or (gain_w >= 0.0 and gain_sc >= 12.0):
+            cur_spec = v_list[best_f]
+        else:
+            break
+
+    return cur_spec

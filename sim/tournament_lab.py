@@ -38,7 +38,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config.modifiers import get_modifier
+from config.modifiers import get_modifier, normalize_modifier_id
 from config.quest_rewards import REWARD_TIERS, choose_ids
 from config.strategy_weights import BASELINE_WEIGHTS, CHAMPION_WEIGHTS, StrategyWeights
 from config.target_comp import LOCKED_TROOPS, _TIER_OF
@@ -597,7 +597,7 @@ def _build_combat_team(field_units, player_mods, ruler_type, rounds_lost, match_
                 bearer.dagger_hits += 8
 
     # Match modifier `bebida_monstruosa`: lowest-HP real troop gains +100% HP and +50% DMG!
-    if match_modifier == "bebida_monstruosa" and team:
+    if normalize_modifier_id(match_modifier) == "bebida_monstruosa" and team:
         real_units = [u for u in team if not u.is_summon and not u.is_dummy]
         if real_units:
             monster = min(real_units, key=lambda u: (u.max_hp, u.name))
@@ -880,7 +880,7 @@ def simulate_battle(
             side_idx = (initiative + tick + action_order) % 2
             attackers, defenders, kos_cnt = sides[side_idx]
             last_stand_active = (
-                match_modifier == "ultimo_esfuerzo"
+                normalize_modifier_id(match_modifier) == "ultimo_esfuerzo"
                 and sum(
                     1 for x in attackers if x.hp > 0.0 and not x.is_summon and not x.is_dummy
                 ) == 1
@@ -1772,12 +1772,22 @@ def play_4player_lobby(
         for seat, profile in enumerate(legacy_opponents, start=1)
     ]
 
+    match_modifier = normalize_modifier_id(match_modifier)
     if match_modifier and match_modifier != "none":
         if scouting_mode == "fair_symmetric":
             for p in players:
                 p.state.modifier = match_modifier
         else:
             candidate.state.modifier = match_modifier if candidate_knows_modifier else None
+        mod_prof = get_modifier(match_modifier)
+        if mod_prof.start_with_dummy:
+            for p in players:
+                p.num_dummies += 1
+                p.state.num_dummies += 1
+        if mod_prof.grants_starting_equipment:
+            for p in players:
+                p.equipments.append("maidens_shield")
+                p.state.equipped_items.append("maidens_shield")
 
     for p in players:
         st = starter_rng.choice(STARTING_TROOPS)

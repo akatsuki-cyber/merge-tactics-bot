@@ -9,6 +9,10 @@ import type {
   BugRegistryPayload,
   BugStatus,
   DevAuthStatus,
+  LabAnalysisResult,
+  LabLostRoundSummary,
+  LabSimMetrics,
+  LabTeamSpec,
   LogEntry,
   MatchRecord,
   NewBugInput,
@@ -349,6 +353,121 @@ export async function apiGetBotStatus(): Promise<BotStatusPayload> {
     return { state: "stopped", pid: null, started_at_ms: null, message: "Prêt (aperçu navigateur)" };
   }
   return invoke<BotStatusPayload>("get_bot_status");
+}
+
+export async function apiGetBotProgress(): Promise<BotProgressPayload | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<BotProgressPayload | null>("get_bot_progress");
+}
+
+export async function apiGetLabLostRounds(limit = 15): Promise<LabLostRoundSummary[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        id: "mock:R4",
+        match_id: "mock",
+        round: 4,
+        ts: "2026-12-26 17:22",
+        ruler: "royale_king",
+        modifier: "bebida_monstruosa",
+        modifier_label: "Bebida monstruosa",
+        our_count: 5,
+        enemy_count: 5,
+        enemy_source: "scout_intel",
+        has_enemy_board: true,
+      },
+    ];
+  }
+  const res = await invoke<{ rounds?: LabLostRoundSummary[] }>("get_lab_lost_rounds", { limit });
+  return res.rounds || [];
+}
+
+export async function apiAnalyzeLabRound(
+  matchId?: string,
+  round?: number,
+  seeds = 100
+): Promise<LabAnalysisResult> {
+  if (!isTauriRuntime()) {
+    const enemySpec: LabTeamSpec = {
+      units: [
+        { name: "dark_prince", star: 3, row: 0, col: 2 },
+        { name: "mega_knight", star: 2, row: 0, col: 3 },
+        { name: "knight", star: 1, row: 0, col: 1 },
+        { name: "archer", star: 2, row: 1, col: 2 },
+        { name: "dart_goblin", star: 2, row: 1, col: 3 },
+      ],
+      items: [],
+    };
+    const actualSpec: LabTeamSpec = {
+      units: [
+        { name: "pekka", star: 2, row: 0, col: 1 },
+        { name: "bandit", star: 1, row: 0, col: 2 },
+        { name: "firecracker", star: 3, row: 3, col: 2 },
+        { name: "spear_goblin", star: 2, row: 3, col: 0 },
+        { name: "archer_queen", star: 1, row: 3, col: 4 },
+      ],
+      items: [["equipment_sword", 1]],
+    };
+    const optSpec: LabTeamSpec = {
+      units: [
+        { name: "pekka", star: 2, row: 0, col: 0 },
+        { name: "bandit", star: 1, row: 0, col: 2 },
+        { name: "firecracker", star: 3, row: 3, col: 2 },
+        { name: "spear_goblin", star: 2, row: 3, col: 4 },
+        { name: "archer_queen", star: 1, row: 3, col: 0 },
+      ],
+      items: [["equipment_sword", 2]],
+    };
+    return {
+      ok: true,
+      round_info: {
+        id: "mock:R4",
+        match_id: "mock",
+        round: 4,
+        ts: "2026-12-26 17:22",
+        ruler: "royale_king",
+        modifier: "bebida_monstruosa",
+        modifier_label: "Bebida monstruosa",
+        our_count: 5,
+        enemy_count: 5,
+        enemy_source: "scout_intel",
+        has_enemy_board: true,
+      },
+      enemy_spec: enemySpec,
+      actual: {
+        spec: actualSpec,
+        metrics: { backend: "rust", seeds: 100, winrate: 38.0, wins: 38, draws: 0, losses: 62, avg_dmg_dealt: 1.4, avg_dmg_taken: 2.3, avg_duration_s: 10.4, avg_score: -18.2 },
+      },
+      optimal: {
+        spec: optSpec,
+        metrics: { backend: "rust", seeds: 100, winrate: 76.0, wins: 76, draws: 0, losses: 24, avg_dmg_dealt: 3.1, avg_dmg_taken: 0.9, avg_duration_s: 8.5, avg_score: 64.5 },
+        strategy: "last_look(mirror_flip)",
+      },
+      delta_winrate: 38.0,
+      recommendations: [
+        "Équiper Épée de P.E.K.K.A sur Artificière 3★",
+        "Déplacer P.E.K.K.A 2★ : (0,1) → (0,0) [ligne avant]",
+      ],
+    };
+  }
+  return invoke<LabAnalysisResult>("analyze_lab_round", { matchId, round, seeds });
+}
+
+export async function apiSimulateLabCustom(payload: {
+  our_spec: LabTeamSpec;
+  enemy_spec: LabTeamSpec;
+  modifier: string;
+  seeds: number;
+}): Promise<{ ok: boolean; metrics?: LabSimMetrics }> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: true,
+      metrics: { backend: "rust", seeds: payload.seeds, winrate: 64.0, wins: 64, draws: 0, losses: 36, avg_dmg_dealt: 2.7, avg_dmg_taken: 1.1, avg_duration_s: 9.2, avg_score: 41.0 },
+    };
+  }
+  return invoke<{ ok: boolean; metrics?: LabSimMetrics }>("simulate_lab_custom", {
+    payloadJson: JSON.stringify(payload),
+  });
 }
 
 export async function apiStartBot(config: BotConfig): Promise<BotStatusPayload> {

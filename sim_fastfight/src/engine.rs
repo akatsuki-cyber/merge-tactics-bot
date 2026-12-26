@@ -26,6 +26,10 @@ pub struct UnitInput {
     pub row: Option<usize>,
     #[serde(default)]
     pub col: Option<usize>,
+    #[serde(default)]
+    pub tile: Option<String>,
+    #[serde(default)]
+    pub card_level: Option<i32>,
 }
 
 fn default_star() -> usize {
@@ -44,6 +48,10 @@ fn default_seed() -> u64 {
     42
 }
 
+fn default_ability_time_scale() -> f64 {
+    1.0
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct TeamInput {
     #[serde(default)]
@@ -60,6 +68,10 @@ pub struct TeamInput {
     pub undead_kos: i32,
     #[serde(default)]
     pub num_dummies: usize,
+    #[serde(default)]
+    pub card_level: Option<i32>,
+    #[serde(default)]
+    pub special_tiles: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -70,6 +82,8 @@ pub struct BattleInput {
     pub modifier: String,
     #[serde(default = "default_seed")]
     pub seed: u64,
+    #[serde(default = "default_ability_time_scale")]
+    pub ability_time_scale: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -187,9 +201,12 @@ struct Unit2D {
     warrior_ms: f64,
     is_summon: bool,
     is_dummy: bool,
+    is_building: bool,
+    cursed_tile: bool,
     // Runtime state
     atk_cd: f64,
     abil_timer: f64,
+    cast_lock_timer: f64,
     stun_timer: f64,
     slow_timer: f64,
     cloak_timer: f64,
@@ -199,6 +216,8 @@ struct Unit2D {
     cape_haste_timer: f64,
     ranger_stacks: usize,
     goblin_hits: i32,
+    inferno_target_idx: Option<usize>,
+    inferno_hits: usize,
     clan_triggered: bool,
     demolisher_done: bool,
     mp_pancake_done: bool,
@@ -352,14 +371,28 @@ fn parse_item_entry(val: &Value) -> Option<(String, Option<usize>, Option<String
 }
 
 fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D> {
+    let mod_id = normalize_modifier(match_modifier);
     let is_a = side == 0;
     let placements = default_layout_for_team(&team_in.units);
+
+    let mut special_tiles: HashMap<(usize, usize), &'static str> = HashMap::new();
+    for (k, v) in &team_in.special_tiles {
+        if let Some(nt) = normalize_tile(v) {
+            let parts: Vec<&str> = k.split(',').collect();
+            if parts.len() == 2 {
+                if let (Ok(r), Ok(c)) = (parts[0].trim().parse::<usize>(), parts[1].trim().parse::<usize>()) {
+                    special_tiles.insert((r, c), nt);
+                }
+            }
+        }
+    }
 
     let mut counts: HashMap<&str, i32> = HashMap::new();
     let mut distinct_names: HashSet<&str> = HashSet::new();
     for u in &team_in.units {
-        if u.name != "trait_dummy" && distinct_names.insert(u.name.as_str()) {
-            let spec = troop_spec(&u.name);
+        let cname = if u.name == "stab_goblin" { "goblin" } else { u.name.as_str() };
+        if cname != "trait_dummy" && !is_building_id(cname) && distinct_names.insert(cname) {
+            let spec = troop_spec(cname);
             for &tr in spec.traits {
                 *counts.entry(tr).or_insert(0) += 1;
             }
@@ -393,14 +426,52 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
     };
     let undead_mult = 1.0 + UNDEAD_KO[und_s] * (team_in.undead_kos as f64);
 
+    let has_explicit_tile = team_in.units.iter().any(|u| u.tile.is_some()) || !special_tiles.is_empty();
+    let mod_default_tile: Option<(&'static str, (usize, usize))> = match mod_id {
+        "tile_training" => Some(("jump", (0, 2))),
+        "cursed_tile" => Some(("cursed", (0, 2))),
+        "invisibility_tile" => Some(("invisibility", (3, 2))),
+        _ => None,
+    };
+    let mut mod_tile_idx: Option<usize> = None;
+    if let Some((_, (tr, tc))) = mod_default_tile {
+        if !has_explicit_tile {
+            mod_tile_idx = (0..team_in.units.len())
+                .filter(|&i| {
+                    let nm = team_in.units[i].name.as_str();
+                    nm != "trait_dummy" && !is_building_id(nm)
+                })
+                .min_by_key(|&i| {
+                    let (pr, pc) = placements[i];
+                    (pr.abs_diff(tr) + pc.abs_diff(tc), i)
+                });
+        }
+    }
+
     let mut units: Vec<Unit2D> = Vec::with_capacity(team_in.units.len() + team_in.num_dummies + 4);
     for (idx, u_in) in team_in.units.iter().enumerate() {
+        let cname = if u_in.name == "stab_goblin" { "goblin" } else { u_in.name.as_str() };
         let st = u_in.star.clamp(1, 4);
-        let spec = troop_spec(&u_in.name);
-        let is_dummy = u_in.name == "trait_dummy";
-        let mut hp = if is_dummy { spec.hp } else { spec.hp * STAR_HP_MULT[st] };
-        let mut dmg = if is_dummy { 0.0 } else { spec.dmg * STAR_DMG_MULT[st] };
-        let mut as_mult = ruler_as;
+        let spec = troop_spec(cname);
+        let is_dummy = cname == "trait_dummy" || cname == "the_echo";
+        let is_building = is_building_id(cname);
+        let (mut hp, mut dmg, hit_spd) = if is_building {
+            building_star_stats(cname, st).unwrap_or((spec.hp, spec.dmg, spec.hit_speed))
+        } else {
+            (
+                if is_dummy { spec.hp } else { spec.hp * STAR_HP_MULT[st] },
+                if is_dummy { 0.0 } else { spec.dmg * STAR_DMG_MULT[st] },
+                spec.hit_speed,
+            )
+        };
+        if !is_dummy && !is_building {
+            let lvl_sc = card_level_scale(u_in.card_level.or(team_in.card_level));
+            if (lvl_sc - 1.0).abs() > 1e-12 {
+                hp *= lvl_sc;
+                dmg *= lvl_sc;
+            }
+        }
+        let mut as_mult = if is_building { 1.0 } else { ruler_as };
         let mut shield = 0.0;
         let mut tank_shield = 0.0;
         let mut lifesteal = 0.0;
@@ -412,13 +483,17 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
         let has_trait = |t: &str| spec.traits.contains(&t);
         let is_ass = has_trait("assassin");
 
-        if u_in.name == "dark_prince" {
+        if cname == "dark_prince" {
             shield += 0.25 * hp;
+        }
+        if cname == "elixir_collector" {
+            abil_cd = [10.0, 8.0, 5.0, 3.0][st - 1];
         }
         if spec.ability == Ability::MpPancake {
             abil_cd = [12.0, 12.0, 10.0, 8.0, 6.0][st];
-        }
-        if spec.ability == Ability::GobElixir {
+        } else if spec.ability == Ability::RgCloak {
+            abil_cd = [5.0, 5.0, 4.0, 3.0, 1.0][st];
+        } else if spec.ability == Ability::GobElixir {
             let base_hits = [6, 6, 5, 4, 3][st];
             abil_val = (base_hits - GOBLIN_HIT_REDUCTION[gob_s]).max(2) as f64;
         }
@@ -449,14 +524,32 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
         }
 
         let (row_loc, col_loc) = placements[idx];
+        let mut unit_tile: Option<&'static str> = u_in
+            .tile
+            .as_deref()
+            .and_then(normalize_tile)
+            .or_else(|| special_tiles.get(&(row_loc, col_loc)).copied());
+        if unit_tile.is_none() && mod_tile_idx == Some(idx) {
+            unit_tile = mod_default_tile.map(|(t, _)| t);
+        }
+
         let col_g = if is_a { col_loc } else { COLS - 1 - col_loc };
-        let row_g = side_row_to_global(row_loc, is_a);
+        let mut row_g = side_row_to_global(row_loc, is_a);
+        if unit_tile == Some("wormhole") && !is_dummy && !is_building {
+            row_g = (TOTAL_ROWS - 1) - row_g;
+        }
         let (mut wx, mut wy) = hex_to_world(row_g, col_g);
-        if is_ass && !is_dummy {
+        if (is_ass || unit_tile == Some("jump")) && !is_dummy && !is_building {
             let leap_row = if is_a { TOTAL_ROWS - 1 } else { 0 };
             let (lx, ly) = hex_to_world(leap_row, col_g);
             wx = lx;
             wy = ly;
+        }
+
+        let start_cloak = if unit_tile == Some("invisibility") && !is_dummy { 5.0 } else { 0.0 };
+        let is_cursed = unit_tile == Some("cursed") && !is_dummy && !is_building;
+        if is_cursed {
+            dmg *= 1.50;
         }
 
         let sup_step = if has_trait("superstar") { sup_s } else { 0 };
@@ -467,7 +560,7 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
         };
 
         units.push(Unit2D {
-            name: u_in.name.clone(),
+            name: cname.to_string(),
             side,
             star: st,
             x: wx,
@@ -477,7 +570,7 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
             shield,
             tank_shield,
             dmg,
-            hit_speed: spec.hit_speed,
+            hit_speed: hit_spd,
             as_mult,
             range_hex: rng_hex,
             move_speed: spec.move_speed,
@@ -498,17 +591,22 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
             warrior_ms: if has_trait("warrior") { WARRIOR_MS[war_s] } else { 0.0 },
             is_summon: false,
             is_dummy,
+            is_building,
+            cursed_tile: is_cursed,
             atk_cd: 0.0,
             abil_timer: start_abil,
+            cast_lock_timer: 0.0,
             stun_timer: 0.0,
             slow_timer: 0.0,
-            cloak_timer: 0.0,
+            cloak_timer: start_cloak,
             clan_haste_timer: 0.0,
             ass_haste_timer: 0.0,
             jar_haste_timer: 0.0,
             cape_haste_timer: 0.0,
             ranger_stacks: 0,
             goblin_hits: 0,
+            inferno_target_idx: None,
+            inferno_hits: 0,
             clan_triggered: false,
             demolisher_done: false,
             mp_pancake_done: false,
@@ -531,7 +629,9 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
     }
 
     // Ace Captain receives 3x Ace bonus
-    let real_indices: Vec<usize> = (0..units.len()).filter(|&i| !units[i].is_dummy).collect();
+    let real_indices: Vec<usize> = (0..units.len())
+        .filter(|&i| !units[i].is_dummy && !units[i].is_building)
+        .collect();
     if ace_s > 0 && !real_indices.is_empty() {
         let cap_idx = *real_indices
             .iter()
@@ -570,7 +670,7 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
                 let eq_norm = normalize_equipment(&eq_raw).to_string();
                 let mut chosen: Option<usize> = None;
                 if let Some(i) = b_idx {
-                    if i < units.len() && !units[i].is_dummy {
+                    if i < units.len() && !units[i].is_dummy && !units[i].is_building {
                         chosen = Some(i);
                     }
                 }
@@ -599,8 +699,8 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
         }
     }
 
-    // Modifier `bebida_monstruosa`: lowest-HP real troop gains +100% HP and +50% DMG!
-    if match_modifier == "bebida_monstruosa" && !real_indices.is_empty() {
+    // Modifier `bebida_monstruosa` / `monster_drink`: lowest-HP real troop gains +100% HP and +50% DMG!
+    if mod_id == "bebida_monstruosa" && !real_indices.is_empty() {
         let m_idx = *real_indices
             .iter()
             .min_by(|&&a, &&b| {
@@ -615,9 +715,15 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
         units[m_idx].dmg *= 1.50;
     }
 
-    // Extra Trait Dummies
+    // Extra Trait Dummies (including `trait_dummy` modifier)
     let existing_dummies = units.iter().filter(|u| u.is_dummy).count();
-    let extra_dummies = team_in.num_dummies.saturating_sub(existing_dummies);
+    let target_dummies = team_in.num_dummies
+        + if mod_id == "trait_dummy" && existing_dummies == 0 && team_in.num_dummies == 0 {
+            1
+        } else {
+            0
+        };
+    let extra_dummies = target_dummies.saturating_sub(existing_dummies);
     let d_cols = [2usize, 1, 3, 0, 4];
     for d_i in 0..extra_dummies {
         let dc = d_cols[d_i % 5];
@@ -656,8 +762,11 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
             warrior_ms: 0.0,
             is_summon: false,
             is_dummy: true,
+            is_building: false,
+            cursed_tile: false,
             atk_cd: 0.0,
             abil_timer: 0.0,
+            cast_lock_timer: 0.0,
             stun_timer: 0.0,
             slow_timer: 0.0,
             cloak_timer: 0.0,
@@ -667,6 +776,8 @@ fn build_team(team_in: &TeamInput, side: u8, match_modifier: &str) -> Vec<Unit2D
             cape_haste_timer: 0.0,
             ranger_stacks: 0,
             goblin_hits: 0,
+            inferno_target_idx: None,
+            inferno_hits: 0,
             clan_triggered: false,
             demolisher_done: false,
             mp_pancake_done: false,
@@ -862,6 +973,14 @@ fn apply_hit(
                 }
             }
         }
+        if units[tgt_idx].cursed_tile {
+            let cursed_blast = 0.25 * units[tgt_idx].max_hp;
+            for e in units.iter_mut() {
+                if e.side == att_side && e.hp > 0.0 && dist2d(tx, ty, e.x, e.y) <= 2.0 {
+                    e.hp -= cursed_blast * (1.0 - e.dmg_reduction);
+                }
+            }
+        }
         return true;
     }
 
@@ -910,8 +1029,11 @@ fn spawn_skeletons(units: &mut Vec<Unit2D>, owner_idx: usize, count: usize) {
             warrior_ms: 0.0,
             is_summon: true,
             is_dummy: false,
+            is_building: false,
+            cursed_tile: false,
             atk_cd: 0.0,
             abil_timer: 0.0,
+            cast_lock_timer: 0.0,
             stun_timer: 0.0,
             slow_timer: 0.0,
             cloak_timer: 0.0,
@@ -921,6 +1043,8 @@ fn spawn_skeletons(units: &mut Vec<Unit2D>, owner_idx: usize, count: usize) {
             cape_haste_timer: 0.0,
             ranger_stacks: 0,
             goblin_hits: 0,
+            inferno_target_idx: None,
+            inferno_hits: 0,
             clan_triggered: false,
             demolisher_done: false,
             mp_pancake_done: false,
@@ -1029,7 +1153,9 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
     ];
 
     let mut ticks_run = 0usize;
-    let is_last_stand = input.modifier == "ultimo_esfuerzo";
+    let mod_id = normalize_modifier(&input.modifier);
+    let is_last_stand = mod_id == "ultimo_esfuerzo";
+    let ability_time_scale = input.ability_time_scale.max(0.0);
 
     for tick in 0..MAX_TICKS {
         let alive_a_any = units.iter().any(|u| u.side == 0 && u.hp > 0.0);
@@ -1050,7 +1176,7 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                 let mut only_idx: Option<usize> = None;
                 let mut count = 0usize;
                 for (i, u) in units.iter().enumerate() {
-                    if u.side == s && u.hp > 0.0 && !u.is_dummy && !u.is_summon {
+                    if u.side == s && u.hp > 0.0 && !u.is_dummy && !u.is_summon && !u.is_building {
                         count += 1;
                         only_idx = Some(i);
                     }
@@ -1098,8 +1224,42 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                 units[i].jar_haste_timer = (units[i].jar_haste_timer - DT).max(0.0);
                 units[i].cape_haste_timer = (units[i].cape_haste_timer - DT).max(0.0);
                 units[i].slow_timer = (units[i].slow_timer - DT).max(0.0);
+                if units[i].cursed_tile {
+                    units[i].hp -= 0.05 * units[i].max_hp * DT;
+                    if units[i].hp <= 0.0 {
+                        let cursed_blast = 0.25 * units[i].max_hp;
+                        let (ux, uy) = (units[i].x, units[i].y);
+                        for e in units.iter_mut() {
+                            if e.side == enemy_side && e.hp > 0.0 && dist2d(ux, uy, e.x, e.y) <= 2.0 {
+                                e.hp -= cursed_blast * (1.0 - e.dmg_reduction);
+                            }
+                        }
+                        continue;
+                    }
+                }
                 if units[i].stun_timer > 0.0 {
                     units[i].stun_timer = (units[i].stun_timer - DT).max(0.0);
+                    continue;
+                }
+                if units[i].cast_lock_timer > 0.0 {
+                    units[i].cast_lock_timer = (units[i].cast_lock_timer - DT).max(0.0);
+                    continue;
+                }
+                if units[i].ability == Ability::Collector && units[i].ability_cd > 0.0 {
+                    units[i].abil_timer += DT;
+                    if units[i].abil_timer >= units[i].ability_cd {
+                        units[i].abil_timer -= units[i].ability_cd;
+                        gob_elx[active_side as usize] += 1;
+                    }
+                    continue;
+                }
+                if units[i].is_building && units[i].ability == Ability::SummonSkels && units[i].ability_cd > 0.0 {
+                    units[i].abil_timer += DT;
+                    if units[i].abil_timer >= units[i].ability_cd {
+                        units[i].abil_timer -= units[i].ability_cd;
+                        let cnt = units[i].ability_val as usize;
+                        spawn_skeletons(&mut units, i, cnt);
+                    }
                     continue;
                 }
 
@@ -1110,6 +1270,9 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
 
                 let dist = dist2d(units[i].x, units[i].y, units[tgt_idx].x, units[tgt_idx].y);
                 if dist > units[i].range_hex {
+                    if units[i].is_building || units[i].move_speed <= 0.0 {
+                        continue;
+                    }
                     let mut ms_mult = 1.0 + if t_sec >= 5.0 { units[i].warrior_ms } else { 0.0 };
                     if units[i].slow_timer > 0.0 {
                         ms_mult *= 0.65;
@@ -1268,7 +1431,22 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                         Ability::RgStun => {
                             apply_hit(&mut units, i, tgt_idx, u_dmg * ab_val, 0.6, &mut kos);
                         }
+                        Ability::KnightTaunt => {
+                            let max_h = units[i].max_hp;
+                            units[i].shield += max_h * ab_val;
+                        }
+                        Ability::RgCloak => {
+                            units[i].cloak_timer = units[i].cloak_timer.max(ab_val);
+                        }
                         _ => {}
+                    }
+                    if ability_time_scale > 0.0 {
+                        let cast_t = ability_cast_time(&units[i].name);
+                        if cast_t > 0.0 {
+                            units[i].cast_lock_timer =
+                                units[i].cast_lock_timer.max(cast_t * ability_time_scale);
+                            continue;
+                        }
                     }
                 }
 
@@ -1300,6 +1478,16 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
                 }
                 if units[i].ability == Ability::PoisonPct {
                     hit_dmg += units[tgt_idx].max_hp * units[i].ability_val;
+                } else if units[i].ability == Ability::InfernoRamp {
+                    if units[i].inferno_target_idx == Some(tgt_idx) {
+                        units[i].inferno_hits += 1;
+                    } else {
+                        units[i].inferno_target_idx = Some(tgt_idx);
+                        units[i].inferno_hits = 1;
+                    }
+                    let shift = ((units[i].inferno_hits - 1) / 2).min(3);
+                    let ramp = ((1usize << shift) as f64).min(units[i].ability_val);
+                    hit_dmg *= ramp;
                 }
                 if units[i].ability == Ability::GobElixir {
                     units[i].goblin_hits += 1;
@@ -1418,11 +1606,11 @@ pub fn simulate_combat(input: &BattleInput) -> BattleOutput {
 
     let surv_a = units
         .iter()
-        .filter(|u| u.side == 0 && u.hp > 0.0 && !u.is_summon && !u.is_dummy)
+        .filter(|u| u.side == 0 && u.hp > 0.0 && !u.is_summon && !u.is_dummy && !u.is_building)
         .count();
     let surv_b = units
         .iter()
-        .filter(|u| u.side == 1 && u.hp > 0.0 && !u.is_summon && !u.is_dummy)
+        .filter(|u| u.side == 1 && u.hp > 0.0 && !u.is_summon && !u.is_dummy && !u.is_building)
         .count();
     let rem_hp_a = units
         .iter()
@@ -1490,6 +1678,8 @@ mod tests {
             star,
             row: Some(row),
             col: Some(col),
+            tile: None,
+            card_level: None,
         }
     }
 
@@ -1502,6 +1692,8 @@ mod tests {
             rounds_lost: 0,
             undead_kos: 0,
             num_dummies: 0,
+            card_level: None,
+            special_tiles: HashMap::new(),
         }
     }
 
@@ -1514,6 +1706,7 @@ mod tests {
             team_b: b,
             modifier: "none".to_string(),
             seed: 42,
+            ability_time_scale: 1.0,
         });
         assert_eq!(out.winner, "A");
         assert_eq!(out.damage_to_b, 3);
@@ -1528,11 +1721,49 @@ mod tests {
             team_b: b,
             modifier: "ultimo_esfuerzo".to_string(),
             seed: 1337,
+            ability_time_scale: 1.0,
         };
         let r1 = simulate_combat(&inp);
         let r2 = simulate_combat(&inp);
         assert_eq!(r1.winner, r2.winner);
         assert_eq!(r1.score, r2.score);
         assert_eq!(r1.duration_s, r2.duration_s);
+    }
+
+    #[test]
+    fn ability_cast_time_extends_combat_duration() {
+        let a = mk_team(vec![mk_unit("mega_knight", 2, 0, 2)]);
+        let b = mk_team(vec![mk_unit("mega_knight", 2, 0, 2)]);
+        let fast = simulate_combat(&BattleInput {
+            team_a: a.clone(),
+            team_b: b.clone(),
+            modifier: "none".to_string(),
+            seed: 7,
+            ability_time_scale: 0.0,
+        });
+        let tempo = simulate_combat(&BattleInput {
+            team_a: a,
+            team_b: b,
+            modifier: "none".to_string(),
+            seed: 7,
+            ability_time_scale: 1.0,
+        });
+        assert!(tempo.duration_s > fast.duration_s);
+    }
+
+    #[test]
+    fn card_level_and_buildings_work() {
+        let mut a = mk_team(vec![mk_unit("knight", 2, 0, 2), mk_unit("x_bow", 2, 3, 2)]);
+        a.card_level = Some(16);
+        let mut b = mk_team(vec![mk_unit("knight", 2, 0, 2)]);
+        b.card_level = Some(10);
+        let out = simulate_combat(&BattleInput {
+            team_a: a,
+            team_b: b,
+            modifier: "none".to_string(),
+            seed: 9,
+            ability_time_scale: 1.0,
+        });
+        assert_eq!(out.winner, "A");
     }
 }

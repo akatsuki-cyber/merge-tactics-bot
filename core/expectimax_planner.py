@@ -21,6 +21,7 @@ Extends `TurnSearchPlanner` with three high-leverage upgrades running in < 4 ms:
 from dataclasses import dataclass
 from itertools import combinations
 import math
+import os
 
 import numpy as np
 
@@ -113,6 +114,12 @@ class ExpectimaxConfig:
     # Stockfish P5: Neural Policy Network pi_theta(a | s) tie-break prior
     enable_policy_prior: bool = True
     policy_prior_weight: float = 4.0
+    # Lot 3 feature flags (all default False until validated by paired CRN A/B Gatekeeper!)
+    enable_mc_shop_lookahead: bool = False  # env: MT_RUST_LOOKAHEAD=1
+    mc_lookahead_samples: int = 24
+    mc_lookahead_max_steps: int = 5
+    enable_unconditional_3star: bool = False  # env: MT_UNCONDITIONAL_3STAR=1
+    enable_belief_1v1_denial: bool = False  # env: MT_BELIEF_1V1_DENIAL=1
 
 
 DEFAULT_EXPECTIMAX_CONFIG = ExpectimaxConfig()
@@ -792,6 +799,21 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         eff_plan = state.effective_plan()
         tracker = self._sync_tracker(state, cards, pool_tracker=pool_tracker)
 
+        # 0a. Lot 3 flag (`MT_UNCONDITIONAL_3STAR`): unconditionally complete any affordable
+        #     3* (copies==3) or 4* (copies==7) without selling (arapchonok MATCH_PLANNER.md).
+        use_uncond_3s = (
+            ecfg.enable_unconditional_3star
+            or os.environ.get("MT_UNCONDITIONAL_3STAR", "0") == "1"
+        )
+        if use_uncond_3s:
+            uncond = [
+                c for c in affordable
+                if state.copies.get(c.name, 0) in (3, 7)
+            ]
+            if uncond:
+                uncond.sort(key=lambda c: (-state.copies.get(c.name, 0), -c.cost))
+                return uncond[0], "merge"
+
         # 0. Absolute #1: Instant 3* spike (or optimal 4* on a core board/plan carry only)
         instant_3s = [
             c for c in affordable
@@ -1005,6 +1027,38 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                     return (base_k[0], base_k[1] - bonus, base_k[2])
 
                 keep_merges.sort(key=_surr_merge_key)
+                # Lot 3 flag (`MT_RUST_LOOKAHEAD`): Monte-Carlo end-of-deploy lookahead
+                # reranks top-K merge candidates using FastFight Rust/Python rollout twin.
+                use_mc_look = (
+                    ecfg.enable_mc_shop_lookahead
+                    or os.environ.get("MT_RUST_LOOKAHEAD", "0") == "1"
+                )
+                if use_mc_look and len(keep_merges) >= 2 and elixir >= 4 and tracker is not None:
+                    from sim.fastfight_bridge import get_default_engine
+
+                    top_m = keep_merges[:4]
+                    pool_map = {t: tracker.remaining(t, include_shop=True) for t in tracker.active_pool_troops()}
+                    lreq = {
+                        "copies": dict(state.copies),
+                        "pool": pool_map,
+                        "candidates": [
+                            {"troop": c.name, "cost": self._effective_cost(c, state), "tag": "merge"}
+                            for c in top_m
+                        ],
+                        "elixir": int(elixir),
+                        "team_cap": int(self._team_cap(state)),
+                        "ruler": str(getattr(self.ruler, "id", "royale_king")),
+                        "samples": int(ecfg.mc_lookahead_samples),
+                        "max_steps": int(ecfg.mc_lookahead_max_steps),
+                        "seed": 20261224 + state.round_num * 97 + int(elixir),
+                        "sell_next_round_elixir": int(self._modifier(state).sell_next_round_elixir),
+                        "merge_elixir_active": "merge_elixir" in (getattr(state, "claimed_rewards", ()) or ()),
+                    }
+                    lresp = get_default_engine().shop_lookahead(lreq)
+                    opt_vals = lresp.get("option_values") or []
+                    if len(opt_vals) == len(top_m):
+                        best_i = max(range(len(top_m)), key=lambda i: opt_vals[i])
+                        return top_m[best_i], "merge"
                 return keep_merges[0], "merge"
 
             if sell_merges:
@@ -1058,6 +1112,26 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                 return viable[0][1], "plan_new"
 
         # 3c. Late-game surgical denial (wired into ExpectimaxPlanner for exp_02)
+        use_belief_1v1 = (
+            ecfg.enable_belief_1v1_denial
+            or os.environ.get("MT_BELIEF_1V1_DENIAL", "0") == "1"
+        )
+        if use_belief_1v1 and is_1v1 and tracker is not None and state.round_num >= 4:
+            best_d_card, best_d_score = None, 8.0
+            for c in affordable:
+                if c.name in state.copies or _TIER_OF.get(c.name) == "D":
+                    continue
+                sig = tracker.evaluate_denial(
+                    c.name, is_1v1=True, round_num=state.round_num, enable_1v1_boost=True
+                )
+                if (sig.denies_4star or sig.denies_3star) and sig.score > best_d_score:
+                    best_d_score = sig.score
+                    best_d_card = c
+            if best_d_card is not None and elixir >= best_d_card.cost + (0 if all_in else 2):
+                if hasattr(state, "denial_holds"):
+                    state.denial_holds.add(best_d_card.name)
+                return best_d_card, "denial"
+
         den_card = self._best_denial_card(affordable, state, tracker)
         if den_card is not None and elixir >= den_card.cost + (
             0 if all_in else self.search_config.denial_min_elixir_buffer

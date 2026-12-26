@@ -12,6 +12,7 @@ import {
   apiChangeDevPassword,
   apiCheckPrereqs,
   apiExportLogs,
+  apiGetBotProgress,
   apiGetBotStatus,
   apiGetBugRegistry,
   apiGetDevAuthStatus,
@@ -55,6 +56,7 @@ import { ToastBar, type ToastNotice } from "./components/ToastBar";
 import { PlayerView } from "./views/PlayerView";
 import { OverviewView } from "./views/OverviewView";
 import { ConsoleView } from "./views/ConsoleView";
+import { LabView } from "./views/LabView";
 import { BugsView } from "./views/BugsView";
 import { SettingsView } from "./views/SettingsView";
 
@@ -66,12 +68,14 @@ const TAB_BY_KEY: Record<string, NavTab> = {
   "1": "overview",
   "2": "console",
   "3": "history",
-  "4": "bugs",
-  "5": "settings",
+  "4": "lab",
+  "5": "bugs",
+  "6": "settings",
 };
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
+  const [playerLabOpen, setPlayerLabOpen] = useState<boolean>(false);
   // Always start in public Player Mode; Developer Mode requires password unlock per session
   const [devMode, setDevMode] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
@@ -163,8 +167,9 @@ export function App() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [st, cfg, pr, hist, bugs, auth] = await Promise.all([
+      const [st, prog, cfg, pr, hist, bugs, auth] = await Promise.all([
         apiGetBotStatus(),
+        apiGetBotProgress(),
         apiReadConfig(),
         apiCheckPrereqs(),
         apiGetMatchHistory(30),
@@ -173,6 +178,9 @@ export function App() {
       ]);
       if (!active) return;
       setStatus(st);
+      if (prog && (st.state === "running" || st.state === "paused")) {
+        setProgress(prog);
+      }
       setConfig(cfg);
       setPrereqs(pr);
       setHistory(hist);
@@ -430,24 +438,29 @@ export function App() {
 
           {!devMode ? (
             <main className="scroll-edge-top flex-1 overflow-y-auto px-6 py-3.5">
-              <PlayerView
-                status={status}
-                progress={progress}
-                config={config}
-                prereqs={prereqs}
-                history={history}
-                busyAction={busyAction}
-                errorBanner={errorBanner}
-                onMatchesChange={handlePlayerMatchesChange}
-                onUpdateBotRoot={handleUpdateBotRoot}
-                onStart={handleStart}
-                onPause={handlePause}
-                onResume={handleResume}
-                onStop={handleStop}
-                onRefreshPrereqs={refreshPrereqs}
-                onResetScreen={handleResetScreen}
-                onOpenDevMode={handleToggleDevMode}
-              />
+              {playerLabOpen ? (
+                <LabView onBack={() => setPlayerLabOpen(false)} />
+              ) : (
+                <PlayerView
+                  status={status}
+                  progress={progress}
+                  config={config}
+                  prereqs={prereqs}
+                  history={history}
+                  busyAction={busyAction}
+                  errorBanner={errorBanner}
+                  onMatchesChange={handlePlayerMatchesChange}
+                  onUpdateBotRoot={handleUpdateBotRoot}
+                  onStart={handleStart}
+                  onPause={handlePause}
+                  onResume={handleResume}
+                  onStop={handleStop}
+                  onRefreshPrereqs={refreshPrereqs}
+                  onResetScreen={handleResetScreen}
+                  onOpenDevMode={handleToggleDevMode}
+                  onOpenLab={() => setPlayerLabOpen(true)}
+                />
+              )}
             </main>
           ) : (
             <div className="flex flex-1 overflow-hidden">
@@ -510,6 +523,7 @@ export function App() {
                     <HistoryView history={history} onRefresh={refreshHistory} />
                   </Suspense>
                 )}
+                {tab === "lab" && <LabView />}
                 {tab === "bugs" && (
                   <BugsView
                     registry={bugRegistry}

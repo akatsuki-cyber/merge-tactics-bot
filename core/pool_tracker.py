@@ -9,9 +9,10 @@ ADB dependency — usable both in live play and inside `sim/tournament_lab.py`.
 
 from dataclasses import dataclass, field
 import math
+import os
 
 from config.target_comp import LOCKED_TROOPS, _TIER_OF
-from config.traits import thresholds_completed
+from config.traits import TROOP_TRAITS, thresholds_completed
 from config.unit_costs import is_free_cycle_troop, unit_costs
 
 # Researched Season 12 shared-pool counts per Elixir cost (aligned with sim/tournament_lab.py)
@@ -46,6 +47,17 @@ def _copies_needed_for_next_star(copies):
         if copies < step:
             return step - copies
     return 0
+
+
+@dataclass(frozen=True)
+class MysteryShopEV:
+    """Expected value breakdown of buying a Mystery Shop slot over the active catalog."""
+
+    expected_cost: float
+    expected_elixir_gain: float
+    merge_hit_prob: float
+    synergy_hit_prob: float
+    expected_value: float
 
 
 @dataclass
@@ -254,21 +266,28 @@ class PoolTracker:
                 hits += self.remaining(troop, include_shop=include_shop)
         return _hypergeom_at_least_one(tot, hits, shop_slots)
 
-    def evaluate_denial(self, troop, extra_owned=0):
+    def evaluate_denial(
+        self,
+        troop,
+        extra_owned=0,
+        is_1v1=None,
+        round_num=None,
+        enable_1v1_boost=None,
+    ):
         """Score the denial (hate-draft) value of buying one copy of `troop`.
 
         Focuses on scarce high-cost troops (4/5 Elixir, only 4 copies in pool)
         and opponents holding odd-copy pairs (`1`, `2`, or `3` copies) where
-        denying one copy blocks or exhausts their 2*/3* spike.
+        denying one copy blocks or exhausts their 2*/3*/4* spike.
+        When `enable_1v1_boost=True` (or `MT_BELIEF_1V1_DENIAL=1`), scales
+        denial urgency in 1v1 endgames (`1.8x`), late rounds R5+ (`1.25x`),
+        and by opponent trait affinity (inspired by `mt_belief.py`).
         """
         cost = unit_costs.get(troop, 2)
         base = base_pool_count(troop)
         if base <= 0:
             return DenialSignal(troop, cost, 0, 0, 0, False, False, 0.0)
 
-        # Buying from the open shop moves 1 copy from shop->own so unseen count
-        # stays the same, while copies still available to *opponents* drops by 1
-        # relative to leaving it in the pool (where it returns on rotation).
         opp_access_before = max(
             0,
             base
@@ -283,6 +302,9 @@ class PoolTracker:
         denies_3star = False
         denies_2star = False
         score = 0.0
+
+        if enable_1v1_boost is None:
+            enable_1v1_boost = os.environ.get("MT_BELIEF_1V1_DENIAL", "0") == "1"
 
         for opp_map in self.opponent_copies.values():
             oc = opp_map.get(troop, 0)
@@ -309,6 +331,23 @@ class PoolTracker:
             elif oc >= 2 and cost >= 4 and opp_access_after <= 1:
                 score += 1.5 + 0.4 * cost
 
+        if enable_1v1_boost and score > 0.0:
+            eff_1v1 = bool(is_1v1) if is_1v1 is not None else (
+                len(self.opponent_copies) == 1 and len(self.eliminated_opponents) >= 2
+            )
+            phase_mult = (1.8 if eff_1v1 else 1.0) * (
+                1.25 if (round_num is not None and int(round_num) >= 5) else 1.0
+            )
+            # Trait-affinity multiplier when opponent already fields matching traits
+            t_traits = TROOP_TRAITS.get(troop, ())
+            max_match = 0
+            for opp_map in self.opponent_copies.values():
+                opp_trs = {tr for nm in opp_map for tr in TROOP_TRAITS.get(nm, ())}
+                m = sum(1 for tr in t_traits if tr in opp_trs)
+                if m > max_match:
+                    max_match = m
+            score *= phase_mult * (1.0 + 0.20 * max_match)
+
         return DenialSignal(
             troop=troop,
             cost=cost,
@@ -319,6 +358,55 @@ class PoolTracker:
             denies_2star=denies_2star,
             score=score,
             denies_4star=denies_4star,
+        )
+
+    def uniform_shop_draw_prob(self, troop, shop_slots=SHOP_SLOTS, include_shop=True):
+        """Empirical distinct-troop uniform shop draw probability `min(1, slots / N_avail)`.
+
+        Reflects live recordings (arapchonok `mt_belief.py`, 3,371 shops) where the
+        shop samples 3 distinct troops uniformly among those with >= 1 copy remaining.
+        """
+        active = self.active_pool_troops()
+        if troop not in active or self.remaining(troop, include_shop=include_shop) <= 0:
+            return 0.0
+        n_avail = sum(1 for t in active if self.remaining(t, include_shop=include_shop) > 0)
+        if n_avail <= 0 or shop_slots <= 0:
+            return 0.0
+        return min(1.0, float(shop_slots) / float(n_avail))
+
+    def mystery_shop_ev(self, slot_cost=3, uniform_shop=True, include_shop=True) -> MysteryShopEV:
+        """Compute expected value of buying a Mystery Shop slot over active catalog `A`."""
+        active = self.active_pool_troops()
+        owned_traits = {tr for nm, cnt in self.own_copies.items() if cnt > 0 for tr in TROOP_TRAITS.get(nm, ())}
+        total_w = 0.0
+        sum_cost = 0.0
+        sum_merge = 0.0
+        sum_syn = 0.0
+        for tid in active:
+            rem = float(self.remaining(tid, include_shop=include_shop))
+            if rem <= 0.0:
+                continue
+            w = 1.0 if uniform_shop else rem
+            total_w += w
+            sum_cost += w * float(unit_costs.get(tid, 3))
+            if self.own_copies.get(tid, 0) % 2 == 1:
+                sum_merge += w
+            if any(tr in owned_traits for tr in TROOP_TRAITS.get(tid, ())):
+                sum_syn += w
+        if total_w <= 0.0:
+            return MysteryShopEV(0.0, 0.0, 0.0, 0.0, 0.0)
+        inv = 1.0 / total_w
+        exp_cost = sum_cost * inv
+        exp_elx = exp_cost - float(slot_cost)
+        merge_p = sum_merge * inv
+        syn_p = sum_syn * inv
+        ev = exp_elx * 3.0 + merge_p * 14.0 + syn_p * 6.0
+        return MysteryShopEV(
+            expected_cost=round(exp_cost, 3),
+            expected_elixir_gain=round(exp_elx, 3),
+            merge_hit_prob=round(merge_p, 4),
+            synergy_hit_prob=round(syn_p, 4),
+            expected_value=round(ev, 3),
         )
 
     def snapshot_summary(self):

@@ -38,7 +38,13 @@ from config.board_layout import (
 )
 from config.traits import THRESHOLDS, TROOP_TRAITS, trait_counts
 from config.unit_roles import PREFERRED_HEXES, combat_power, troop_role
-from core.placement_solver import solve_placement_nash_1v1, solve_placement_sim
+from core.placement_solver import (
+    _extract_minimal_swaps,
+    last_look_enabled,
+    last_look_optimize,
+    solve_placement_nash_1v1,
+    solve_placement_sim,
+)
 from core.state_grounding import reconcile_state_with_perception
 from core.ui_wait import is_fast_transport, wait_for_frame
 
@@ -2412,6 +2418,116 @@ class BoardManager:
                         mapped_board[(dr, dc)] = src_name
                     moves_done += 1
                     actions["repositions"] += 1
+
+        # Priority 6 (Lot 3 — MT_LAST_LOOK): focused pre-combat formation search via
+        # FastFight Rust v2 (`< 50 ms`), respecting `manual_locked_hexes` & human rows.
+        if (
+            allow_cosmetic
+            and last_look_enabled()
+            and len(mapped_board) >= 2
+            and moves_done < MAX_REPOSITIONS_PER_ROUND
+            and time.time() < deadline - 0.35
+            and (state.scout_intel or {}).get("enemy_units")
+        ):
+            from sim.fastfight_bridge import get_default_engine
+
+            eng = get_default_engine()
+            if getattr(eng, "backend", "python") == "rust":
+                t_ll = time.monotonic()
+                our_units_ll = [
+                    {"name": nm, "star": state.star(nm), "row": pos[0], "col": pos[1]}
+                    for pos, nm in sorted(mapped_board.items())
+                ]
+                our_spec_ll = {
+                    "units": our_units_ll,
+                    "items": [
+                        [it[0], it[1]] if isinstance(it, (list, tuple)) and len(it) >= 2 else it
+                        for it in (getattr(state, "equipped_items", ()) or ())
+                    ],
+                    "extra_traits": dict(getattr(state, "extra_traits", {}) or {}),
+                    "ruler": str(getattr(state, "ruler_id", "royale_king") or "royale_king"),
+                    "rounds_lost": int(getattr(state, "loss_bonuses", 0)),
+                    "num_dummies": int(getattr(state, "num_dummies", 0)),
+                }
+                opp_units_ll = [
+                    {
+                        "name": str(u.get("name") or "knight"),
+                        "star": max(1, min(4, int(u.get("star") or 1))),
+                        "row": int(u.get("row", 0)),
+                        "col": int(u.get("col", 2)),
+                    }
+                    for u in (state.scout_intel or {}).get("enemy_units", ())
+                    if isinstance(u, dict)
+                ]
+                if opp_units_ll:
+                    opp_spec_ll = {"units": opp_units_ll}
+                    locked_ll = getattr(state, "manual_locked_hexes", None) or ()
+                    rem_moves = min(1, MAX_REPOSITIONS_PER_ROUND - moves_done)
+                    opt_spec = last_look_optimize(
+                        our_spec_ll,
+                        opp_spec_ll,
+                        match_modifier=str(getattr(state, "modifier", None) or "none"),
+                        seed=int(state.round_num) * 97 + len(our_units_ll) * 13 + 7717,
+                        locked_hexes=locked_ll,
+                        enforce_human_rows=True,
+                        max_moves=rem_moves,
+                        quick_seeds=3,
+                        verify_seeds=6,
+                    )
+                    new_layout_ll = {
+                        (int(u["row"]), int(u["col"])): u["name"]
+                        for u in (opt_spec.get("units") or ())
+                        if u.get("row") is not None and u.get("col") is not None
+                    }
+                    ll_swaps = _extract_minimal_swaps(mapped_board, new_layout_ll, max_moves=rem_moves)
+                    ll_ms = (time.monotonic() - t_ll) * 1000.0
+                    for (sr, sc), (dr, dc) in ll_swaps:
+                        if moves_done >= MAX_REPOSITIONS_PER_ROUND or time.time() >= deadline:
+                            break
+                        if (sr, sc) in locked_ll or (dr, dc) in locked_ll:
+                            continue
+                        if (dr, dc) in occupied_hexes and (dr, dc) not in mapped_board:
+                            continue
+                        src_name = state.board_map.get((sr, sc))
+                        if not src_name:
+                            continue
+                        sx, sy = PLAYER_HEX_ROWS[sr][sc]
+                        dx, dy = PLAYER_HEX_ROWS[dr][dc]
+                        dst_name = state.board_map.get((dr, dc))
+                        logger.info(
+                            f"[BOARD] last-look ({ll_ms:.1f}ms, rust): "
+                            f"{src_name} ({sr},{sc}) <-> {dst_name or 'empty'} ({dr},{dc})"
+                        )
+                        pre_ll_scr = (
+                            self.adb.screenshot()
+                            if (is_fast_transport(self.adb) and hasattr(self.adb, "screenshot"))
+                            else None
+                        )
+                        moved_ok, _ = self._verified_drag(
+                            sx,
+                            sy,
+                            dx,
+                            dy,
+                            pre_screen=pre_ll_scr,
+                            retry_on_fail=False,
+                            deadline=deadline,
+                        )
+                        if not moved_ok:
+                            continue
+                        if dst_name is not None:
+                            state.board_map[(sr, sc)] = dst_name
+                            state.board_map[(dr, dc)] = src_name
+                            mapped_board[(sr, sc)] = dst_name
+                            mapped_board[(dr, dc)] = src_name
+                        else:
+                            occupied_hexes.discard((sr, sc))
+                            occupied_hexes.add((dr, dc))
+                            state.board_map.pop((sr, sc), None)
+                            state.board_map[(dr, dc)] = src_name
+                            mapped_board.pop((sr, sc), None)
+                            mapped_board[(dr, dc)] = src_name
+                        moves_done += 1
+                        actions["repositions"] += 1
 
     def equip_pending_items(self, screen, state, max_items=3):
         """Drag pending quest Equipment / Trait Emblems from the item tray onto optimal board troops.

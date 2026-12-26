@@ -3,6 +3,7 @@ import {
   Activity,
   Terminal,
   BarChart3,
+  FlaskConical,
   Bug,
   Settings,
   FolderOpen,
@@ -41,8 +42,9 @@ const ITEMS: Array<{
   { id: "overview", label: "Vue globale", shortcut: "1", icon: Activity },
   { id: "console", label: "Console live", shortcut: "2", icon: Terminal },
   { id: "history", label: "Historique & Stats", shortcut: "3", icon: BarChart3 },
-  { id: "bugs", label: "Historique Bugs", shortcut: "4", icon: Bug },
-  { id: "settings", label: "Paramètres", shortcut: "5", icon: Settings },
+  { id: "lab", label: "Laboratoire", shortcut: "4", icon: FlaskConical },
+  { id: "bugs", label: "Historique Bugs", shortcut: "5", icon: Bug },
+  { id: "settings", label: "Paramètres", shortcut: "6", icon: Settings },
 ];
 
 export function Sidebar({
