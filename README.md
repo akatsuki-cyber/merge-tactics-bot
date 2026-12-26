@@ -25,26 +25,26 @@ Plug in your Android phone or tablet over USB, pick how many matches you want to
 ## Dashboard & Laboratory Preview
 
 ### 1. Player Mode — Ready in One Click
-Clean home screen with automatic USB detection, exact match-count presets, live Top-2 KPIs, trophy deltas (`+16`, `-1`), and direct access to the Counter-Placement Laboratory.
+Clean home screen with automatic Android USB/Wi-Fi detection, Ruler selector, match-count presets, Night Mode, 0-click Coach HUD, live Top-2 KPIs, and recent matches with real trophy deltas (`+16`, `-1`).
 
 ![Player Mode — Ready](docs/screenshots/01-player-ready.png)
 
-### 2. Live Session Tracking & Controls
-Real-time phase, match progress, elapsed timer, and instant **Pause / Resume / Stop** controls (with guaranteed screen resolution restore).
+### 2. Hexagonal 2D Combat Lab (Full Card Portraits, Synergies & Equipment)
+Interactive Season 12 hexagonal arena with real troop portraits, star tiers (`1★–4★`), trait synergy badges, equipment pickers, ruler bonuses, and instant 200-duel win-rate simulation powered by the native Rust engine (`~4 ms`).
 
-![Player Mode — Running Live](docs/screenshots/02-player-running.png)
+![2D Hex Combat Laboratory](docs/screenshots/02-combat-lab-hex.png)
 
-### 3. Counter-Placement Laboratory — Optimal Solution (`38% → 76%`)
-Replays your last lost round on an 8×5 battlefield (enemy in red, your team in blue) and highlights the exact card moves & item transfer that turn a loss into a win.
+### 3. Replay Your Last Lost Round & Apply AI Counter-Placement
+Click **Dernière défaite** right inside the hexagonal lab to load your real lost round from match logs, inspect tactical move & item recommendations, and apply the AI counter-placement in one click.
 
-![Laboratory — Optimal Counter-Placement](docs/screenshots/03-lab-optimal.png)
-
-### 4. Compare Actual vs Optimal & Interactive Sandbox
-Switch back to the **actual lost-round placement** (`38.0%`) or click any card on your 4×5 grid to move/swap it and re-simulate 100 battles instantly (`64.0%`, `+26.0 pts`).
-
-| Actual Lost Round (`38.0%`) | Interactive Sandbox Test (`64.0%`) |
+| Last Lost Round Replay (`Dernière défaite · R4`) | One-Click AI Counter-Placement (`Contre-placement IA`) |
 | :---: | :---: |
-| ![Laboratory — Actual Placement](docs/screenshots/04-lab-actual.png) | ![Laboratory — Interactive Sandbox](docs/screenshots/05-lab-sandbox.png) |
+| ![Combat Lab — Last Lost Round](docs/screenshots/03-combat-lab-last-loss.png) | ![Combat Lab — Counter-Placement Applied](docs/screenshots/04-combat-lab-optimized.png) |
+
+### 4. Decision Autopsy & Replay Studio
+Inspect every recorded match round-by-round (HP, elixir peak, active synergies, shop decision trace), send any lost round straight into the 2D Hex Lab, or export a shareable Victory Card PNG.
+
+![Decision Autopsy & Replay Studio](docs/screenshots/05-autopsy-timeline.png)
 
 ---
 

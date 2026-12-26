@@ -102,7 +102,8 @@ export function HistoryView({ history, onRefresh }: HistoryViewProps) {
   const [refreshing, setRefreshing] = useState(false);
 
   const summary = useMemo(() => {
-    const n = history.length;
+    const completed = history.filter((m) => m.place >= 1 && m.place <= 4);
+    const n = completed.length;
     if (n === 0) {
       return {
         n: 0,
@@ -118,13 +119,13 @@ export function HistoryView({ history, onRefresh }: HistoryViewProps) {
         avg3s: 0,
       };
     }
-    const p1 = history.filter((m) => m.place === 1).length;
-    const p2 = history.filter((m) => m.place === 2).length;
-    const p3 = history.filter((m) => m.place === 3).length;
-    const p4 = history.filter((m) => m.place === 4).length;
-    const avgPlace = history.reduce((a, m) => a + m.place, 0) / n;
-    const avgDur = Math.round(history.reduce((a, m) => a + m.duration_s, 0) / n);
-    const total3s = history.reduce((a, m) => a + m.stars_3, 0);
+    const p1 = completed.filter((m) => m.place === 1).length;
+    const p2 = completed.filter((m) => m.place === 2).length;
+    const p3 = completed.filter((m) => m.place === 3).length;
+    const p4 = completed.filter((m) => m.place === 4).length;
+    const avgPlace = completed.reduce((a, m) => a + m.place, 0) / n;
+    const avgDur = Math.round(completed.reduce((a, m) => a + m.duration_s, 0) / n);
+    const total3s = completed.reduce((a, m) => a + m.stars_3, 0);
     return {
       n,
       top1: p1,
@@ -141,7 +142,7 @@ export function HistoryView({ history, onRefresh }: HistoryViewProps) {
   }, [history]);
 
   const chartData = useMemo<ChartPoint[]>(() => {
-    const chrono = [...history].reverse();
+    const chrono = history.filter((m) => m.place >= 1 && m.place <= 4).reverse();
     let top2Acc = 0;
     return chrono.map((m, idx) => {
       if (m.place <= 2) top2Acc += 1;
@@ -160,8 +161,8 @@ export function HistoryView({ history, onRefresh }: HistoryViewProps) {
     const q = query.trim().toLowerCase();
     return history.filter((m) => {
       if (placeFilter === "top1" && m.place !== 1) return false;
-      if (placeFilter === "top2" && m.place > 2) return false;
-      if (placeFilter === "bottom" && m.place <= 2) return false;
+      if (placeFilter === "top2" && (m.place < 1 || m.place > 2)) return false;
+      if (placeFilter === "bottom" && (m.place < 3 || m.place > 4)) return false;
       if (q) {
         const hay = `${m.modifier} ${formatModifier(m.modifier)} ${m.synergies.join(" ")} ${m.round} ${m.timestamp}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -171,6 +172,7 @@ export function HistoryView({ history, onRefresh }: HistoryViewProps) {
   }, [history, placeFilter, query]);
 
   const placeStyle = (place: number) => {
+    if (place === 0) return "border-white/15 bg-white/5 text-inkMuted";
     if (place === 1) return "border-gold/40 bg-gold/15 text-gold";
     if (place === 2) return "border-accent/40 bg-accent/15 text-accent";
     if (place === 3) return "border-statusWarn/35 bg-statusWarn/10 text-statusWarn";
@@ -462,7 +464,7 @@ export function HistoryView({ history, onRefresh }: HistoryViewProps) {
                           m.place
                         )}`}
                       >
-                        #{m.place}/4
+                        {m.place >= 1 && m.place <= 4 ? `#${m.place}/4` : "Interrompu"}
                       </span>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-ink whitespace-nowrap">{m.round}</td>

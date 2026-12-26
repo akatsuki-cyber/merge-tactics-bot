@@ -93,7 +93,8 @@ function friendlyPhase(phase: string): string {
 }
 
 function computeStats(history: MatchRecord[]) {
-  const n = history.length;
+  const completed = history.filter((m) => m.place >= 1 && m.place <= 4);
+  const n = completed.length;
   if (n === 0) {
     return {
       played: 0,
@@ -104,16 +105,17 @@ function computeStats(history: MatchRecord[]) {
       estTrophies: 0,
     };
   }
-  const top2 = history.filter((m) => m.place <= 2).length;
-  const top1 = history.filter((m) => m.place === 1).length;
-  const avgPlace = history.reduce((acc, m) => acc + m.place, 0) / n;
+  const top2 = completed.filter((m) => m.place <= 2).length;
+  const top1 = completed.filter((m) => m.place === 1).length;
+  const avgPlace = completed.reduce((acc, m) => acc + m.place, 0) / n;
   let streak = 0;
-  for (const m of history) {
+  for (const m of completed) {
     if (m.place <= 2) streak += 1;
     else break;
   }
-  const trophyMap: Record<number, number> = { 1: 30, 2: 15, 3: -10, 4: -30 };
-  const estTrophies = history.reduce((acc, m) => acc + (trophyMap[m.place] ?? 0), 0);
+  // Matches official Merge Tactics trophy deltas (core/icm.py & utils/stats_report.py)
+  const trophyMap: Record<number, number> = { 1: 30, 2: 15, 3: -10, 4: -25 };
+  const estTrophies = completed.reduce((acc, m) => acc + (trophyMap[m.place] ?? 0), 0);
   return {
     played: n,
     top2Pct: Math.round((top2 / n) * 100),

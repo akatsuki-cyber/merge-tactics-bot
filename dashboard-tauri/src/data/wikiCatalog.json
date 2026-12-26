@@ -1,0 +1,3520 @@
+{
+  "currentSeason": 12,
+  "seasons": [
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1
+  ],
+  "source": "https://mergetacticsbuild.com",
+  "troops": [
+    {
+      "id": "archer",
+      "name_en": "Archer",
+      "name_fr": "Archère",
+      "short": "ARC",
+      "cost": 2,
+      "role": "back",
+      "traits": [
+        "clan",
+        "ranger"
+      ],
+      "image": "/wiki/cards/archer.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "firecracker",
+      "name_en": "Firecracker",
+      "name_fr": "Artificière",
+      "short": "FIR",
+      "cost": 2,
+      "role": "back",
+      "traits": [
+        "forest",
+        "blaster"
+      ],
+      "image": "/wiki/cards/firecracker.webp",
+      "seasons": [
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "barbarian",
+      "name_en": "Barbarian",
+      "name_fr": "Barbare",
+      "short": "BAR",
+      "cost": 2,
+      "role": "mid",
+      "traits": [
+        "clan",
+        "assassin"
+      ],
+      "image": "/wiki/cards/barbarian.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "bomber",
+      "name_en": "Bomber",
+      "name_fr": "Bombardier",
+      "short": "BOM",
+      "cost": 2,
+      "role": "back",
+      "traits": [
+        "undead",
+        "blaster"
+      ],
+      "image": "/wiki/cards/bomber.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "knight",
+      "name_en": "Knight",
+      "name_fr": "Chevalier",
+      "short": "KNI",
+      "cost": 2,
+      "role": "front",
+      "traits": [
+        "noble",
+        "tank"
+      ],
+      "image": "/wiki/cards/knight.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "goblin",
+      "name_en": "Goblin",
+      "name_fr": "Gobelin",
+      "short": "GOB",
+      "cost": 2,
+      "role": "mid",
+      "traits": [
+        "goblin",
+        "assassin"
+      ],
+      "image": "/wiki/cards/goblin.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "spear_goblin",
+      "name_en": "Spear Goblin",
+      "name_fr": "Gobelin à lance",
+      "short": "SPE",
+      "cost": 2,
+      "role": "back",
+      "traits": [
+        "goblin",
+        "blaster"
+      ],
+      "image": "/wiki/cards/spear_goblin.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "magic_archer",
+      "name_en": "Magic Archer",
+      "name_fr": "Archer magique",
+      "short": "MAG",
+      "cost": 3,
+      "role": "back",
+      "traits": [
+        "forest",
+        "ranger"
+      ],
+      "image": "/wiki/cards/magic_archer.webp",
+      "seasons": [
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "executioner",
+      "name_en": "Executioner",
+      "name_fr": "Bourreau",
+      "short": "EXE",
+      "cost": 3,
+      "role": "back",
+      "traits": [
+        "ace",
+        "blaster"
+      ],
+      "image": "/wiki/cards/executioner.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "goblin_demolisher",
+      "name_en": "Goblin Demolisher",
+      "name_fr": "Démolisseur Gobelin",
+      "short": "GOB",
+      "cost": 3,
+      "role": "mid",
+      "traits": [
+        "goblin",
+        "warrior"
+      ],
+      "image": "/wiki/cards/goblin_demolisher.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "royal_ghost",
+      "name_en": "Royal Ghost",
+      "name_fr": "Fantôme royal",
+      "short": "ROY",
+      "cost": 3,
+      "role": "mid",
+      "traits": [
+        "undead",
+        "assassin"
+      ],
+      "image": "/wiki/cards/royal_ghost.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "dart_goblin",
+      "name_en": "Dart Goblin",
+      "name_fr": "Gobelin à sarbacane",
+      "short": "DAR",
+      "cost": 3,
+      "role": "back",
+      "traits": [
+        "goblin",
+        "ranger"
+      ],
+      "image": "/wiki/cards/dart_goblin.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "musketeer",
+      "name_en": "Musketeer",
+      "name_fr": "Mousquetaire",
+      "short": "MUS",
+      "cost": 3,
+      "role": "back",
+      "traits": [
+        "noble",
+        "ranger"
+      ],
+      "image": "/wiki/cards/musketeer.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "pekka",
+      "name_en": "P.E.K.K.A",
+      "name_fr": "P.E.K.K.A",
+      "short": "PEK",
+      "cost": 3,
+      "role": "front",
+      "traits": [
+        "ace",
+        "superstar"
+      ],
+      "image": "/wiki/cards/pekka.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "dark_prince",
+      "name_en": "Dark Prince",
+      "name_fr": "Prince Ténébreux",
+      "short": "DAR",
+      "cost": 3,
+      "role": "front",
+      "traits": [
+        "ace",
+        "warrior"
+      ],
+      "image": "/wiki/cards/dark_prince.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "giant_skeleton",
+      "name_en": "Giant Skeleton",
+      "name_fr": "Squelette Géant",
+      "short": "GIA",
+      "cost": 3,
+      "role": "front",
+      "traits": [
+        "undead",
+        "tank"
+      ],
+      "image": "/wiki/cards/giant_skeleton.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "valkyrie",
+      "name_en": "Valkyrie",
+      "name_fr": "Valkyrie",
+      "short": "VAL",
+      "cost": 3,
+      "role": "front",
+      "traits": [
+        "clan",
+        "warrior"
+      ],
+      "image": "/wiki/cards/valkyrie.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "giant",
+      "name_en": "Giant",
+      "name_fr": "Géant",
+      "short": "GIA",
+      "cost": 4,
+      "role": "front",
+      "traits": [
+        "clan",
+        "tank"
+      ],
+      "image": "/wiki/cards/giant.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "royal_giant",
+      "name_en": "Royal Giant",
+      "name_fr": "Géant Royal",
+      "short": "ROY",
+      "cost": 4,
+      "role": "front",
+      "traits": [
+        "noble",
+        "superstar"
+      ],
+      "image": "/wiki/cards/royal_giant.webp",
+      "seasons": [
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "goblin_machine",
+      "name_en": "Goblin Machine",
+      "name_fr": "Machine gobeline",
+      "short": "GOB",
+      "cost": 4,
+      "role": "front",
+      "traits": [
+        "goblin",
+        "superstar"
+      ],
+      "image": "/wiki/cards/goblin_machine.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "mini_pekka",
+      "name_en": "Mini P.E.K.K.A",
+      "name_fr": "Mini P.E.K.K.A",
+      "short": "MIN",
+      "cost": 4,
+      "role": "mid",
+      "traits": [
+        "ace",
+        "assassin"
+      ],
+      "image": "/wiki/cards/mini_pekka.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "mega_knight",
+      "name_en": "Mega Knight",
+      "name_fr": "Méga chevalier",
+      "short": "MEG",
+      "cost": 4,
+      "role": "front",
+      "traits": [
+        "ace",
+        "tank"
+      ],
+      "image": "/wiki/cards/mega_knight.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "princess",
+      "name_en": "Princess",
+      "name_fr": "Princesse",
+      "short": "PRI",
+      "cost": 4,
+      "role": "back",
+      "traits": [
+        "noble",
+        "blaster"
+      ],
+      "image": "/wiki/cards/princess.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "witch",
+      "name_en": "Witch",
+      "name_fr": "Sorcière",
+      "short": "WIT",
+      "cost": 4,
+      "role": "back",
+      "traits": [
+        "undead",
+        "superstar"
+      ],
+      "image": "/wiki/cards/witch.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "bandit",
+      "name_en": "Bandit",
+      "name_fr": "Voleuse",
+      "short": "BAN",
+      "cost": 4,
+      "role": "mid",
+      "traits": [
+        "forest",
+        "assassin"
+      ],
+      "image": "/wiki/cards/bandit.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "boss_bandit",
+      "name_en": "Boss Bandit",
+      "name_fr": "Cheffe voleuse",
+      "short": "BOS",
+      "cost": 5,
+      "role": "front",
+      "traits": [
+        "forest",
+        "tank"
+      ],
+      "image": "/wiki/cards/boss_bandit.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "golden_knight",
+      "name_en": "Golden Knight",
+      "name_fr": "Chevalier d'or",
+      "short": "GOL",
+      "cost": 5,
+      "role": "front",
+      "traits": [
+        "noble",
+        "warrior"
+      ],
+      "image": "/wiki/cards/golden_knight.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "archer_queen",
+      "name_en": "Archer Queen",
+      "name_fr": "Reine des archères",
+      "short": "ARC",
+      "cost": 5,
+      "role": "back",
+      "traits": [
+        "clan",
+        "superstar"
+      ],
+      "image": "/wiki/cards/archer_queen.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "skeleton_king",
+      "name_en": "Skeleton King",
+      "name_fr": "Roi Squelette",
+      "short": "SKE",
+      "cost": 5,
+      "role": "front",
+      "traits": [
+        "undead",
+        "warrior"
+      ],
+      "image": "/wiki/cards/skeleton_king.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "trait_dummy",
+      "name_en": "Trait Dummy",
+      "name_fr": "Mannequin",
+      "short": "TRA",
+      "cost": 0,
+      "role": "front",
+      "traits": [],
+      "image": "/wiki/cards/trait_dummy.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "goblin_cage",
+      "name_en": "Goblin Cage",
+      "name_fr": "Cage à gobelins",
+      "short": "GOB",
+      "cost": 3,
+      "role": "front",
+      "traits": [],
+      "image": "/wiki/cards/goblin_cage.webp",
+      "seasons": [
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "hog_rider",
+      "name_en": "Hog Rider",
+      "name_fr": "Chevaucheur de cochon",
+      "short": "HOG",
+      "cost": 3,
+      "role": "front",
+      "traits": [],
+      "image": "/wiki/cards/hog_rider.webp",
+      "seasons": [
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "prince",
+      "name_en": "Prince",
+      "name_fr": "Prince",
+      "short": "PRI",
+      "cost": 3,
+      "role": "front",
+      "traits": [],
+      "image": "/wiki/cards/prince.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "ram_rider",
+      "name_en": "Ram Rider",
+      "name_fr": "Cavalière bélier",
+      "short": "RAM",
+      "cost": 4,
+      "role": "front",
+      "traits": [],
+      "image": "/wiki/cards/ram_rider.webp",
+      "seasons": [
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "electro_wizard",
+      "name_en": "Electro Wizard",
+      "name_fr": "Magicien Électrique",
+      "short": "ELE",
+      "cost": 4,
+      "role": "back",
+      "traits": [],
+      "image": "/wiki/cards/electro_wizard.webp",
+      "seasons": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    }
+  ],
+  "equipment": [
+    {
+      "id": "maidens_shield",
+      "name_en": "Maiden's Shield",
+      "name_fr": "Bouclier de la Demoiselle",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/maidens_shield.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "battle_healers_blessing",
+      "name_en": "Battle Healer's Blessing",
+      "name_fr": "Bénédiction Guérisseuse",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/battle_healers_blessing.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "archer_queens_cape",
+      "name_en": "Archer Queen's Cape",
+      "name_fr": "Cape de la Reine Archère",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/archer_queens_cape.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "valkyries_axe",
+      "name_en": "Valkyrie's Axe",
+      "name_fr": "Hache de la Valkyrie",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/valkyries_axe.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "fishermans_hook",
+      "name_en": "Fisherman's Hook",
+      "name_fr": "Harpon du Pêcheur",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/fishermans_hook.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "princes_lance",
+      "name_en": "Prince's Lance",
+      "name_fr": "Lance du Prince",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/princes_lance.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "lumberjacks_jar",
+      "name_en": "Lumberjack's Jar",
+      "name_fr": "Rage du Bûcheron",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/lumberjacks_jar.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "pekka_sword",
+      "name_en": "P.E.K.K.A's Sword",
+      "name_fr": "Épée du P.E.K.K.A",
+      "tier": "T1",
+      "category": "combat",
+      "image": "/wiki/equipment/pekka_sword.webp",
+      "seasons": [
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "legendary_shield",
+      "name_en": "Legendary Shield",
+      "name_fr": "Bouclier Légendaire",
+      "tier": "T3",
+      "category": "combat",
+      "image": "/wiki/equipment/legendary_shield.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "duchess_dagger",
+      "name_en": "Duchess' Dagger",
+      "name_fr": "Dague de la Duchesse",
+      "tier": "T3",
+      "category": "combat",
+      "image": "/wiki/equipment/duchess_dagger.webp",
+      "seasons": [
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "legendary_axe",
+      "name_en": "Legendary Axe",
+      "name_fr": "Hache Légendaire",
+      "tier": "T3",
+      "category": "combat",
+      "image": "/wiki/equipment/legendary_axe.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "legendary_lance",
+      "name_en": "Legendary Lance",
+      "name_fr": "Lance Légendaire",
+      "tier": "T3",
+      "category": "combat",
+      "image": "/wiki/equipment/legendary_lance.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "superstar_ring",
+      "name_en": "Superstar Ring",
+      "name_fr": "Anneau de Superstar",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/superstar_ring.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "ranger_crossbow",
+      "name_en": "Ranger Crossbow",
+      "name_fr": "Arbalète du Guetteur",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/ranger_crossbow.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "juggernaut_armor",
+      "name_en": "Juggernaut Armor",
+      "name_fr": "Armure du Colosse",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/juggernaut_armor.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "controller_enchantment",
+      "name_en": "Controller Enchantment",
+      "name_fr": "Controller Enchantment",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/controller_enchantment.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "dragon_scale",
+      "name_en": "Dragon Scale",
+      "name_fr": "Dragon Scale",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/dragon_scale.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "rider_emblem",
+      "name_en": "Rider Emblem",
+      "name_fr": "Emblème du Cavalier",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/rider_emblem.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "assassin_blade",
+      "name_en": "Assassin Blade",
+      "name_fr": "Lame de l'Assassin",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/assassin_blade.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "mage_wand",
+      "name_en": "Mage Wand",
+      "name_fr": "Mage Wand",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/mage_wand.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "boss_mask",
+      "name_en": "Boss Mask",
+      "name_fr": "Masque de Boss",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/boss_mask.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "thrower_telescope",
+      "name_en": "Thrower Telescope",
+      "name_fr": "Thrower Telescope",
+      "tier": "T1",
+      "category": "retired",
+      "image": "/wiki/equipment/thrower_telescope.webp",
+      "seasons": [
+        9,
+        10
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "clan_horn",
+      "name_en": "Clan Horn",
+      "name_fr": "Cor du Clan",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/clan_horn.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "ace_emblem",
+      "name_en": "Ace Emblem",
+      "name_fr": "Emblème de l'Ace",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/ace_emblem.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "assassin_emblem",
+      "name_en": "Assassin Emblem",
+      "name_fr": "Emblème de l'Assassin",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/assassin_emblem.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "superstar_emblem",
+      "name_en": "Superstar Emblem",
+      "name_fr": "Emblème de la Superstar",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/superstar_emblem.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "blaster_emblem",
+      "name_en": "Blaster Emblem",
+      "name_fr": "Emblème du Blaster",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/blaster_emblem.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "warrior_emblem",
+      "name_en": "Warrior Emblem",
+      "name_fr": "Emblème du Guerrier",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/warrior_emblem.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "ranger_emblem",
+      "name_en": "Ranger Emblem",
+      "name_fr": "Emblème du Guetteur",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/ranger_emblem.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "tank_emblem",
+      "name_en": "Tank Emblem",
+      "name_fr": "Emblème du Tank",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/tank_emblem.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "forest_flute",
+      "name_en": "Forest Flute",
+      "name_fr": "Flûte de la Forêt",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/forest_flute.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "goblin_lute",
+      "name_en": "Goblin Lute",
+      "name_fr": "Luth Gobelin",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/goblin_lute.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "undead_drum",
+      "name_en": "Undead Drum",
+      "name_fr": "Tambour Revenant",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/undead_drum.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    },
+    {
+      "id": "noble_trumpet",
+      "name_en": "Noble Trumpet",
+      "name_fr": "Trompette Noble",
+      "tier": "T2",
+      "category": "emblem",
+      "image": "/wiki/equipment/noble_trumpet.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false
+    }
+  ],
+  "traits": [
+    {
+      "id": "ace",
+      "name_en": "Ace",
+      "name_fr": "As",
+      "image": "/wiki/traits/ace.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "assassin",
+      "name_en": "Assassin",
+      "name_fr": "Assassin",
+      "image": "/wiki/traits/assassin.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "blaster",
+      "name_en": "Blaster",
+      "name_fr": "Blaster",
+      "image": "/wiki/traits/blaster.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "clan",
+      "name_en": "Clan",
+      "name_fr": "Clan",
+      "image": "/wiki/traits/clan.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "forest",
+      "name_en": "Forest",
+      "name_fr": "Forêt",
+      "image": "/wiki/traits/forest.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "goblin",
+      "name_en": "Goblin",
+      "name_fr": "Gobelin",
+      "image": "/wiki/traits/goblin.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "warrior",
+      "name_en": "Warrior",
+      "name_fr": "Guerrier",
+      "image": "/wiki/traits/warrior.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "noble",
+      "name_en": "Noble",
+      "name_fr": "Noble",
+      "image": "/wiki/traits/noble.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "ranger",
+      "name_en": "Ranger",
+      "name_fr": "Ranger",
+      "image": "/wiki/traits/ranger.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "undead",
+      "name_en": "Undead",
+      "name_fr": "Revenant",
+      "image": "/wiki/traits/undead.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "superstar",
+      "name_en": "Superstar",
+      "name_fr": "Superstar",
+      "image": "/wiki/traits/superstar.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "tank",
+      "name_en": "Tank",
+      "name_fr": "Tank",
+      "image": "/wiki/traits/tank.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true
+    },
+    {
+      "id": "brawler",
+      "name_en": "Brawler",
+      "name_fr": "Bagarreur",
+      "image": "/wiki/traits/brawler.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "boss",
+      "name_en": "Boss",
+      "name_fr": "Boss",
+      "image": "/wiki/traits/boss.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "brutalist",
+      "name_en": "Brutalist",
+      "name_fr": "Brutaliste",
+      "image": "/wiki/traits/brutalist.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "rider",
+      "name_en": "Rider",
+      "name_fr": "Cavalier",
+      "image": "/wiki/traits/rider.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "juggernaut",
+      "name_en": "Juggernaut",
+      "name_fr": "Colosse",
+      "image": "/wiki/traits/juggernaut.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "dragon",
+      "name_en": "Dragon",
+      "name_fr": "Dragon",
+      "image": "/wiki/traits/dragon.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "hinder",
+      "name_en": "Hinder",
+      "name_fr": "Entraveur",
+      "image": "/wiki/traits/hinder.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "fire",
+      "name_en": "Fire",
+      "name_fr": "Feu",
+      "image": "/wiki/traits/fire.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "giant",
+      "name_en": "Giant",
+      "name_fr": "Géant",
+      "image": "/wiki/traits/giant.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "thrower",
+      "name_en": "Thrower",
+      "name_fr": "Lanceur",
+      "image": "/wiki/traits/thrower.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "mage",
+      "name_en": "Mage",
+      "name_fr": "Mage",
+      "image": "/wiki/traits/mage.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "pekka",
+      "name_en": "P.E.K.K.A",
+      "name_fr": "P.E.K.K.A",
+      "image": "/wiki/traits/pekka.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "marksman",
+      "name_en": "Marksman",
+      "name_fr": "Tireur d'élite",
+      "image": "/wiki/traits/marksman.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "avenger",
+      "name_en": "Avenger",
+      "name_fr": "Vengeuse",
+      "image": "/wiki/traits/avenger.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    },
+    {
+      "id": "electric",
+      "name_en": "Electric",
+      "name_fr": "Électrique",
+      "image": "/wiki/traits/electric.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false
+    }
+  ],
+  "modifiers": [
+    {
+      "id": "none",
+      "name_en": "No Modifier",
+      "name_fr": "Aucun modificateur",
+      "image": null,
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true,
+      "reason_locked": null
+    },
+    {
+      "id": "bebida_monstruosa",
+      "name_en": "Monster Drink",
+      "name_fr": "Boisson Monstrueuse",
+      "image": "/wiki/modifiers/bebida_monstruosa.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true,
+      "reason_locked": null
+    },
+    {
+      "id": "ultimo_esfuerzo",
+      "name_en": "Last Survivor",
+      "name_fr": "Dernier Survivant",
+      "image": "/wiki/modifiers/ultimo_esfuerzo.webp",
+      "seasons": [
+        11,
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": true,
+      "reason_locked": null
+    },
+    {
+      "id": "trait_training",
+      "name_en": "Trait Training",
+      "name_fr": "Entraînement aux traits",
+      "image": "/wiki/modifiers/trait_training.webp",
+      "seasons": [
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false,
+      "reason_locked": "Économie / draft (sans effet combat 1v1)"
+    },
+    {
+      "id": "big_bucks",
+      "name_en": "Big Bucks",
+      "name_fr": "Plein les poches",
+      "image": "/wiki/modifiers/big_bucks.webp",
+      "seasons": [
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false,
+      "reason_locked": "Économie / draft (sans effet combat 1v1)"
+    },
+    {
+      "id": "trait_gift",
+      "name_en": "Trait Gift",
+      "name_fr": "Trait Gift",
+      "image": "/wiki/modifiers/trait_gift.webp",
+      "seasons": [
+        12
+      ],
+      "availableInS12": true,
+      "simulatable": false,
+      "reason_locked": "Économie / draft (sans effet combat 1v1)"
+    },
+    {
+      "id": "3_star_fantasy",
+      "name_en": "3-Star Fantasy",
+      "name_fr": "3-Star Fantasy",
+      "image": "/wiki/modifiers/3_star_fantasy.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "master_arena",
+      "name_en": "Master Arena",
+      "name_fr": "Arène Maître",
+      "image": "/wiki/modifiers/master_arena.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "ascension",
+      "name_en": "Ascension",
+      "name_fr": "Ascension",
+      "image": "/wiki/modifiers/ascension.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "ouch",
+      "name_en": "Ouch",
+      "name_fr": "Aïe !",
+      "image": "/wiki/modifiers/ouch.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "pandora_bench",
+      "name_en": "Pandora Bench",
+      "name_fr": "Banc de Pandore",
+      "image": "/wiki/modifiers/pandora_bench.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "battle_royale",
+      "name_en": "Battle Royale",
+      "name_fr": "Battle Royale",
+      "image": "/wiki/modifiers/battle_royale.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "smart_trade",
+      "name_en": "Smart Trade",
+      "name_fr": "Bonne affaire",
+      "image": "/wiki/modifiers/smart_trade.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "building_x_bow",
+      "name_en": "Building: X-Bow",
+      "name_fr": "Bâtiment : Arbalète",
+      "image": "/wiki/modifiers/building_x_bow.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "building_elixir_collector",
+      "name_en": "Building: Elixir Collector",
+      "name_fr": "Bâtiment : Collecteur d'Élixir",
+      "image": "/wiki/modifiers/building_elixir_collector.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "building_mortar",
+      "name_en": "Building: Mortar",
+      "name_fr": "Bâtiment : Mortier",
+      "image": "/wiki/modifiers/building_mortar.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "building_tesla",
+      "name_en": "Building: Tesla",
+      "name_fr": "Bâtiment : Tesla",
+      "image": "/wiki/modifiers/building_tesla.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "building_inferno_tower",
+      "name_en": "Building: Inferno Tower",
+      "name_fr": "Bâtiment : Tour Inferno",
+      "image": "/wiki/modifiers/building_inferno_tower.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "big_party",
+      "name_en": "Big Party",
+      "name_fr": "C'est la fête",
+      "image": "/wiki/modifiers/big_party.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "first_free",
+      "name_en": "First Free",
+      "name_fr": "Cadeau de la maison",
+      "image": "/wiki/modifiers/first_free.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "abyss_tile",
+      "name_en": "Abyss Tile",
+      "name_fr": "Case Abîme",
+      "image": "/wiki/modifiers/abyss_tile.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "cursed_tile",
+      "name_en": "Cursed Tile",
+      "name_fr": "Case Maudite",
+      "image": "/wiki/modifiers/cursed_tile.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "mine_tile",
+      "name_en": "Mine Tile",
+      "name_fr": "Case Mine",
+      "image": "/wiki/modifiers/mine_tile.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "wormhole_tile",
+      "name_en": "Wormhole Tile",
+      "name_fr": "Case Trou de Ver",
+      "image": "/wiki/modifiers/wormhole_tile.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "invisibility_tile",
+      "name_en": "Invisibility Tile",
+      "name_fr": "Case d'Invisibilité",
+      "image": "/wiki/modifiers/invisibility_tile.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "chaos_chaos",
+      "name_en": "Chaos Chaos",
+      "name_fr": "Chaos Chaos",
+      "image": "/wiki/modifiers/chaos_chaos.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "huddle_up",
+      "name_en": "Huddle Up",
+      "name_fr": "Cheaté",
+      "image": "/wiki/modifiers/huddle_up.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "clear_mind",
+      "name_en": "Clear Mind",
+      "name_fr": "Clairvoyance",
+      "image": "/wiki/modifiers/clear_mind.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "richer_and_richer",
+      "name_en": "Richer And Richer",
+      "name_fr": "De plus en plus riche",
+      "image": "/wiki/modifiers/richer_and_richer.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "last_stand",
+      "name_en": "Last Stand",
+      "name_fr": "Dernière Résistance",
+      "image": "/wiki/modifiers/last_stand.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "coaching",
+      "name_en": "Coaching",
+      "name_fr": "Entraînement",
+      "image": "/wiki/modifiers/coaching.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "building_training",
+      "name_en": "Building Training",
+      "name_fr": "Entraînement aux bâtiments",
+      "image": "/wiki/modifiers/building_training.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "tile_training",
+      "name_en": "Tile Training",
+      "name_fr": "Entraînement aux cases",
+      "image": "/wiki/modifiers/tile_training.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "endurance_training",
+      "name_en": "Endurance Training",
+      "name_fr": "Entraînement d'Endurance",
+      "image": "/wiki/modifiers/endurance_training.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "equipment_training",
+      "name_en": "Equipment Training",
+      "name_fr": "Entraînement à l'équipement",
+      "image": "/wiki/modifiers/equipment_training.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "merge_training",
+      "name_en": "Merge Training",
+      "name_fr": "Entraînement à la fusion",
+      "image": "/wiki/modifiers/merge_training.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "trade_training",
+      "name_en": "Trade Training",
+      "name_fr": "Entraînement à la vente",
+      "image": "/wiki/modifiers/trade_training.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "elixir_collector",
+      "name_en": "Elixir Collector",
+      "name_fr": "Extracteur d'élixir",
+      "image": "/wiki/modifiers/elixir_collector.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "elixir_festival",
+      "name_en": "Elixir Festival",
+      "name_fr": "Festival d'Élixir",
+      "image": "/wiki/modifiers/elixir_festival.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "fighting_fever",
+      "name_en": "Fighting Fever",
+      "name_fr": "Fièvre du fight",
+      "image": "/wiki/modifiers/fighting_fever.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "legacy",
+      "name_en": "Legacy",
+      "name_fr": "Héritage",
+      "image": "/wiki/modifiers/legacy.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "jump_tile",
+      "name_en": "Jump Tile",
+      "name_fr": "Jump Tile",
+      "image": "/wiki/modifiers/jump_tile.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "lava_shield",
+      "name_en": "Lava Shield",
+      "name_fr": "Lava Shield",
+      "image": "/wiki/modifiers/lava_shield.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "trait_dummy",
+      "name_en": "Trait Dummy",
+      "name_fr": "Mannequin spécial",
+      "image": "/wiki/modifiers/trait_dummy.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "merge_mini",
+      "name_en": "Merge Mini",
+      "name_fr": "Mini-fusion",
+      "image": "/wiki/modifiers/merge_mini.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "echo_bench",
+      "name_en": "Echo Bench",
+      "name_fr": "Miroir magique",
+      "image": "/wiki/modifiers/echo_bench.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "less_is_more",
+      "name_en": "Less is More",
+      "name_fr": "Moins c'est mieux",
+      "image": "/wiki/modifiers/less_is_more.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "luck_discount",
+      "name_en": "Luck Discount",
+      "name_fr": "Offre à saisir",
+      "image": "/wiki/modifiers/luck_discount.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "ultimate_origins",
+      "name_en": "Ultimate Origins",
+      "name_fr": "Origines Ultimes",
+      "image": "/wiki/modifiers/ultimate_origins.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "orb_galore",
+      "name_en": "Orb Galore",
+      "name_fr": "Pluie d'Orbes",
+      "image": "/wiki/modifiers/orb_galore.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "bigger_team",
+      "name_en": "Bigger Team",
+      "name_fr": "Plus on est de fous",
+      "image": "/wiki/modifiers/bigger_team.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "first_choice",
+      "name_en": "First Choice",
+      "name_fr": "Premier choix",
+      "image": "/wiki/modifiers/first_choice.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "promotion",
+      "name_en": "Promotion",
+      "name_fr": "Promotion",
+      "image": "/wiki/modifiers/promotion.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "four_stars",
+      "name_en": "Four Stars",
+      "name_fr": "Quatre Étoiles",
+      "image": "/wiki/modifiers/four_stars.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "rage_shield",
+      "name_en": "Rage Shield",
+      "name_fr": "Rage Shield",
+      "image": "/wiki/modifiers/rage_shield.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "just_keep_living",
+      "name_en": "Just Keep Living",
+      "name_fr": "Rester en vie",
+      "image": "/wiki/modifiers/just_keep_living.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "royale_river",
+      "name_en": "Royale River",
+      "name_fr": "Rivière Royale",
+      "image": "/wiki/modifiers/royale_river.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "slowdown_shield",
+      "name_en": "Slowdown Shield",
+      "name_fr": "Slowdown Shield",
+      "image": "/wiki/modifiers/slowdown_shield.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "star_shield",
+      "name_en": "Star Shield",
+      "name_fr": "Star Shield",
+      "image": "/wiki/modifiers/star_shield.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "goblin_s_treasure",
+      "name_en": "Goblin's Treasure",
+      "name_fr": "Trésor du Gobelin",
+      "image": "/wiki/modifiers/goblin_s_treasure.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "you_are_mine",
+      "name_en": "You Are Mine",
+      "name_fr": "Tu es à moi",
+      "image": "/wiki/modifiers/you_are_mine.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "one_life_to_live",
+      "name_en": "One Life to Live",
+      "name_fr": "Une Seule Vie",
+      "image": "/wiki/modifiers/one_life_to_live.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "long_live_the_king",
+      "name_en": "Long Live the King",
+      "name_fr": "Vive le Roi",
+      "image": "/wiki/modifiers/long_live_the_king.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "we_are_the_champions",
+      "name_en": "We are the Champions",
+      "name_fr": "We are the Champions",
+      "image": "/wiki/modifiers/we_are_the_champions.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "winners_gonna_win",
+      "name_en": "Winners Gonna Win",
+      "name_fr": "Winners Gonna Win",
+      "image": "/wiki/modifiers/winners_gonna_win.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "equalization",
+      "name_en": "Equalization",
+      "name_fr": "Égalisation",
+      "image": "/wiki/modifiers/equalization.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "champion",
+      "name_en": "Champion",
+      "name_fr": "Étoile de champion",
+      "image": "/wiki/modifiers/champion.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "legendary_star",
+      "name_en": "Legendary Star",
+      "name_fr": "Étoile légendaire",
+      "image": "/wiki/modifiers/legendary_star.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "rare_star",
+      "name_en": "Rare Star",
+      "name_fr": "Étoile rare",
+      "image": "/wiki/modifiers/rare_star.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    },
+    {
+      "id": "epic_star",
+      "name_en": "Epic Star",
+      "name_fr": "Étoile épique",
+      "image": "/wiki/modifiers/epic_star.webp",
+      "seasons": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "availableInS12": false,
+      "simulatable": false,
+      "reason_locked": "Hors Saison 12"
+    }
+  ],
+  "rulers": [
+    {
+      "id": "royale_king",
+      "name_en": "Royale King",
+      "name_fr": "Roi Royal",
+      "image": "/wiki/rulers/royale_king.webp"
+    },
+    {
+      "id": "spirit_empress",
+      "name_en": "Spirit Empress",
+      "name_fr": "Impératrice Spirituelle",
+      "image": "/wiki/rulers/spirit_empress.webp"
+    },
+    {
+      "id": "barbarian_king",
+      "name_en": "Barbarian King",
+      "name_fr": "Roi Barbare",
+      "image": "/wiki/rulers/barbarian_king.webp"
+    },
+    {
+      "id": "elixir_loong",
+      "name_en": "Elixir Loong",
+      "name_fr": "Dragon d'Élixir",
+      "image": "/wiki/rulers/elixir_loong.webp"
+    },
+    {
+      "id": "goblin_queen",
+      "name_en": "Goblin Queen",
+      "name_fr": "Reine des Gobelins",
+      "image": "/wiki/rulers/goblin_queen.webp"
+    },
+    {
+      "id": "dagger_duchess",
+      "name_en": "Dagger Duchess",
+      "name_fr": "Duchesse des Dagues",
+      "image": "/wiki/rulers/dagger_duchess.webp"
+    }
+  ]
+}

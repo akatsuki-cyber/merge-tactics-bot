@@ -17,7 +17,7 @@ pub const MAX_TICKS: usize = 300;
 pub const FRENZY_START_TICK: usize = 150;
 pub const FRENZY_MULT: f64 = 1.65;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UnitInput {
     pub name: String,
     #[serde(default = "default_star")]

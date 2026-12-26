@@ -3,7 +3,6 @@ import {
   Activity,
   Terminal,
   BarChart3,
-  FlaskConical,
   Bug,
   Settings,
   FolderOpen,
@@ -13,6 +12,7 @@ import {
   MonitorCheck,
 } from "lucide-react";
 import type { BotProgressPayload, BotRunState, BusyAction, NavTab } from "../lib/types";
+import type { UIStrings } from "../lib/i18n";
 import { SPRING_FLUID, SPRING_PILL } from "../lib/motion";
 import { StatusBadge } from "./StatusBadge";
 
@@ -26,6 +26,7 @@ interface SidebarProps {
   openBugCount: number;
   toTestBugCount: number;
   deviceReady: boolean;
+  t: UIStrings;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
@@ -42,9 +43,8 @@ const ITEMS: Array<{
   { id: "overview", label: "Vue globale", shortcut: "1", icon: Activity },
   { id: "console", label: "Console live", shortcut: "2", icon: Terminal },
   { id: "history", label: "Historique & Stats", shortcut: "3", icon: BarChart3 },
-  { id: "lab", label: "Laboratoire", shortcut: "4", icon: FlaskConical },
-  { id: "bugs", label: "Historique Bugs", shortcut: "5", icon: Bug },
-  { id: "settings", label: "Paramètres", shortcut: "6", icon: Settings },
+  { id: "bugs", label: "Historique Bugs", shortcut: "4", icon: Bug },
+  { id: "settings", label: "Paramètres", shortcut: "5", icon: Settings },
 ];
 
 export function Sidebar({
@@ -57,12 +57,20 @@ export function Sidebar({
   openBugCount,
   toTestBugCount,
   deviceReady,
+  t,
   onPause,
   onResume,
   onStop,
   onResetScreen,
   onOpenLogs,
 }: SidebarProps) {
+  const navLabels: Record<NavTab, string> = {
+    overview: t.navOverview,
+    console: t.navConsole,
+    history: t.navHistory,
+    bugs: t.navBugs,
+    settings: t.navSettings,
+  };
   const bugsTooltip = `${openBugCount} bug(s) ouvert(s) · ${toTestBugCount} à tester au prochain run`;
   const isRunning = botState === "running";
   const isPaused = botState === "paused";
@@ -107,7 +115,7 @@ export function Sidebar({
                       isAct ? "text-accent" : "text-inkMuted group-hover:text-ink"
                     }`}
                   />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate">{navLabels[item.id]}</span>
                 </span>
 
                 <span className="relative z-10 flex items-center gap-1 shrink-0">

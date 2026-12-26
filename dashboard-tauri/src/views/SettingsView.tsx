@@ -13,9 +13,11 @@ import {
   Braces,
   SlidersHorizontal,
   Code2,
+  FolderOpen,
 } from "lucide-react";
-import type { BotConfig, DevAuthStatus } from "../lib/types";
+import type { AppLanguage, BotConfig, DevAuthStatus, DeviceInfo, RulerId, ThemeMode } from "../lib/types";
 import { DEFAULT_CONFIG } from "../lib/tauri";
+import { RULER_CATALOG } from "../lib/rulers";
 import { isSoundEnabled, playCue, setSoundEnabled } from "../lib/sound";
 import { SPRING_SHEET } from "../lib/motion";
 import {
@@ -31,7 +33,9 @@ import type { ToastNotice } from "../components/ToastBar";
 
 interface SettingsViewProps {
   config: BotConfig;
+  devices: DeviceInfo[];
   authStatus: DevAuthStatus | null;
+  onPickFolder: (currentPath?: string) => Promise<string | null>;
   onSave: (cfg: BotConfig) => Promise<string>;
   onChangePassword: (currentPw: string, newPw: string) => Promise<string>;
   onNotify: (kind: ToastNotice["kind"], text: string) => void;
@@ -62,7 +66,9 @@ const MODE_OPTIONS: Array<SegmentOption<SettingsMode>> = [
 
 export function SettingsView({
   config,
+  devices,
   authStatus,
+  onPickFolder,
   onSave,
   onChangePassword,
   onNotify,
@@ -99,7 +105,15 @@ export function SettingsView({
       draft.collect_dataset !== config.collect_dataset ||
       draft.start_minimized !== config.start_minimized ||
       draft.notify_on_error !== config.notify_on_error ||
-      draft.high_contrast !== config.high_contrast
+      draft.high_contrast !== config.high_contrast ||
+      (draft.adb_serial || null) !== (config.adb_serial || null) ||
+      draft.theme !== config.theme ||
+      draft.language !== config.language ||
+      draft.overnight_mode !== config.overnight_mode ||
+      draft.min_battery !== config.min_battery ||
+      draft.max_hours !== config.max_hours ||
+      draft.max_temp_c !== config.max_temp_c ||
+      draft.minimize_to_tray !== config.minimize_to_tray
     );
   }, [draft, config]);
 
@@ -272,17 +286,76 @@ export function SettingsView({
                   Dossier racine du bot
                 </label>
                 <p className="type-caption text-inkMuted">
-                  Répertoire contenant <span className="font-mono">run_tablet.py</span> et les modèles IA.
+                  Répertoire contenant <span className="font-mono">run_tablet.py</span> et les modèles IA (stocké dans <span className="font-mono">%APPDATA%</span>).
                 </p>
-                <input
-                  type="text"
-                  value={draft.bot_root}
-                  onChange={(e) => updateField("bot_root", e.target.value)}
-                  className="mt-1 h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none"
-                />
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={draft.bot_root}
+                    onChange={(e) => updateField("bot_root", e.target.value)}
+                    className="h-9 flex-1 rounded-inner border border-white/15 bg-canvas/90 px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    onClick={async () => {
+                      const picked = await onPickFolder(draft.bot_root);
+                      if (picked) updateField("bot_root", picked);
+                    }}
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    Parcourir…
+                  </Button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 px-4 py-3 sm:grid-cols-3">
+              <div className="px-4 py-3 space-y-1.5">
+                <label className="block text-xs font-medium text-ink">
+                  Appareil Android cible (ADB)
+                </label>
+                <p className="type-caption text-inkMuted">
+                  En mode Auto, le premier appareil prêt est utilisé. Sélectionne un appareil précis si plusieurs sont branchés (ex. Tablette + BlueStacks).
+                </p>
+                <select
+                  value={draft.adb_serial ?? ""}
+                  onChange={(e) => updateField("adb_serial", e.target.value || null)}
+                  className="mt-1 h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-2.5 text-xs text-ink focus:border-accent focus:outline-none"
+                >
+                  <option value="">Automatique (premier appareil prêt)</option>
+                  {devices
+                    .filter((d) => d.state === "device")
+                    .map((d) => (
+                      <option key={d.serial} value={d.serial}>
+                        {d.model} · {d.serial}
+                        {d.battery_pct !== null ? ` (${d.battery_pct}%)` : ""}
+                      </option>
+                    ))}
+                  {draft.adb_serial &&
+                    !devices.some((d) => d.serial === draft.adb_serial && d.state === "device") && (
+                      <option value={draft.adb_serial}>
+                        {draft.adb_serial} (hors ligne)
+                      </option>
+                    )}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 px-4 py-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="block text-xs font-medium text-inkMuted mb-1">Ruler (6 profils)</label>
+                  <select
+                    value={draft.ruler}
+                    onChange={(e) => updateField("ruler", e.target.value as RulerId)}
+                    className="h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-2.5 text-xs text-ink focus:border-accent focus:outline-none"
+                  >
+                    {RULER_CATALOG.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.badge})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium text-inkMuted mb-1">Planner IA</label>
                   <select
@@ -333,6 +406,67 @@ export function SettingsView({
             </InsetGroup>
           </section>
 
+          {/* Section 1b: Overnight Safety Guards */}
+          <section className="space-y-2">
+            <h2 className="type-overline px-1 text-inkMuted">Mode Nuit & Protection Matérielle</h2>
+            <InsetGroup>
+              <SwitchRow
+                checked={draft.overnight_mode}
+                onChange={(v) => updateField("overnight_mode", v)}
+                label="Activer le Mode Nuit (auto-reprise)"
+                description="Supervise la batterie, la température et relance automatiquement le jeu en cas de coupure"
+              />
+              <div className="grid grid-cols-1 gap-3 px-4 py-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-inkMuted mb-1">
+                    Batterie min. (5–80%)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={80}
+                    value={draft.min_battery}
+                    onChange={(e) =>
+                      updateField("min_battery", Math.max(5, Math.min(80, Number(e.target.value) || 15)))
+                    }
+                    className="h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-inkMuted mb-1">
+                    Température max. (35–55°C)
+                  </label>
+                  <input
+                    type="number"
+                    min={35}
+                    max={55}
+                    value={draft.max_temp_c}
+                    onChange={(e) =>
+                      updateField("max_temp_c", Math.max(35, Math.min(55, Number(e.target.value) || 43)))
+                    }
+                    className="h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-inkMuted mb-1">
+                    Durée max. (0.5–24h)
+                  </label>
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={0.5}
+                    max={24}
+                    value={draft.max_hours}
+                    onChange={(e) =>
+                      updateField("max_hours", Math.max(0.5, Math.min(24, Number(e.target.value) || 6)))
+                    }
+                    className="h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none tabular-nums"
+                  />
+                </div>
+              </div>
+            </InsetGroup>
+          </section>
+
           {/* Section 2: Capture & Vision */}
           <section className="space-y-2">
             <h2 className="type-overline px-1 text-inkMuted">Capture & Enregistrement</h2>
@@ -362,6 +496,40 @@ export function SettingsView({
           <section className="space-y-2">
             <h2 className="type-overline px-1 text-inkMuted">Préférences & Accessibilité</h2>
             <InsetGroup>
+              <div className="grid grid-cols-1 gap-3 px-4 py-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-inkMuted mb-1">Apparence</label>
+                  <select
+                    value={draft.theme}
+                    onChange={(e) => updateField("theme", e.target.value as ThemeMode)}
+                    className="h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-2.5 text-xs text-ink focus:border-accent focus:outline-none"
+                  >
+                    <option value="dark">Sombre (macOS Dark)</option>
+                    <option value="light">Clair (macOS Light)</option>
+                    <option value="system">Automatique (Système Windows)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-inkMuted mb-1">
+                    Langue de l'interface
+                  </label>
+                  <select
+                    value={draft.language}
+                    onChange={(e) => updateField("language", e.target.value as AppLanguage)}
+                    className="h-9 w-full rounded-inner border border-white/15 bg-canvas/90 px-2.5 text-xs text-ink focus:border-accent focus:outline-none"
+                  >
+                    <option value="fr">Français (FR)</option>
+                    <option value="en">English (EN)</option>
+                    <option value="es">Español (ES)</option>
+                  </select>
+                </div>
+              </div>
+              <SwitchRow
+                checked={draft.minimize_to_tray}
+                onChange={(v) => updateField("minimize_to_tray", v)}
+                label="Réduire dans la barre système (Tray) si une partie tourne"
+                description="Protège les matchs en cours : fermer la fenêtre masque l'app au lieu de couper le bot"
+              />
               <SwitchRow
                 checked={draft.notify_on_error}
                 onChange={(v) => updateField("notify_on_error", v)}

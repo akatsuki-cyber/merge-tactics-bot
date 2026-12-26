@@ -27,13 +27,18 @@ export function StatusBadge({
   state,
   compact = false,
   stoppedLabel,
+  labels,
 }: {
   state: BotRunState;
   compact?: boolean;
   stoppedLabel?: string;
+  labels?: Partial<Record<BotRunState, string>>;
 }) {
   const c = CONFIG[state];
-  const label = state === "stopped" && stoppedLabel ? stoppedLabel : c.label;
+  const label =
+    state === "stopped" && stoppedLabel
+      ? stoppedLabel
+      : labels?.[state] ?? c.label;
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full border font-medium whitespace-nowrap ${c.pill} ${

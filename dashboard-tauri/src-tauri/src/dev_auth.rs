@@ -45,7 +45,11 @@ pub struct DevAuthStatus {
     pub locked_secs: u64,
 }
 
-fn auth_file_path(bot_root: &Path) -> PathBuf {
+fn app_auth_file_path(app_config_dir: &Path) -> PathBuf {
+    app_config_dir.join("dev_auth.json")
+}
+
+fn legacy_auth_file_path(bot_root: &Path) -> PathBuf {
     bot_root.join("config").join("dev_auth.json")
 }
 
@@ -86,17 +90,24 @@ fn validate_password_input(pw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn load_stored_auth(bot_root: &Path) -> (StoredAuth, bool) {
-    let path = auth_file_path(bot_root);
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<StoredAuth>(&raw) {
-            if parsed.iterations >= 50_000
-                && hex_to_bytes(&parsed.salt_hex).map(|v| v.len() >= 16).unwrap_or(false)
-                && hex_to_bytes(&parsed.hash_hex).map(|v| v.len() == 32).unwrap_or(false)
-            {
-                return (parsed, true);
-            }
-        }
+fn parse_valid_auth(path: &Path) -> Option<StoredAuth> {
+    let raw = fs::read_to_string(path).ok()?;
+    let parsed = serde_json::from_str::<StoredAuth>(&raw).ok()?;
+    if parsed.iterations >= 50_000
+        && hex_to_bytes(&parsed.salt_hex).map(|v| v.len() >= 16).unwrap_or(false)
+        && hex_to_bytes(&parsed.hash_hex).map(|v| v.len() == 32).unwrap_or(false)
+    {
+        return Some(parsed);
+    }
+    None
+}
+
+fn load_stored_auth(app_config_dir: &Path, bot_root: &Path) -> (StoredAuth, bool) {
+    if let Some(parsed) = parse_valid_auth(&app_auth_file_path(app_config_dir)) {
+        return (parsed, true);
+    }
+    if let Some(parsed) = parse_valid_auth(&legacy_auth_file_path(bot_root)) {
+        return (parsed, true);
     }
     (
         StoredAuth {
@@ -136,9 +147,9 @@ impl DevAuthState {
         0
     }
 
-    pub fn status(&mut self, bot_root: &Path) -> DevAuthStatus {
+    pub fn status(&mut self, app_config_dir: &Path, bot_root: &Path) -> DevAuthStatus {
         let locked_secs = self.remaining_lock_secs();
-        let (_, is_custom) = load_stored_auth(bot_root);
+        let (_, is_custom) = load_stored_auth(app_config_dir, bot_root);
         DevAuthStatus {
             unlocked: self.unlocked,
             is_custom_password: is_custom,
@@ -146,7 +157,12 @@ impl DevAuthState {
         }
     }
 
-    pub fn verify_and_unlock(&mut self, bot_root: &Path, password: &str) -> AuthVerifyResult {
+    pub fn verify_and_unlock(
+        &mut self,
+        app_config_dir: &Path,
+        bot_root: &Path,
+        password: &str,
+    ) -> AuthVerifyResult {
         let locked = self.remaining_lock_secs();
         if locked > 0 {
             return AuthVerifyResult {
@@ -166,7 +182,7 @@ impl DevAuthState {
             };
         }
 
-        let (stored, _) = load_stored_auth(bot_root);
+        let (stored, _) = load_stored_auth(app_config_dir, bot_root);
         if verify_against(password, &stored) {
             self.unlocked = true;
             self.failed_attempts = 0;
@@ -207,6 +223,7 @@ impl DevAuthState {
 
     pub fn change_password(
         &mut self,
+        app_config_dir: &Path,
         bot_root: &Path,
         current_password: &str,
         new_password: &str,
@@ -217,7 +234,7 @@ impl DevAuthState {
         validate_password_input(current_password)?;
         validate_password_input(new_password)?;
 
-        let (stored, _) = load_stored_auth(bot_root);
+        let (stored, _) = load_stored_auth(app_config_dir, bot_root);
         if !verify_against(current_password, &stored) {
             return Err("Le mot de passe actuel est incorrect.".to_string());
         }
@@ -234,14 +251,23 @@ impl DevAuthState {
             iterations: PBKDF2_ITERATIONS,
         };
 
-        let path = auth_file_path(bot_root);
+        let path = app_auth_file_path(app_config_dir);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Création dossier config impossible : {e}"))?;
         }
         let json = serde_json::to_string_pretty(&next)
             .map_err(|e| format!("Sérialisation impossible : {e}"))?;
-        fs::write(&path, json).map_err(|e| format!("Sauvegarde impossible : {e}"))?;
+        fs::write(&path, &json).map_err(|e| format!("Sauvegarde impossible : {e}"))?;
+
+        // Best-effort mirror to legacy path if bot_root is valid & writable
+        if bot_root.join("run_tablet.py").is_file() {
+            let legacy = legacy_auth_file_path(bot_root);
+            if let Some(p) = legacy.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            let _ = fs::write(&legacy, &json);
+        }
 
         Ok("Mot de passe Mode Développeur mis à jour (hash PBKDF2-SHA256 salé).".to_string())
     }
