@@ -120,6 +120,9 @@ class ExpectimaxConfig:
     mc_lookahead_max_steps: int = 5
     enable_unconditional_3star: bool = False  # env: MT_UNCONDITIONAL_3STAR=1
     enable_belief_1v1_denial: bool = False  # env: MT_BELIEF_1V1_DENIAL=1
+    # Stockfish v3: Unified TurnTreeSolver specialized for Royale King
+    enable_turn_tree_solver: bool = True
+    turn_tree_config: object = None
 
 
 DEFAULT_EXPECTIMAX_CONFIG = ExpectimaxConfig()
@@ -325,8 +328,23 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             if policy_net is not None
             else (get_shared_policy_net(policy_net_path) if policy_net_path is not None else get_shared_policy_net())
         )
+        self.turn_tree = None
+        if self.ruler.id == "royale_king" and self.expectimax_config.enable_turn_tree_solver:
+            from core.turn_tree_solver import TurnTreeSolver
+
+            self.turn_tree = TurnTreeSolver(self, config=self.expectimax_config.turn_tree_config)
         if self.board_manager is not None:
             self.board_manager.surrogate = self.surrogate
+
+    def is_controlled_loss_phase(self, state, elixir):
+        if self.turn_tree is not None and self.ruler.id == "royale_king":
+            return self.turn_tree.is_controlled_loss_phase(state, elixir)
+        return super().is_controlled_loss_phase(state, elixir)
+
+    def _loss_phase_buy_cap(self, state):
+        if self.turn_tree is not None and self.ruler.id == "royale_king":
+            return self.turn_tree.loss_phase_buy_cap(state)
+        return super()._loss_phase_buy_cap(state)
 
     def _icm_for(self, state):
         all_hps = getattr(state, "_all_hps", None)
@@ -492,6 +510,14 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         """Choose best Ruler Quest reward using Neural Surrogate board EV + 4-Player ICM."""
         if not options:
             return None
+        if (
+            self.turn_tree is not None
+            and self.ruler.id == "royale_king"
+            and not self.expectimax_config.enable_surrogate_quests
+        ):
+            return self.turn_tree.choose_quest_reward(
+                options, state, tier=tier, tier_scores=tier_scores, mods=mods
+            )
         if len(options) == 1 or not self.expectimax_config.enable_surrogate_quests:
             return choose_ids(
                 options,
@@ -710,6 +736,22 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         selling a troop at 3 copies that is 1 copy away from 3*).
         """
         ecfg = self.expectimax_config
+        if (
+            self.turn_tree is not None
+            and self.ruler.id == "royale_king"
+            and ecfg.enable_bench_liquidation
+        ):
+            return self.turn_tree.choose_bench_liquidation(
+                units_dict,
+                state,
+                cards,
+                elixir,
+                team_cap,
+                mods=mods,
+                ruler_type=ruler_type,
+                rounds_lost=rounds_lost,
+                power_weights=power_weights,
+            )
         if not ecfg.enable_bench_liquidation or state.round_num < ecfg.liq_min_round:
             return None
         if self.is_controlled_loss_phase(state, elixir):
@@ -794,16 +836,31 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         return None
 
     def choose_action(self, cards, elixir, state, pool_tracker=None):
-        """Select `(ShopCard, tag)` using Surrogate + 4-Player ICM + PoolTracker Expectimax."""
-        affordable = [c for c in cards if self._effective_cost(c, state) <= elixir]
-        if not affordable:
+        """Select `(ShopCard, tag)` using Stockfish v3 TurnTreeSolver (RK) or P4 Expectimax."""
+        if not cards or elixir is None:
             return None, "nothing affordable"
 
-        # Preserve validated Royale King R1 controlled-loss curve
+        # Preserve validated Royale King controlled-loss curve
         if self.is_controlled_loss_phase(state, elixir):
             return super().choose_action(cards, elixir, state, pool_tracker=pool_tracker)
 
         ecfg = self.expectimax_config
+        # Stockfish v3: Unified TurnTreeSolver for Royale King (evaluates affordable +
+        # planned sell-to-fund + STOP + exact Bellman fresh-shop lookahead in ONE batch!)
+        if (
+            self.turn_tree is not None
+            and self.ruler.id == "royale_king"
+            and ecfg.enable_icm_tempo
+            and self.surrogate is not None
+            and self.surrogate.ready
+            and self.bellman is not None
+            and self.bellman.ready
+        ):
+            return self.turn_tree.choose_action(cards, elixir, state, pool_tracker=pool_tracker)
+
+        affordable = [c for c in cards if self._effective_cost(c, state) <= elixir]
+        if not affordable:
+            return None, "nothing affordable"
         use_surr_shop = (
             ecfg.w_surr_merge != 0.0
             or ecfg.w_surr_new_eff != 0.0

@@ -1814,8 +1814,16 @@ class DeployPlanner:
                         state._board_deploy_full_round = state.round_num
                 if not freed_pre_tap and self.ruler.enable_active_selling:
                     is_high_pre = tag in ("merge", "spear_merge", "merge_sell", "synergy")
+                    # Bug #3 fix: when bench is 5/5 full in R3+ (or All-In / low HP), allow
+                    # freeing an isolated 1* bench unit so we NEVER stall at
+                    # "bench full (all bench units protected)" with unspent elixir!
                     allow_1s_pre = (
-                        is_high_pre or elixir >= 6 or state.round_num >= 5 or is_1v1
+                        is_high_pre
+                        or elixir >= 6
+                        or state.round_num >= 3
+                        or self.is_all_in(state)
+                        or state.current_hp <= 5
+                        or is_1v1
                     )
                     allow_2s_pre = (
                         (state.round_num >= 5 and elixir >= 10)
@@ -2010,9 +2018,9 @@ class DeployPlanner:
                 reason = "no_elixir"
                 break
 
-            # VIS-04 Hole 2: If an orb or Royal Commission increased elixir mid-tap
-            # (`read > elixir_before`), verify the exact card isn't still sitting unbought
-            # in the shop with an unchanged bench before crediting `state.buy()`!
+            # VIS-04 Hole 2 (Bug #8 fix): If an orb or Royal Commission increased elixir
+            # mid-tap (`read > elixir_before`), verify the shop actually refreshed (and the
+            # card isn't still sitting unbought) before crediting `state.buy()`!
             if (
                 not dry_run
                 and eff_cost > 0
@@ -2026,7 +2034,13 @@ class DeployPlanner:
                     and (c.center == choice.center or not choice.center)
                     for c in fresh_cards_inc
                 )
-                if still_same_slot and set(self.reader.occupied_bench_slots(screen)) == occ_before:
+                shop_flipped_inc = self._shop_refreshed(
+                    before_buy_screen, screen, slot_idx=slot_idx
+                )
+                if (
+                    (still_same_slot or shop_flipped_inc is False)
+                    and set(self.reader.occupied_bench_slots(screen)) == occ_before
+                ):
                     logger.info(
                         f"[SHOP] elixir rose mid-tap ({elixir_before}->{read}) while "
                         f"{choice.name} stayed in shop; skipping unconfirmed buy"
@@ -2120,15 +2134,50 @@ class DeployPlanner:
                             reason = "no_elixir"
                             break
                         state.observe_elixir(read, self.ruler.loss_bonus_delta_min)
-                        still_offered = (
-                            read == elixir_before
-                            and any(
-                                c.name == choice.name
-                                and c.cost == choice.cost
-                                and (c.center == choice.center or not choice.center)
-                                for c in self.reader.shop_cards(screen)
-                            )
+                        retry_cards = self.reader.shop_cards(screen)
+                        retry_same_slot = any(
+                            c.name == choice.name
+                            and c.cost == choice.cost
+                            and (c.center == choice.center or not choice.center)
+                            for c in retry_cards
                         )
+                        retry_bench_unchanged = (
+                            set(self.reader.occupied_bench_slots(screen)) == occ_before
+                        )
+                        # Bug #8 fix: re-apply BOTH elixir-rose AND stale-shop guards
+                        # after tap retry so a phantom buy is NEVER credited into `state.copies`!
+                        if (
+                            eff_cost > 0
+                            and read > elixir_before
+                            and retry_bench_unchanged
+                            and (
+                                retry_same_slot
+                                or self._shop_refreshed(
+                                    before_buy_screen, screen, slot_idx=slot_idx
+                                )
+                                is False
+                            )
+                        ):
+                            logger.info(
+                                f"[SHOP] elixir rose mid-retry ({elixir_before}->{read}) while "
+                                f"{choice.name} stayed unbought; skipping phantom buy"
+                            )
+                            elixir = read
+                            continue
+                        if (
+                            eff_cost > 0
+                            and read == elixir_before
+                            and not retry_same_slot
+                            and not (choice.is_merge and eff_cost <= merge_refund)
+                            and retry_bench_unchanged
+                        ):
+                            logger.info(
+                                f"[SHOP] stale-shop guard (post-retry): elixir unchanged ({read}) "
+                                f"while {choice.name} vanished; skipping phantom buy"
+                            )
+                            elixir = read
+                            continue
+                        still_offered = (read == elixir_before and retry_same_slot)
                         if still_offered:
                             occ_after = self.reader.occupied_bench_slots(screen)
                             if len(occ_after) < len(BENCH_CELLS):
@@ -2182,7 +2231,12 @@ class DeployPlanner:
                         is_junk_buy = tag in ("cycle", "spear_cycle")
                         is_high_value = tag in ("merge", "spear_merge", "merge_sell", "synergy")
                         allow_1star_sacrifice = (
-                            is_high_value or elixir >= 6 or state.round_num >= 5 or is_1v1
+                            is_high_value
+                            or elixir >= 6
+                            or state.round_num >= 3
+                            or self.is_all_in(state)
+                            or state.current_hp <= 5
+                            or is_1v1
                         )
                         allow_2star_overflow = (
                             (state.round_num >= 5 and elixir >= 10)
@@ -2232,7 +2286,13 @@ class DeployPlanner:
                             prefer_names=victim_pref or None,
                             avoid_names=shop_names,
                             exclude_names={choice.name},
-                            allow_isolated_plan=not is_junk_buy or elixir >= 6,
+                            allow_isolated_plan=(
+                                not is_junk_buy
+                                or elixir >= 6
+                                or state.round_num >= 3
+                                or self.is_all_in(state)
+                                or state.current_hp <= 5
+                            ),
                             allow_any_1star=allow_1star_sacrifice,
                             allow_3rd_copy=True,
                             allow_2star_overflow=allow_2star_overflow,
@@ -2294,12 +2354,31 @@ class DeployPlanner:
                         min_wait_s=0.12,
                         fallback_sleep_s=0.35,
                     )
+                    check_f = post_merge if post_merge is not None else screen
                     if post_merge is not None:
                         vis_units = list(self.reader.board_units(post_merge)) + list(
                             self.reader.bench_units_detected(post_merge)
                         )
                         vis_3_after = sum(1 for u in vis_units if u.star >= 3)
-                    if not saw_3 and vis_units and vis_3_after < expected_3stars:
+                    # Bug #8 fix: do NOT falsely clamp a real 3* if `choice.name` sits
+                    # on a mapped board hex whose health bar is transiently occluded
+                    # while its hex is still visually non-empty!
+                    det_hex_3 = {
+                        (u.row, u.col)
+                        for u in (self.reader.board_units(check_f) if check_f is not None else ())
+                        if u.row is not None
+                    }
+                    occluded_choice = (
+                        check_f is not None
+                        and hasattr(self.reader, "is_hex_empty")
+                        and any(
+                            nm == choice.name
+                            and pos not in det_hex_3
+                            and not self.reader.is_hex_empty(check_f, pos[0], pos[1])
+                            for pos, nm in state.board_map.items()
+                        )
+                    )
+                    if not saw_3 and not occluded_choice and vis_units and vis_3_after < expected_3stars:
                         state.copies[choice.name] = 3
                         state.clamped_3star_once.add(choice.name)
                         logger.info(

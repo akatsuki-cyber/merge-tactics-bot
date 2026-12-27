@@ -8,7 +8,7 @@ and structured `events.jsonl` / `manifest.json` per match under
 Design constraints:
 - Zero blocking on the live game thread (< 1 ms `frame.copy()` + non-blocking enqueue).
 - Graceful degradation on non-ndarray mock frames (tests) or saturated queue.
-- Automatic retention pruning (`keep_last_matches=10`) so disk stays bounded (~80 MB).
+- Automatic retention pruning (`keep_last_matches=20`) so disk stays bounded (~160 MB).
 """
 
 import json
@@ -204,7 +204,7 @@ class FlightRecorder:
         self,
         base_dir=DEFAULT_RECORDER_DIR,
         enabled=True,
-        keep_last_matches=10,
+        keep_last_matches=20,
         jpeg_quality=78,
         max_queue=24,
     ):

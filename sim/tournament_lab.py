@@ -1321,11 +1321,15 @@ class SimPlayer:
                     display_offer.append(rid)
 
             ecfg_q = getattr(self.planner, "expectimax_config", None)
-            if (
+            use_planner_quest = (
                 ecfg_q is not None
-                and ecfg_q.enable_surrogate_quests
                 and hasattr(self.planner, "choose_quest_reward")
-            ):
+                and (
+                    ecfg_q.enable_surrogate_quests
+                    or (ecfg_q.enable_turn_tree_solver and self.ruler_type == "royale_king")
+                )
+            )
+            if use_planner_quest:
                 best = self.planner.choose_quest_reward(
                     display_offer,
                     self.state,

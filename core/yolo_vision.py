@@ -232,34 +232,124 @@ class UnitCropClassifier:
         else:
             probs = _softmax(logits)
 
-        results = []
+        primary_results = [None] * len(valid_units)
+        retry_indices = []
         n_cls = len(self.classes)
-        for u, prob_vec in zip(valid_units, probs):
+        for idx_u, (u, prob_vec) in enumerate(zip(valid_units, probs)):
             if prob_vec.shape[0] < 2:
+                if zone == "board":
+                    retry_indices.append(idx_u)
                 continue
             top2_idx = np.argpartition(prob_vec, -2)[-2:]
             top2_idx = top2_idx[np.argsort(-prob_vec[top2_idx])]
             best_i, second_i = int(top2_idx[0]), int(top2_idx[1])
             best_p, second_p = float(prob_vec[best_i]), float(prob_vec[second_i])
             if best_i >= n_cls or best_p < self.min_conf or (best_p - second_p) < self.min_margin:
+                if zone == "board":
+                    retry_indices.append(idx_u)
                 continue
             cls_name = self.classes[best_i]
             if cls_name in OOD_CLASS_NAMES:
+                if zone == "board":
+                    retry_indices.append(idx_u)
                 continue
-            results.append(
-                PerceivedUnit(
-                    name=cls_name,
-                    star=int(u.star),
-                    confidence=best_p,
-                    zone=zone,
-                    x=int(u.x),
-                    y=int(u.y),
-                    row=u.row,
-                    col=u.col,
-                    slot_idx=u.slot_idx,
-                )
+            primary_results[idx_u] = PerceivedUnit(
+                name=cls_name,
+                star=int(u.star),
+                confidence=best_p,
+                zone=zone,
+                x=int(u.x),
+                y=int(u.y),
+                row=u.row,
+                col=u.col,
+                slot_idx=u.slot_idx,
             )
-        return results
+            # Row-3 / tall board units can sit 30-50px above hex center `(u.x, u.y)`:
+            # retry low/medium confidence board hits with a bar-anchored torso crop!
+            if zone == "board" and best_p < 0.85 and getattr(u, "bar_y", 0):
+                retry_indices.append(idx_u)
+
+        # Bug #7 fix: single batched bar-anchored torso fallback (< 1.5 ms) for missed or
+        # low-confidence board units (especially row 3 where hex center clips the wooden bench).
+        # Require a real ONNX backend (preserves fixed-batch unit-test runner stubs).
+        if (
+            zone == "board"
+            and retry_indices
+            and (
+                isinstance(self.runner, _OnnxRunner)
+                or getattr(self.runner, "backend", None) in ("onnxruntime", "cv2.dnn")
+            )
+        ):
+            fb_crops = []
+            fb_indices = []
+            for idx_u in retry_indices:
+                u = valid_units[idx_u]
+                if getattr(u, "bar_y", 0):
+                    cx_fb = int(u.bar_x + 33) if getattr(u, "bar_x", 0) else int(u.x)
+                    cy_fb = int(u.bar_y + 108)
+                else:
+                    cx_fb, cy_fb = int(u.x), int(u.y - 22)
+                if abs(cx_fb - u.x) < 6 and abs(cy_fb - u.y) < 10:
+                    cy_fb = int(u.y - 22)
+                crop_fb = extract_unit_crop(screen, cx_fb, cy_fb, size=self.input_size)
+                if crop_fb is None:
+                    continue
+                rgb_fb = cv2.cvtColor(crop_fb, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                fb_crops.append(np.transpose(rgb_fb, (2, 0, 1)))
+                fb_indices.append(idx_u)
+            if fb_crops:
+                fb_logits = self.runner.run(np.stack(fb_crops, axis=0))
+                if fb_logits.ndim == 1:
+                    fb_logits = fb_logits[None, :]
+                fb_sums = fb_logits.sum(axis=-1)
+                if np.all((fb_logits >= 0.0) & (fb_logits <= 1.0)) and np.allclose(fb_sums, 1.0, atol=1e-2):
+                    fb_probs = fb_logits
+                else:
+                    fb_probs = _softmax(fb_logits)
+                min_fb_conf = max(self.min_conf, 0.68)
+                min_fb_margin = max(self.min_margin, 0.20)
+                for idx_u, p_fb in zip(fb_indices, fb_probs):
+                    if p_fb.shape[0] < 2:
+                        continue
+                    t2 = np.argpartition(p_fb, -2)[-2:]
+                    t2 = t2[np.argsort(-p_fb[t2])]
+                    bi, si = int(t2[0]), int(t2[1])
+                    if bi >= n_cls:
+                        continue
+                    bp, sp = float(p_fb[bi]), float(p_fb[si])
+                    margin = bp - sp
+                    cname = self.classes[bi]
+                    if cname in OOD_CLASS_NAMES:
+                        continue
+                    prev = primary_results[idx_u]
+                    u = valid_units[idx_u]
+                    if prev is None:
+                        if bp >= min_fb_conf and margin >= min_fb_margin:
+                            primary_results[idx_u] = PerceivedUnit(
+                                name=cname,
+                                star=int(u.star),
+                                confidence=bp,
+                                zone=zone,
+                                x=int(u.x),
+                                y=int(u.y),
+                                row=u.row,
+                                col=u.col,
+                                slot_idx=u.slot_idx,
+                            )
+                    elif bp >= prev.confidence + 0.12 and margin >= 0.25:
+                        primary_results[idx_u] = PerceivedUnit(
+                            name=cname,
+                            star=int(u.star),
+                            confidence=bp,
+                            zone=zone,
+                            x=int(u.x),
+                            y=int(u.y),
+                            row=u.row,
+                            col=u.col,
+                            slot_idx=u.slot_idx,
+                        )
+
+        return [r for r in primary_results if r is not None]
 
 
 class ShopCardClassifier:

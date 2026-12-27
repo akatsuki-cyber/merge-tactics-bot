@@ -314,8 +314,8 @@ class BellmanExpectimaxEngine:
         idx_stop_0 = _reg(copies, elixir, True)
         idx_stop_1 = _reg(copies, e_after_1, True)
 
-        # Register depth-1 hit transitions
-        hit_entries = []  # (bucket, idx_hit_state, next_c, next_e)
+        # Register depth-1 hit transitions (plus exact free-refresh 3* follow-up on build_3s!)
+        hit_entries = []  # (bucket, idx_hit_state, next_c, next_e, followup_4th)
         for b in buckets_1:
             if b["kind"] == "miss" or b["troop"] is None:
                 continue
@@ -332,7 +332,37 @@ class BellmanExpectimaxEngine:
                 ruler_id=ctx["ruler_id"],
                 merge_elixir_active=merge_elixir_active,
             )
-            hit_entries.append((b, _reg(nc, ne, True), nc, ne))
+            followup_4th = None
+            if (
+                eff_depth >= 2
+                and b["kind"] == "build_3s"
+                and ne >= unit_costs.get(b["troop"], 3)
+            ):
+                # Buying copy #3 grants an automatic free shop refresh; price exact 3* completion odds
+                rem_after = max(0.0, tracker.bayesian_remaining(
+                    b["troop"], round_num=ctx["round_num"], alive_opponents=ctx["alive_opps"], include_shop=True
+                ) - 1.0)
+                if rem_after >= 0.5:
+                    tot_after = max(3.0, sum(
+                        tracker.bayesian_remaining_map(
+                            round_num=ctx["round_num"], alive_opponents=ctx["alive_opps"], include_shop=True
+                        ).values()
+                    ) - 1.0)
+                    p_1refresh = min(0.85, 3.0 * rem_after / tot_after)
+                    # Multi-roll horizon across remaining rolls + next-round free refresh (3-copy persists!)
+                    c_u = unit_costs.get(b["troop"], 3)
+                    extra_rolls = min(5, max(1, (ne - c_u) // max(1, int(roll_cost)) + 2))
+                    p_hit_4 = 1.0 - (1.0 - p_1refresh) ** (1 + extra_rolls)
+                    nc4, ne4 = _apply_buy_transition(
+                        nc,
+                        max(c_u, ne),
+                        b["troop"],
+                        "merge",
+                        ruler_id=ctx["ruler_id"],
+                        merge_elixir_active=merge_elixir_active,
+                    )
+                    followup_4th = (p_hit_4, _reg(nc4, ne4, True))
+            hit_entries.append((b, _reg(nc, ne, True), nc, ne, followup_4th))
 
         # Depth-2 / Depth-3 continuation on miss (and on spear_free / spear_merge!)
         e_after_2 = max(0, e_after_1 - int(roll_cost))
@@ -432,8 +462,11 @@ class BellmanExpectimaxEngine:
         v_roll_1 = p_miss_1 * v_miss_1
         best_hit = None
         best_hit_gain = -1e9
-        for b1, idx1, _, _ in hit_entries:
+        for b1, idx1, _, _, followup_4th in hit_entries:
             v_hit = vals[idx1]
+            if followup_4th is not None:
+                p_hit_4, idx4 = followup_4th
+                v_hit = (1.0 - p_hit_4) * v_hit + p_hit_4 * max(v_hit, vals[idx4])
             # Free spear cycle/merge also grants a fresh shop with `>= e_after_1` elixir!
             if b1["kind"] == "spear_free":
                 v_hit = max(v_hit, v_miss_1)

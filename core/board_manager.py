@@ -119,6 +119,47 @@ def _tray_core_diff(before_patch, after_screen):
     return float(np.abs(before_patch.astype(np.float32) - after_patch.astype(np.float32)).mean())
 
 
+def _item_tray_has_item(screen):
+    """Return True if a floating equipment/emblem icon is visually present in `ITEM_TRAY_RECT`.
+
+    Calibrated on live 900x1600 Season 12 captures (35x SNR):
+    - Occupied tray (blue rounded item frame): `blue_ratio = 0.146 .. 0.331`, `wood_ratio <= 0.048`
+    - Empty tray (textured bare wooden bench): `blue_ratio = 0.002 .. 0.004`, `wood_ratio = 0.114 .. 0.229`, `std >= 15`
+    Returns `True` on synthetic/mock frames (e.g. uniform solid color test boxes) so unit tests remain unaffected.
+    """
+    if (
+        not isinstance(screen, np.ndarray)
+        or screen.ndim != 3
+        or screen.shape[0] < 1400
+        or screen.shape[1] < 800
+    ):
+        return True
+    x0, y0, x1, y1 = ITEM_TRAY_RECT
+    if x1 > screen.shape[1] or y1 > screen.shape[0]:
+        return True
+    roi = screen[y0:y1, x0:x1]
+    if roi.size == 0 or float(roi.std()) < 10.0:
+        return True
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    blue_mask = (
+        (hsv[:, :, 0] >= 95)
+        & (hsv[:, :, 0] <= 125)
+        & (hsv[:, :, 1] >= 90)
+        & (hsv[:, :, 2] >= 90)
+    )
+    if float(blue_mask.mean()) >= 0.04:
+        return True
+    wood_mask = (
+        (hsv[:, :, 0] >= 10)
+        & (hsv[:, :, 0] <= 26)
+        & (hsv[:, :, 1] >= 70)
+        & (hsv[:, :, 1] <= 215)
+        & (hsv[:, :, 2] >= 95)
+        & (hsv[:, :, 2] <= 215)
+    )
+    return float(wood_mask.mean()) < 0.09
+
+
 def choose_item_bearer(item_id, board_units, state, already_equipped_positions=None):
     """Pick the best live board troop to receive an Equipment or Trait Emblem.
 
@@ -227,6 +268,16 @@ class BoardManager:
         ):
             return PLAYER_HEX_ROWS[fu.row][fu.col]
         return fu.x, fu.y
+
+    @staticmethod
+    def _hex_grab_point(row, col):
+        """Return reliable torso grab point `(gx, gy)` for dragging a board troop at `(row, col)`.
+
+        Row 3 sits directly above the wooden bench lip (`y=1248`), so grabbing 20px
+        higher (on the troop's torso) prevents drags from slipping onto the bench!
+        """
+        hx, hy = PLAYER_HEX_ROWS[row][col]
+        return hx, (hy - 20 if row == 3 else hy - 8)
 
     @staticmethod
     def _preferred_hex_order(role, scout_intel=None, is_assassin=False):
@@ -510,7 +561,7 @@ class BoardManager:
         return name
 
     @staticmethod
-    def _patch_delta(frame_a, frame_b, cx, cy, half=34):
+    def _patch_delta(frame_a, frame_b, cx, cy, half=38):
         """Mean absolute BGR pixel diff around `(cx, cy)` (`< 0.1 ms`), or `None` if unavailable."""
         if (
             not isinstance(frame_a, np.ndarray)
@@ -540,7 +591,7 @@ class BoardManager:
         pre_screen=None,
         duration_ms=DRAG_DURATION_MS,
         retry_on_fail=True,
-        min_delta=9.0,
+        min_delta=7.5,
         deadline=None,
     ):
         """Execute a drag and verify visual change under live fast `scrcpy` transport.
@@ -573,7 +624,7 @@ class BoardManager:
         post_scr, ev = wait_for_frame(
             self.adb,
             _moved,
-            timeout_s=0.24,
+            timeout_s=0.32,
             poll_s=0.04,
             min_wait_s=0.08,
             after_ts=t_drag,
@@ -795,7 +846,20 @@ class BoardManager:
                 miss_counts.pop(pos, None)
         stale_ghosts = []
         for pos in list(state.board_map):
-            if pos not in detected_hexes and state.board_map.get(pos) != "trait_dummy":
+            nm_p = state.board_map.get(pos)
+            # Bug #5 fix: protect `trait_dummy` AND visually-occupied 3*/4* carries
+            # (e.g. occluded 3* Dark Prince at (2,1) in M3 R6) from 2-scan ghost pruning,
+            # while still pruning 1*/2* orb/shadow ghosts after 2 scans without a health bar!
+            is_occluded_3star = (
+                pos in occupied_hexes
+                and nm_p is not None
+                and state.copies.get(nm_p, 0) >= 4
+            )
+            if (
+                pos not in detected_hexes
+                and nm_p != "trait_dummy"
+                and not is_occluded_3star
+            ):
                 miss_counts[pos] = miss_counts.get(pos, 0) + 1
                 if miss_counts[pos] >= 2:
                     stale_ghosts.append(pos)
@@ -944,7 +1008,7 @@ class BoardManager:
                         min_wait_s=0.32,
                         after_ts=t_after_drag,
                     )
-                    if not dep_ok:
+                    if not dep_ok and len(occupied_hexes) < visual_board_cap:
                         bx_c, by_c = BENCH_CELLS[bu.slot_idx]
                         logger.info(
                             f"[BOARD] retrying deploy {label} from plank center "
@@ -983,14 +1047,21 @@ class BoardManager:
                             extra={"slot_idx": bu.slot_idx},
                         )
                     # Immediately lock open_slots=0 and transition to Step 2 when:
-                    # (a) a 3*+ carry bounced and has a lower-star board target to swap onto,
-                    # (b) 2 distinct bench units bounced (proves arena is physically full), or
-                    # (c) budget is tight (< 1.2s) and a 2*+ bench unit can star-swap in Step 2.
+                    # (a) Bug #5 fix: 1st bounce while arena already looks full
+                    #     (`len(occupied_hexes) >= visual_board_cap` or `true_board_count >= visual_board_cap - 1`),
+                    # (b) a 3*+ carry bounced and has a lower-star board target to swap onto,
+                    # (c) 2 distinct bench units bounced (proves arena is physically full), or
+                    # (d) budget is tight (< 1.2s) and a 2*+ bench unit can star-swap in Step 2.
                     has_step2_upgrade = (
                         bu.star >= 2 and min_board_star_step1 < bu.star
                     )
+                    visually_full_bounce = (
+                        actions["deploys"] == 0
+                        and len(occupied_hexes) >= visual_board_cap
+                    )
                     if (
-                        (bu.star >= 3 and has_step2_upgrade)
+                        visually_full_bounce
+                        or (bu.star >= 3 and has_step2_upgrade)
                         or deploy_bounces >= 2
                         or (has_step2_upgrade and (deadline - time.time()) < 1.2)
                     ):
@@ -1633,7 +1704,9 @@ class BoardManager:
                                     actions["repositions"] += 1
 
         # --- Step 4: Screen-truth 0-tap resync + Frontline / Mid / Backline positioning audit ---
-        if state.pivoted and board_units and time.time() < deadline - 0.4:
+        # Bug #6 fix: always enter Step 4 even near the budget edge (`deadline + 0.6` grace)
+        # so an exposed ranged carry on row 0/1 NEVER gets stranded on the frontline!
+        if state.pivoted and board_units and time.time() < deadline + 0.4:
             # Refresh `screen` & `board_units` if Step 3b mutated the board, so Step 4
             # never resyncs against a stale pre-swap frame and reverts a fresh swap!
             if actions.get("value_swaps", 0) > 0 and hasattr(self.adb, "screenshot"):
@@ -1655,7 +1728,13 @@ class BoardManager:
                 else None
             )
             self._optimize_positioning(
-                board_units, occupied_hexes, state, deadline, actions, t_ratio=t_ratio_pos
+                board_units,
+                occupied_hexes,
+                state,
+                deadline,
+                actions,
+                t_ratio=t_ratio_pos,
+                screen=screen,
             )
 
         return actions
@@ -1692,21 +1771,23 @@ class BoardManager:
             ):
                 continue
             pos = (pu.row, pu.col)
-            if pos in skip:
-                continue
             mapped = state.board_map.get(pos)
             if mapped == "trait_dummy" or mapped == pu.name:
                 continue
             # Trust high-conf crop whenever it fixes a dangerous role mismatch
-            # (`back` unit mislabelled as `front`/`mid`) or matches an owned troop
-            # on an unswapped hex (skip overwriting a just-swapped multi-swap hex
-            # unless a dangerous role conflict is detected).
+            # (`back` <-> `front`/`mid` — even on `skip_hexes` so a failed swap
+            # never leaves a ranged carry stranded on row 0!) or matches an owned
+            # troop on an unswapped hex (`conf >= 0.85`).
             role_conflict = (
                 mapped is not None
-                and troop_role(pu.name) == "back"
-                and troop_role(mapped) in ("front", "mid")
+                and (
+                    (troop_role(pu.name) == "back" and troop_role(mapped) in ("front", "mid"))
+                    or (troop_role(pu.name) == "front" and troop_role(mapped) == "back")
+                )
             )
-            if role_conflict or (pu.name in known_roster and pu.confidence >= 0.90):
+            if pos in skip and not role_conflict:
+                continue
+            if role_conflict or (pu.name in known_roster and pu.confidence >= 0.85):
                 logger.info(
                     f"[GROUND] pre-position resync hex{pos}: "
                     f"{mapped} -> {pu.name} (conf={pu.confidence:.2f})"
@@ -2080,7 +2161,7 @@ class BoardManager:
         return swaps_done > 0
 
     def _optimize_positioning(
-        self, board_units, occupied_hexes, state, deadline, actions, t_ratio=None
+        self, board_units, occupied_hexes, state, deadline, actions, t_ratio=None, screen=None
     ):
         """Ensure tanks hold row 0, melee DPS hold row 1, and ranged sit in row 3 corners.
 
@@ -2168,22 +2249,38 @@ class BoardManager:
         backline_mids.sort(key=lambda x: -x[0])
 
         moves_done = 0
+        cur_pos_screen = screen
+        # Safety grace (+0.8s) strictly for pulling exposed ranged carries off row 0/1!
+        ranged_deadline = deadline + 0.8
 
-        # Priority 1: Direct 1-swipe swap between an exposed ranged unit & a backline tank!
+        # Priority 1: Direct 1-swipe verified swap between an exposed ranged unit & a backline tank!
+        # Bug #6 fix: grab from torso (`_hex_grab_point`, avoiding row-3 bench lip) and verify
+        # via `_verified_drag` so a failed swap NEVER silently corrupts `state.board_map`!
         while (
             exposed_ranged
             and backline_tanks
             and moves_done < MAX_REPOSITIONS_PER_ROUND
-            and time.time() < deadline
+            and time.time() < ranged_deadline
         ):
             rr, rc, r_name = exposed_ranged.pop(0)
             tr, tc, t_name = backline_tanks.pop(0)
             rx, ry = PLAYER_HEX_ROWS[rr][rc]
-            tx, ty = PLAYER_HEX_ROWS[tr][tc]
+            tx, ty = self._hex_grab_point(tr, tc)
             logger.info(
                 f"[BOARD] role swap: tank {t_name} ({tr},{tc}) <-> ranged {r_name} ({rr},{rc})"
             )
-            self._drag(tx, ty, rx, ry)
+            moved_ok, post_p = self._verified_drag(
+                tx, ty, rx, ry, pre_screen=cur_pos_screen, retry_on_fail=True, deadline=ranged_deadline
+            )
+            if post_p is not None:
+                cur_pos_screen = post_p
+            if not moved_ok:
+                logger.warning(
+                    f"[BOARD] role swap unconfirmed: {t_name} ({tr},{tc}) <-> {r_name} ({rr},{rc}); keeping board_map"
+                )
+                # Put ranged unit back so Priority 2 can still pull it to an empty backline hex!
+                exposed_ranged.insert(0, (rr, rc, r_name))
+                continue
             state.board_map[(rr, rc)] = t_name
             state.board_map[(tr, tc)] = r_name
             if rr == 0:
@@ -2194,16 +2291,25 @@ class BoardManager:
         # Priority 2: Move remaining exposed ranged carries into safe row 3 corners
         # (or swap with a backline mid unit if no empty back hex exists)
         for rr, rc, r_name in exposed_ranged:
-            if moves_done >= MAX_REPOSITIONS_PER_ROUND or time.time() >= deadline:
+            if moves_done >= MAX_REPOSITIONS_PER_ROUND or time.time() >= ranged_deadline:
                 break
             dest = self._best_empty_hex("back", occupied_hexes, scout_intel=state.scout_intel)
             if dest is not None and dest[0] > rr:
                 dr, dc, dx, dy = dest
-                rx, ry = PLAYER_HEX_ROWS[rr][rc]
+                rx, ry = self._hex_grab_point(rr, rc)
                 logger.info(
                     f"[BOARD] repositioned ranged {r_name} ({rr},{rc}) -> back corner ({dr},{dc})"
                 )
-                self._drag(rx, ry, dx, dy)
+                moved_ok, post_p = self._verified_drag(
+                    rx, ry, dx, dy, pre_screen=cur_pos_screen, retry_on_fail=True, deadline=ranged_deadline
+                )
+                if post_p is not None:
+                    cur_pos_screen = post_p
+                if not moved_ok:
+                    logger.warning(
+                        f"[BOARD] ranged pull-back unconfirmed: {r_name} ({rr},{rc}) -> ({dr},{dc}); keeping board_map"
+                    )
+                    continue
                 occupied_hexes.discard((rr, rc))
                 occupied_hexes.add((dr, dc))
                 state.board_map.pop((rr, rc), None)
@@ -2213,11 +2319,20 @@ class BoardManager:
             elif backline_mids:
                 mr, mc, m_name = backline_mids.pop(0)
                 rx, ry = PLAYER_HEX_ROWS[rr][rc]
-                mx, my = PLAYER_HEX_ROWS[mr][mc]
+                mx, my = self._hex_grab_point(mr, mc)
                 logger.info(
                     f"[BOARD] role swap: mid {m_name} ({mr},{mc}) <-> ranged {r_name} ({rr},{rc})"
                 )
-                self._drag(mx, my, rx, ry)
+                moved_ok, post_p = self._verified_drag(
+                    mx, my, rx, ry, pre_screen=cur_pos_screen, retry_on_fail=True, deadline=ranged_deadline
+                )
+                if post_p is not None:
+                    cur_pos_screen = post_p
+                if not moved_ok:
+                    logger.warning(
+                        f"[BOARD] mid-ranged role swap unconfirmed: {m_name} ({mr},{mc}) <-> {r_name} ({rr},{rc}); keeping board_map"
+                    )
+                    continue
                 state.board_map[(rr, rc)] = m_name
                 state.board_map[(mr, mc)] = r_name
                 moves_done += 1
@@ -2274,16 +2389,21 @@ class BoardManager:
             if dest is None or dest[0] >= tr:
                 continue
             dr, dc, dx, dy = dest
-            tx, ty = PLAYER_HEX_ROWS[tr][tc]
+            tx, ty = self._hex_grab_point(tr, tc)
             logger.info(
                 f"[BOARD] repositioned tank {t_name} ({tr},{tc}) -> frontline ({dr},{dc})"
             )
-            if t_name == "trait_dummy":
-                # Grab dummy torso slightly higher (away from row-3 bench border)
-                # with a firm >DRAG_DURATION_MS hold so it sticks reliably (M4 R6 fix).
-                self._drag(tx, ty - 20, dx, dy, duration_ms=540)
-            else:
-                self._drag(tx, ty, dx, dy)
+            dur_t = 540 if t_name == "trait_dummy" else DRAG_DURATION_MS
+            moved_ok, post_p = self._verified_drag(
+                tx, ty, dx, dy, pre_screen=cur_pos_screen, duration_ms=dur_t, retry_on_fail=True, deadline=deadline
+            )
+            if post_p is not None:
+                cur_pos_screen = post_p
+            if not moved_ok:
+                logger.warning(
+                    f"[BOARD] tank push unconfirmed: {t_name} ({tr},{tc}) -> ({dr},{dc}); keeping board_map"
+                )
+                continue
             occupied_hexes.discard((tr, tc))
             occupied_hexes.add((dr, dc))
             state.board_map.pop((tr, tc), None)
@@ -2378,7 +2498,7 @@ class BoardManager:
                     src_name = state.board_map.get((sr, sc))
                     if not src_name:
                         continue
-                    sx, sy = PLAYER_HEX_ROWS[sr][sc]
+                    sx, sy = self._hex_grab_point(sr, sc)
                     dx, dy = PLAYER_HEX_ROWS[dr][dc]
                     dst_name = state.board_map.get((dr, dc))
                     logger.info(
@@ -2600,6 +2720,48 @@ class BoardManager:
 
             pos = (target.row, target.col) if (target.row is not None and target.col is not None) else None
             target_name = state.board_map.get(pos) if pos is not None else None
+
+            # Bug #9 fix: verify an item is actually sitting in the floating tray
+            # before dragging! Prevents wasting 3 drags on an empty wooden plank when
+            # selling a mislabelled bench troop falsely re-queued an already-equipped item.
+            if not _item_tray_has_item(cur_screen):
+                if attempts_map.get(item_id, 0) == 0 and hasattr(self.adb, "screenshot"):
+                    fresh_tray = self.adb.screenshot()
+                    if fresh_tray is not None and self.reader.phase(fresh_tray) == "deploy":
+                        cur_screen = fresh_tray
+                if not _item_tray_has_item(cur_screen):
+                    pending.pop(0)
+                    attempts_map.pop(item_id, None)
+                    logger.info(
+                        f"[ITEM] item tray visually empty for {item_id}; "
+                        f"clearing phantom/already-equipped queue entry"
+                    )
+                    continue
+
+            # Refine target bearer identity via 0-tap ONNX crop when available so
+            # `state.equipped_items` tracks the true physical bearer (prevents false
+            # re-queue when an unrelated unit is later sold!).
+            perception = getattr(self.reader, "perception", None)
+            if (
+                pos is not None
+                and perception is not None
+                and getattr(perception, "enabled", False)
+            ):
+                try:
+                    perc_eq = perception.perceive_own(cur_screen, self.reader) or {}
+                    for pu in perc_eq.get("board", ()):
+                        if (
+                            getattr(pu, "source", "crop") != "yolo"
+                            and (pu.row, pu.col) == pos
+                            and pu.confidence >= 0.85
+                            and pu.name
+                        ):
+                            target_name = pu.name
+                            state.board_map[pos] = pu.name
+                            break
+                except Exception:
+                    pass
+
             tx, ty = self._hex_drop_point(target)
             before_patch = _tray_core_patch(cur_screen)
 

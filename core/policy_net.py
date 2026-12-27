@@ -157,10 +157,22 @@ class PolicyNet:
         )
 
     def score_batch(self, x_batch: np.ndarray) -> np.ndarray:
-        """Return scalar action preference logits `(N,)` for batch `(N, 84)`."""
+        """Return scalar action preference logits `(N,)` for batch `(N, POLICY_FEAT_DIM)`."""
         if not self.ready:
             return np.zeros((x_batch.shape[0],), dtype=np.float32)
-        x = np.clip((x_batch.astype(np.float32) - self.mean) / self.std, -MAX_FEAT_Z, MAX_FEAT_Z)
+        xf = x_batch.astype(np.float32)
+        exp_dim = self.mean.shape[0]
+        if xf.shape[1] > exp_dim:
+            # Gracefully align legacy 59+25=84 checkpoints when state_vec has 67 dims!
+            s_exp = exp_dim - ACTION_FEAT_DIM
+            if s_exp > 0 and xf.shape[1] >= ACTION_FEAT_DIM:
+                xf = np.concatenate([xf[:, :s_exp], xf[:, -ACTION_FEAT_DIM:]], axis=1)
+            else:
+                xf = xf[:, :exp_dim]
+        elif xf.shape[1] < exp_dim:
+            pad = np.zeros((xf.shape[0], exp_dim - xf.shape[1]), dtype=np.float32)
+            xf = np.concatenate([xf, pad], axis=1)
+        x = np.clip((xf - self.mean) / self.std, -MAX_FEAT_Z, MAX_FEAT_Z)
         h1 = np.maximum(0.0, x @ self.weights["W1"] + self.weights["b1"])
         h2 = np.maximum(0.0, h1 @ self.weights["W2"] + self.weights["b2"])
         logits = (h2 @ self.weights["W3"] + self.weights["b3"]).reshape(-1)

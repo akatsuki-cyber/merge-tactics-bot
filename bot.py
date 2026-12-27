@@ -477,15 +477,25 @@ class MergeTacticsBot:
             )
             return None
         self.save_unknown_rewards(screen, options)
-        best = choose_ids(
-            [name for name in options if name],
-            plan=state.plan,
-            owned=set(state.copies),
-            tier=tier,
-            copies=state.copies,
-            round_num=state.round_num,
-            hp=state.current_hp,
-        )
+        valid_opts = [name for name in options if name]
+        from core.turn_tree_solver import TurnTreeSolver
+
+        planner = getattr(self.game_logic, "planner", None)
+        if (
+            isinstance(getattr(planner, "turn_tree", None), TurnTreeSolver)
+            and hasattr(planner, "choose_quest_reward")
+        ):
+            best = planner.choose_quest_reward(valid_opts, state, tier=tier)
+        else:
+            best = choose_ids(
+                valid_opts,
+                plan=state.plan,
+                owned=set(state.copies),
+                tier=tier,
+                copies=state.copies,
+                round_num=state.round_num,
+                hp=state.current_hp,
+            )
         index = options.index(best) if best in options else 0
         if is_duplicate_panel:
             logger.info(

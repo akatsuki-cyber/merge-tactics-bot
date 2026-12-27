@@ -34,6 +34,12 @@ import random
 import sys
 import time
 
+# Prevent BLAS thread oversubscription inside parallel collection workers
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +49,7 @@ if ROOT not in sys.path:
 from config.modifiers import SEASON_12_MODIFIERS
 from config.strategy_weights import CHAMPION_WEIGHTS
 from config.target_comp import _TIER_OF
-from config.unit_costs import is_free_cycle_troop
+from config.unit_costs import is_free_cycle_troop, unit_costs
 from core.combat_surrogate import DEFAULT_SURROGATE_PATH, NeuralCombatSurrogate, encode_team
 from core.expectimax_planner import DEFAULT_EXPECTIMAX_CONFIG, ExpectimaxPlanner
 from core.icm import icm_placement_probs
@@ -63,9 +69,10 @@ from core.tournament_value_net import (
     VALUE_FEAT_DIM,
     encode_tournament_state,
 )
+from core.turn_tree_solver import DEFAULT_TURN_TREE_CONFIG
 from sim.field_env import DEFAULT_FIELD_PATH, FieldLobbyEnv
 from sim.psro_league import ALL_5_RULERS, make_expectimax_spec
-from sim.tournament_lab import play_symmetric_4player_lobby
+from sim.tournament_lab import OpponentArchetype, play_symmetric_4player_lobby
 
 ALL_21_MODIFIERS = ("none",) + tuple(SEASON_12_MODIFIERS)
 
@@ -118,6 +125,447 @@ def _last_look_fn(sp, opp, mod, ll_seed):
     return last_look_optimize(
         sp, opp, match_modifier=mod, seed=ll_seed, quick_seeds=2, verify_seeds=4, max_moves=1
     )
+
+
+def _compute_pool_uncontested_ratio(copies, tracker, round_num: int, alive_opps: int) -> float:
+    """Compute exact Bayesian pool uncontested ratio for hero's 2-3 copy carries."""
+    if tracker is None or not copies:
+        return 0.5
+    try:
+        post_rem = tracker.bayesian_remaining_map(
+            round_num=round_num, alive_opponents=max(1, alive_opps), include_shop=True
+        )
+    except Exception:
+        return 0.5
+    ratios = []
+    for nm, cnt in copies.items():
+        if cnt in (2, 3) and _TIER_OF.get(nm) != "D":
+            base_c = 8.0 if unit_costs.get(nm, 3) == 2 else (6.0 if unit_costs.get(nm, 3) == 3 else 4.0)
+            ratios.append(min(1.0, float(post_rem.get(nm, 0.0)) / max(1.0, base_c - float(cnt))))
+    return float(sum(ratios) / len(ratios)) if ratios else 0.5
+
+
+def _collect_rk_selfplay_worker(args):
+    """Stockfish v3 worker: 100% Royale King TurnTreeSolver trajectories vs multi-ruler lobbies."""
+    match_indices, base_seed, use_fastfight, surrogate_path, value_net_path = args
+    surrogate = NeuralCombatSurrogate(surrogate_path)
+    v_X, v_y, v_mid, v_icm_ev, v_icm_t2, v_src = [], [], [], [], [], []
+    p_groups = []
+    other_rulers = ("barbarian_king", "empress", "elixir_loong", "goblin_queen")
+
+    for m_idx in match_indices:
+        seed = base_seed + m_idx
+        rng = random.Random(seed * 97 + 13)
+        mod = ALL_21_MODIFIERS[m_idx % len(ALL_21_MODIFIERS)]
+
+        # Seat 0 is ALWAYS Royale King hero; Seats 1-3 are varied multi-ruler lobbies
+        # (including ~35% Royale King TurnTree mirrors for strong self-play competition!)
+        opp_rulers = [rng.choice(other_rulers) for _ in range(3)]
+        if rng.random() < 0.35:
+            opp_rulers[0] = "royale_king"
+        seat_rulers = ["royale_king"] + opp_rulers
+
+        seat_specs = []
+        for s_i, r_type in enumerate(seat_rulers):
+            if r_type == "royale_king":
+                if s_i == 0 and rng.random() < 0.50:
+                    tt_cfg = replace(
+                        DEFAULT_TURN_TREE_CONFIG,
+                        explore_temp=rng.choice((0.40, 0.75, 1.10)),
+                        w_vphi=rng.choice((0.50, 0.90, 1.20)),
+                        roll_urgency_boost=rng.choice((0.65, 1.20, 1.60)),
+                        w_4trait_active=rng.choice((1.80, 2.80, 3.60)),
+                    )
+                else:
+                    exp_t = rng.choice((0.0, 0.0, 0.35)) if s_i == 0 else rng.choice((0.0, 0.25))
+                    tt_cfg = replace(DEFAULT_TURN_TREE_CONFIG, explore_temp=exp_t)
+                ec_s = replace(
+                    DEFAULT_EXPECTIMAX_CONFIG,
+                    enable_turn_tree_solver=True,
+                    turn_tree_config=tt_cfg,
+                    enable_policy_prior=False,
+                )
+                def _mk_rk(_w, _ec=ec_s, _sd=seed * 31 + s_i, _vn=value_net_path):
+                    pl_obj = ExpectimaxPlanner(
+                        None, None, ruler_id="royale_king", weights=_w,
+                        expectimax_config=_ec, surrogate=surrogate, value_net_path=_vn,
+                    )
+                    if pl_obj.turn_tree is not None:
+                        pl_obj.turn_tree._rng = random.Random(_sd)
+                    return pl_obj
+                seat_specs.append(
+                    OpponentArchetype(
+                        name=f"rk_v3_s{s_i}",
+                        ruler_type="royale_king",
+                        weights=CHAMPION_WEIGHTS,
+                        planner_factory=_mk_rk,
+                    )
+                )
+            else:
+                ec_o = replace(
+                    DEFAULT_EXPECTIMAX_CONFIG,
+                    enable_markov_icm=True,
+                    enable_bellman_stopping=True,
+                    enable_policy_prior=False,
+                )
+                seat_specs.append(make_expectimax_spec(f"opp_s{s_i}_{r_type}", r_type, CHAMPION_WEIGHTS, ec_o, surrogate))
+
+        pending_v = []
+        pending_p = []
+        cur_surr_p = {}
+        cur_pwrs = {}
+
+        def _snap(rnd, players, match_mod, is_post):
+            alive = [pl for pl in players if pl.alive]
+            hps_all = [pl.state.current_hp if pl.alive else 0 for pl in players]
+            pwrs = {pl.seat: _approx_board_power(pl) for pl in alive}
+            surr_p = {}
+            if surrogate.ready and alive:
+                embs, seats_e = [], []
+                for pl in alive:
+                    if pl.ruler_type != "royale_king":
+                        continue
+                    fld = pl.select_field()
+                    if fld:
+                        embs.append(
+                            encode_team(
+                                fld,
+                                ruler_type="royale_king",
+                                rounds_lost=pl.rounds_lost,
+                                extra_traits=pl.mods["extra_traits"],
+                                num_equipments=len(pl.mods["equipments"]),
+                                num_dummies=pl.mods["num_dummies"],
+                                undead_kos=pl.mods["undead_kos"],
+                            )
+                        )
+                        seats_e.append(pl.seat)
+                if embs:
+                    p_arr, _ = surrogate.evaluate_boards_vs_meta(np.stack(embs, axis=0), round_num=rnd)
+                    for s_i, pv in zip(seats_e, p_arr):
+                        surr_p[s_i] = float(pv)
+            cur_surr_p.clear()
+            cur_surr_p.update(surr_p)
+            cur_pwrs.clear()
+            cur_pwrs.update(pwrs)
+
+            alive_opps = max(1, len(alive) - 1)
+            for pl in alive:
+                if pl.ruler_type != "royale_king":
+                    continue
+                opp_pwrs = [pwrs[o.seat] for o in alive if o.seat != pl.seat]
+                avg_opp = sum(opp_pwrs) / len(opp_pwrs) if opp_pwrs else pwrs[pl.seat]
+                ratio = pwrs[pl.seat] / max(1.0, avg_opp)
+                pt = getattr(pl.planner, "pool_tracker", None)
+                pool_ok = _compute_pool_uncontested_ratio(pl.units, pt, rnd, alive_opps)
+                vec = encode_tournament_state(
+                    round_num=rnd,
+                    team_cap=pl.team_cap(),
+                    hp=pl.state.current_hp,
+                    lobby_hps=hps_all,
+                    elixir=pl.elixir,
+                    copies=pl.units,
+                    ruler_id="royale_king",
+                    loss_bonuses=pl.rounds_lost,
+                    quest_tier=pl.quests_claimed,
+                    num_equipments=len(pl.mods["equipments"]),
+                    num_dummies=pl.mods["num_dummies"],
+                    extra_traits=pl.mods["extra_traits"],
+                    has_extra_team_size=pl.state.has_extra_team_size,
+                    next_opp_is_ghost=bool(getattr(pl.state, "next_opp_is_ghost", False)),
+                    board_win_prob=surr_p.get(pl.seat, 0.5),
+                    avg_opp_power_ratio=ratio,
+                    modifier=match_mod,
+                    is_post_deploy=is_post,
+                    pool_uncontested_ratio=pool_ok,
+                )
+                icm = icm_placement_probs(hps_all, pl.seat)
+                pending_v.append((pl.seat, vec, icm))
+
+        def _on_pre(rnd, players, match_mod):
+            if rnd >= 2:
+                _snap(rnd, players, match_mod, is_post=False)
+
+        def _on_post(rnd, players, match_mod):
+            _snap(rnd, players, match_mod, is_post=True)
+
+        def _on_action(pl, cards, choice, tag, match_mod):
+            if pl.ruler_type != "royale_king" or pl.state.round_num < 2 or pl.elixir < 2 or not cards:
+                return
+            active = pl.state.active_troops()
+            cands = _legal_action_candidates(cards, pl.elixir, pl.units, active)
+            if len(cands) < 2:
+                return
+            if choice is None:
+                chosen_idx = len(cands) - 1
+            else:
+                chosen_idx = next(
+                    (idx for idx, (c, _) in enumerate(cands) if c is not None and c.name == choice.name),
+                    None,
+                )
+                if chosen_idx is None:
+                    return
+                cands[chosen_idx] = (choice, tag)
+
+            hps_all = getattr(pl.state, "_all_hps", None) or [pl.state.current_hp, 8, 8, 8]
+            my_p = _approx_board_power(pl)
+            opp_ps = [v for k, v in cur_pwrs.items() if k != pl.seat]
+            ratio = my_p / max(1.0, (sum(opp_ps) / len(opp_ps)) if opp_ps else my_p)
+            pt = getattr(pl.planner, "pool_tracker", None)
+            alive_opps = max(1, sum(1 for h in hps_all if h > 0) - 1)
+            pool_ok = _compute_pool_uncontested_ratio(pl.units, pt, pl.state.round_num, alive_opps)
+            s_vec = encode_tournament_state(
+                round_num=pl.state.round_num,
+                team_cap=pl.team_cap(),
+                hp=pl.state.current_hp,
+                lobby_hps=hps_all,
+                elixir=pl.elixir,
+                copies=pl.units,
+                ruler_id="royale_king",
+                loss_bonuses=pl.rounds_lost,
+                quest_tier=pl.quests_claimed,
+                num_equipments=len(pl.mods["equipments"]),
+                num_dummies=pl.mods["num_dummies"],
+                extra_traits=pl.mods["extra_traits"],
+                has_extra_team_size=pl.state.has_extra_team_size,
+                next_opp_is_ghost=bool(getattr(pl.state, "next_opp_is_ghost", False)),
+                board_win_prob=cur_surr_p.get(pl.seat, 0.5),
+                avg_opp_power_ratio=ratio,
+                modifier=match_mod,
+                is_post_deploy=False,
+                pool_uncontested_ratio=pool_ok,
+            )
+            carries = pl.state.carry_troops()
+            a_vecs = [
+                encode_action_features(
+                    card=c,
+                    tag=tg,
+                    copies=pl.units,
+                    elixir=pl.elixir,
+                    active_troops=active,
+                    carry_troops=carries,
+                    pool_draw_prob=pt.draw_prob(c.name) if (pt is not None and c is not None) else 0.0,
+                )
+                for c, tg in cands
+            ]
+            n_merges = sum(1 for c, tg in cands if c is not None and tg == "merge")
+            pending_p.append((pl.seat, s_vec, a_vecs, chosen_idx, n_merges >= 2))
+
+        res = play_symmetric_4player_lobby(
+            seed,
+            seat_specs,
+            match_modifier=mod,
+            use_fastfight=use_fastfight,
+            pre_deploy_callback=_on_pre,
+            round_callback=_on_post,
+            action_callback=_on_action,
+        )
+        seat_places = res["seat_places"]
+        seat_trophies = res["seat_trophies"]
+        for seat, vec, icm in pending_v:
+            v_X.append(vec)
+            v_y.append(seat_places[seat] - 1)
+            v_mid.append(m_idx)
+            v_icm_ev.append(float(icm["ev"]))
+            v_icm_t2.append(float(icm["p_top2"]))
+            v_src.append(0)
+        for seat, s_vec, a_vecs, chosen_idx, is_mm in pending_p:
+            p_groups.append((m_idx, s_vec, a_vecs, chosen_idx, float(seat_trophies[seat]), is_mm, 0))
+
+    return (v_X, v_y, v_mid, v_icm_ev, v_icm_t2, v_src, p_groups)
+
+
+def _collect_rk_field_worker(args):
+    """Stockfish v3 worker: 100% Royale King TurnTreeSolver trajectories in FieldLobbyEnv (`dev` split)."""
+    match_indices, base_seed, mid_offset, surrogate_path, value_net_path, field_path, use_last_look = args
+    surrogate = NeuralCombatSurrogate(surrogate_path)
+    v_X, v_y, v_mid, v_icm_ev, v_icm_t2, v_src = [], [], [], [], [], []
+    p_groups = []
+
+    for f_i in match_indices:
+        seed = base_seed + f_i
+        m_uid = mid_offset + f_i
+        rng = random.Random(seed * 131 + 29)
+        mod = ALL_21_MODIFIERS[f_i % len(ALL_21_MODIFIERS)]
+        if rng.random() < 0.50:
+            tt_cfg = replace(
+                DEFAULT_TURN_TREE_CONFIG,
+                explore_temp=rng.choice((0.40, 0.75, 1.10)),
+                w_vphi=rng.choice((0.50, 0.90, 1.20)),
+                roll_urgency_boost=rng.choice((0.65, 1.20, 1.60)),
+                w_4trait_active=rng.choice((1.80, 2.80, 3.60)),
+            )
+        else:
+            tt_cfg = replace(DEFAULT_TURN_TREE_CONFIG, explore_temp=rng.choice((0.0, 0.0, 0.35)))
+        ec_h = replace(
+            DEFAULT_EXPECTIMAX_CONFIG,
+            enable_turn_tree_solver=True,
+            turn_tree_config=tt_cfg,
+            enable_policy_prior=False,
+        )
+
+        def _hero_factory(rid, _ec=ec_h, _sd=seed * 41 + 7, _vn=value_net_path):
+            pl_obj = ExpectimaxPlanner(
+                None, None, ruler_id=rid, weights=CHAMPION_WEIGHTS,
+                expectimax_config=_ec, surrogate=surrogate, value_net_path=_vn,
+            )
+            if pl_obj.turn_tree is not None:
+                pl_obj.turn_tree._rng = random.Random(_sd)
+            return pl_obj
+
+        pending_v = []
+        pending_p = []
+        cur_p = [0.5]
+        cur_opp_avg = [1.0]
+
+        def _snap_hero(rnd, hero, rivals, match_mod, is_post):
+            hps_all = [hero.state.current_hp if hero.alive else 0] + [rv.hp if rv.alive else 0 for rv in rivals]
+            my_p = _approx_board_power(hero)
+            opp_ps = [_approx_rival_board_power(rv.board) for rv in rivals if rv.alive and rv.board]
+            avg_opp = sum(opp_ps) / len(opp_ps) if opp_ps else my_p
+            cur_opp_avg[0] = avg_opp
+            ratio = my_p / max(1.0, avg_opp)
+
+            pv = 0.5
+            if surrogate.ready:
+                fld = hero.select_field()
+                if fld:
+                    emb = encode_team(
+                        fld,
+                        ruler_type="royale_king",
+                        rounds_lost=hero.rounds_lost,
+                        extra_traits=hero.mods["extra_traits"],
+                        num_equipments=len(hero.mods["equipments"]),
+                        num_dummies=hero.mods["num_dummies"],
+                        undead_kos=hero.mods["undead_kos"],
+                    )
+                    p_arr, _ = surrogate.evaluate_boards_vs_meta(emb[None, :], round_num=rnd)
+                    pv = float(p_arr[0])
+            cur_p[0] = pv
+
+            pt = getattr(hero.planner, "pool_tracker", None)
+            alive_opps = max(1, sum(1 for rv in rivals if rv.alive))
+            pool_ok = _compute_pool_uncontested_ratio(hero.units, pt, rnd, alive_opps)
+            vec = encode_tournament_state(
+                round_num=rnd,
+                team_cap=hero.team_cap(),
+                hp=hero.state.current_hp,
+                lobby_hps=hps_all,
+                elixir=hero.elixir,
+                copies=hero.units,
+                ruler_id="royale_king",
+                loss_bonuses=hero.rounds_lost,
+                quest_tier=hero.quests_claimed,
+                num_equipments=len(hero.mods["equipments"]),
+                num_dummies=hero.mods["num_dummies"],
+                extra_traits=hero.mods["extra_traits"],
+                has_extra_team_size=hero.state.has_extra_team_size,
+                next_opp_is_ghost=bool(getattr(hero.state, "next_opp_is_ghost", False)),
+                board_win_prob=pv,
+                avg_opp_power_ratio=ratio,
+                modifier=match_mod,
+                is_post_deploy=is_post,
+                pool_uncontested_ratio=pool_ok,
+            )
+            icm = icm_placement_probs(hps_all, 0)
+            pending_v.append((vec, icm))
+
+        def _on_pre(rnd, hero, rivals, match_mod):
+            if rnd >= 2:
+                _snap_hero(rnd, hero, rivals, match_mod, is_post=False)
+
+        def _on_post(rnd, hero, rivals, match_mod):
+            _snap_hero(rnd, hero, rivals, match_mod, is_post=True)
+
+        def _on_action(hero, cards, choice, tag, match_mod):
+            if hero.state.round_num < 2 or hero.elixir < 2 or not cards:
+                return
+            active = hero.state.active_troops()
+            cands = _legal_action_candidates(cards, hero.elixir, hero.units, active)
+            if len(cands) < 2:
+                return
+            if choice is None:
+                chosen_idx = len(cands) - 1
+            else:
+                chosen_idx = next(
+                    (idx for idx, (c, _) in enumerate(cands) if c is not None and c.name == choice.name),
+                    None,
+                )
+                if chosen_idx is None:
+                    return
+                cands[chosen_idx] = (choice, tag)
+
+            hps_all = getattr(hero.state, "_all_hps", None) or [hero.state.current_hp, 8, 8, 8]
+            ratio = _approx_board_power(hero) / max(1.0, cur_opp_avg[0])
+            pt = getattr(hero.planner, "pool_tracker", None)
+            alive_opps = max(1, sum(1 for h in hps_all if h > 0) - 1)
+            pool_ok = _compute_pool_uncontested_ratio(hero.units, pt, hero.state.round_num, alive_opps)
+            s_vec = encode_tournament_state(
+                round_num=hero.state.round_num,
+                team_cap=hero.team_cap(),
+                hp=hero.state.current_hp,
+                lobby_hps=hps_all,
+                elixir=hero.elixir,
+                copies=hero.units,
+                ruler_id="royale_king",
+                loss_bonuses=hero.rounds_lost,
+                quest_tier=hero.quests_claimed,
+                num_equipments=len(hero.mods["equipments"]),
+                num_dummies=hero.mods["num_dummies"],
+                extra_traits=hero.mods["extra_traits"],
+                has_extra_team_size=hero.state.has_extra_team_size,
+                next_opp_is_ghost=bool(getattr(hero.state, "next_opp_is_ghost", False)),
+                board_win_prob=cur_p[0],
+                avg_opp_power_ratio=ratio,
+                modifier=match_mod,
+                is_post_deploy=False,
+                pool_uncontested_ratio=pool_ok,
+            )
+            carries = hero.state.carry_troops()
+            a_vecs = [
+                encode_action_features(
+                    card=c,
+                    tag=tg,
+                    copies=hero.units,
+                    elixir=hero.elixir,
+                    active_troops=active,
+                    carry_troops=carries,
+                    pool_draw_prob=pt.draw_prob(c.name) if (pt is not None and c is not None) else 0.0,
+                )
+                for c, tg in cands
+            ]
+            n_merges = sum(1 for c, tg in cands if c is not None and tg == "merge")
+            pending_p.append((s_vec, a_vecs, chosen_idx, n_merges >= 2))
+
+        out = FieldLobbyEnv(
+            seed=seed,
+            hero_ruler="royale_king",
+            planner_factory=_hero_factory,
+            weights=CHAMPION_WEIGHTS,
+            match_modifier=mod,
+            split="dev",  # STRICTLY dev split -> ZERO leakage into check holdout!
+            path=str(field_path),
+            execution_noise=True,
+            scout_noise=True,
+            use_last_look=bool(use_last_look),
+            last_look_fn=_last_look_fn if use_last_look else None,
+            pre_deploy_callback=_on_pre,
+            round_callback=_on_post,
+            action_callback=_on_action,
+        ).run_match()
+
+        place = int(out["place"])
+        trophies = float(out["trophies"])
+        for vec, icm in pending_v:
+            v_X.append(vec)
+            v_y.append(place - 1)
+            v_mid.append(m_uid)
+            v_icm_ev.append(float(icm["ev"]))
+            v_icm_t2.append(float(icm["p_top2"]))
+            v_src.append(1)
+        for s_vec, a_vecs, chosen_idx, is_mm in pending_p:
+            p_groups.append((m_uid, s_vec, a_vecs, chosen_idx, trophies, is_mm, 1))
+
+    return (v_X, v_y, v_mid, v_icm_ev, v_icm_t2, v_src, p_groups)
 
 
 def _collect_selfplay_worker(args):
@@ -505,8 +953,10 @@ def collect_symmetric_onpolicy_data(
     field_path=str(DEFAULT_FIELD_PATH),
     use_last_look=True,
     workers=4,
+    royale_king_focus=False,
+    value_net_path=DEFAULT_VALUE_NET_PATH,
 ):
-    """Collect parallel on-policy 5-ruler v2 trajectories from Self-Play + Field (`dev`)."""
+    """Collect parallel on-policy v2/v3 trajectories from Self-Play + Field (`dev`)."""
     t0 = time.perf_counter()
     n_w = max(1, min(int(workers), os.cpu_count() or 2))
 
@@ -517,12 +967,20 @@ def collect_symmetric_onpolicy_data(
         sp_chunks = [list(range(i, num_lobbies, n_w)) for i in range(n_w)]
         sp_chunks = [c for c in sp_chunks if c]
         with ProcessPoolExecutor(max_workers=len(sp_chunks)) as ex:
-            parts = list(
-                ex.map(
-                    _collect_selfplay_worker,
-                    [(ch, base_seed, use_fastfight, surrogate_path) for ch in sp_chunks],
+            if royale_king_focus:
+                parts = list(
+                    ex.map(
+                        _collect_rk_selfplay_worker,
+                        [(ch, base_seed, use_fastfight, surrogate_path, value_net_path) for ch in sp_chunks],
+                    )
                 )
-            )
+            else:
+                parts = list(
+                    ex.map(
+                        _collect_selfplay_worker,
+                        [(ch, base_seed, use_fastfight, surrogate_path) for ch in sp_chunks],
+                    )
+                )
         for p in parts:
             v_X.extend(p[0])
             v_y.extend(p[1])
@@ -539,15 +997,26 @@ def collect_symmetric_onpolicy_data(
         f_chunks = [list(range(i, num_field_matches, n_w)) for i in range(n_w)]
         f_chunks = [c for c in f_chunks if c]
         with ProcessPoolExecutor(max_workers=len(f_chunks)) as ex:
-            parts = list(
-                ex.map(
-                    _collect_field_worker,
-                    [
-                        (ch, base_seed + 500000, num_lobbies, surrogate_path, field_path, use_last_look)
-                        for ch in f_chunks
-                    ],
+            if royale_king_focus:
+                parts = list(
+                    ex.map(
+                        _collect_rk_field_worker,
+                        [
+                            (ch, base_seed + 500000, num_lobbies, surrogate_path, value_net_path, field_path, use_last_look)
+                            for ch in f_chunks
+                        ],
+                    )
                 )
-            )
+            else:
+                parts = list(
+                    ex.map(
+                        _collect_field_worker,
+                        [
+                            (ch, base_seed + 500000, num_lobbies, surrogate_path, field_path, use_last_look)
+                            for ch in f_chunks
+                        ],
+                    )
+                )
         for p in parts:
             v_X.extend(p[0])
             v_y.extend(p[1])
@@ -558,10 +1027,12 @@ def collect_symmetric_onpolicy_data(
             p_groups.extend(p[6])
 
     dt = time.perf_counter() - t0
+    tag_m = "RK-v3" if royale_king_focus else "P5-v2"
     print(
-        f"[P5-v2] Collected {len(v_X):,} value states (SP={n_sp_v:,}, Field_dev={len(v_X)-n_sp_v:,}) "
+        f"[{tag_m}] Collected {len(v_X):,} value states (SP={n_sp_v:,}, Field_dev={len(v_X)-n_sp_v:,}) "
         f"& {len(p_groups):,} policy decisions (SP={n_sp_p:,}, Field_dev={len(p_groups)-n_sp_p:,}) "
-        f"from {num_lobbies} SP lobbies + {num_field_matches} Field matches in {dt:.1f}s"
+        f"from {num_lobbies} SP lobbies + {num_field_matches} Field matches in {dt:.1f}s",
+        flush=True,
     )
     return (
         np.stack(v_X, axis=0).astype(np.float32),
@@ -590,21 +1061,47 @@ def train_p5_models(
     prev_value_path=DEFAULT_VALUE_NET_PATH,
     promote_value_only_if_better=False,
     field_sample_weight=2.0,
+    royale_king_focus=False,
+    save_data_path=None,
+    load_data_path=None,
 ):
+    import pickle
     import torch
     import torch.nn as nn
     from torch.utils.data import DataLoader, TensorDataset
 
-    X, y, mids, icm_ev, icm_t2, srcs, p_groups = collect_symmetric_onpolicy_data(
-        num_lobbies=num_lobbies,
-        num_field_matches=num_field_matches,
-        base_seed=base_seed,
-        use_fastfight=use_fastfight,
-        surrogate_path=surrogate_path,
-        field_path=field_path,
-        use_last_look=use_last_look,
-        workers=workers,
-    )
+    if load_data_path and os.path.isfile(load_data_path):
+        with open(load_data_path, "rb") as f:
+            cached = pickle.load(f)
+        X, y, mids, icm_ev, icm_t2, srcs, p_groups = (
+            cached["X"], cached["y"], cached["mids"], cached["icm_ev"],
+            cached["icm_t2"], cached["srcs"], cached["p_groups"],
+        )
+        num_lobbies = int(cached.get("num_lobbies", num_lobbies))
+        num_field_matches = int(cached.get("num_field_matches", num_field_matches))
+        print(f"[CACHE] Loaded {len(X):,} states & {len(p_groups):,} policy decisions from {load_data_path}", flush=True)
+    else:
+        X, y, mids, icm_ev, icm_t2, srcs, p_groups = collect_symmetric_onpolicy_data(
+            num_lobbies=num_lobbies,
+            num_field_matches=num_field_matches,
+            base_seed=base_seed,
+            use_fastfight=use_fastfight,
+            surrogate_path=surrogate_path,
+            field_path=field_path,
+            use_last_look=use_last_look,
+            workers=workers,
+            royale_king_focus=royale_king_focus,
+            value_net_path=prev_value_path,
+        )
+        if save_data_path:
+            os.makedirs(os.path.dirname(os.path.abspath(save_data_path)), exist_ok=True)
+            with open(save_data_path, "wb") as f:
+                pickle.dump({
+                    "X": X, "y": y, "mids": mids, "icm_ev": icm_ev,
+                    "icm_t2": icm_t2, "srcs": srcs, "p_groups": p_groups,
+                    "num_lobbies": num_lobbies, "num_field_matches": num_field_matches,
+                }, f)
+            print(f"[CACHE] Saved dataset -> {save_data_path}", flush=True)
 
     # Split cleanly by match ID inside BOTH sources (82% train / 18% holdout)
     sp_val_cut = int(round(num_lobbies * 0.82))
@@ -640,45 +1137,61 @@ def train_p5_models(
     X_va_n = np.clip((X_va - feat_mean) / feat_std, -MAX_FEAT_Z, MAX_FEAT_Z)
 
     cf_lo, cf_hi, cf_mg = [], [], []
+    cf_cap_lo, cf_cap_hi, cf_cap_min, cf_cap_max = [], [], [], []
     cf_rng = random.Random(5500)
     sample_rosters = (
         ("musketeer", "knight", "valkyrie", "archer", "pekka"),
         ("goblin", "knight", "archer", "firecracker", "mega_knight"),
         ("dark_prince", "bandit", "magic_archer", "princess", "giant"),
         ("valkyrie", "bomber", "archer_queen", "skeleton_king", "dart_goblin"),
+        ("archer", "valkyrie", "giant", "knight", "musketeer"),
+        ("goblin", "firecracker", "bomber", "knight", "dark_prince"),
     )
-    for _ in range(180):
+    for _ in range(200):
         rnd = cf_rng.choice((3, 4, 5, 6))
         cap = min(6, rnd + 1)
         hp = cf_rng.choice((3, 5, 6, 8))
         hps = [hp, cf_rng.randint(3, 9), cf_rng.randint(3, 9), cf_rng.choice((0, 4, 6))]
-        r_id = cf_rng.choice(ALL_5_RULERS)
+        r_id = "royale_king" if royale_king_focus else cf_rng.choice(ALL_5_RULERS)
         rost = cf_rng.choice(sample_rosters)
         elx = cf_rng.randint(4, 12)
         base_p = cf_rng.uniform(0.35, 0.88)
         # Pair A: completing an instant 3* (3 -> 4 copies) MUST beat staying at 3 copies
         c_3 = {rost[0]: 3, rost[1]: cf_rng.choice((2, 3)), rost[2]: cf_rng.choice((1, 2)), rost[3]: cf_rng.choice((1, 2)), rost[4]: 2}
         c_4 = dict(c_3, **{rost[0]: 4})
-        cf_lo.append(encode_tournament_state(
+        s_a_lo = encode_tournament_state(
             round_num=rnd, team_cap=cap, hp=hp, lobby_hps=hps, elixir=max(0, elx - 1),
             copies=c_3, ruler_id=r_id, board_win_prob=base_p, avg_opp_power_ratio=1.0, is_post_deploy=True,
-        ))
-        cf_hi.append(encode_tournament_state(
+            pool_uncontested_ratio=0.5,
+        )
+        s_a_hi = encode_tournament_state(
             round_num=rnd, team_cap=cap, hp=hp, lobby_hps=hps, elixir=max(0, elx - 2),
             copies=c_4, ruler_id=r_id, board_win_prob=min(0.99, base_p + 0.08), avg_opp_power_ratio=1.35, is_post_deploy=True,
-        ))
-        cf_mg.append(2.5)
-        # Pair B: higher pre-deploy elixir (+10 elx, identical board & HP) MUST dominate
+            pool_uncontested_ratio=0.6,
+        )
+        if royale_king_focus:
+            cf_cap_lo.append(s_a_lo)
+            cf_cap_hi.append(s_a_hi)
+            cf_cap_min.append(3.0)
+            cf_cap_max.append(5.5)
+        else:
+            cf_lo.append(s_a_lo)
+            cf_hi.append(s_a_hi)
+            cf_mg.append(2.5)
+        # Pair B: higher pre-deploy elixir (+10 elx) — restricted to R2-R4 healthy in RK v3
+        rnd_b = cf_rng.choice((2, 3, 4)) if royale_king_focus else rnd
+        hp_b = cf_rng.choice((5, 7, 8)) if royale_king_focus else hp
+        cap_b = min(6, rnd_b + 1)
         c_eq = {rost[0]: 2, rost[1]: 2, rost[2]: 2, rost[3]: 1, rost[4]: 1}
         cf_lo.append(encode_tournament_state(
-            round_num=rnd, team_cap=cap, hp=hp, lobby_hps=hps, elixir=2,
+            round_num=rnd_b, team_cap=cap_b, hp=hp_b, lobby_hps=[hp_b, 6, 6, 5], elixir=2,
             copies=c_eq, ruler_id=r_id, board_win_prob=base_p, avg_opp_power_ratio=1.0, is_post_deploy=False,
         ))
         cf_hi.append(encode_tournament_state(
-            round_num=rnd, team_cap=cap, hp=hp, lobby_hps=hps, elixir=12,
+            round_num=rnd_b, team_cap=cap_b, hp=hp_b, lobby_hps=[hp_b, 6, 6, 5], elixir=12,
             copies=c_eq, ruler_id=r_id, board_win_prob=base_p, avg_opp_power_ratio=1.0, is_post_deploy=False,
         ))
-        cf_mg.append(2.5)
+        cf_mg.append(2.0 if royale_king_focus else 2.5)
         # Pair C: stronger board (2*/3* high P_win) MUST beat weak 1* board at equal HP & elixir
         c_wk = {rost[0]: 1, rost[1]: 1, rost[2]: 1, rost[3]: 1}
         c_st = {rost[0]: 4, rost[1]: 2, rost[2]: 2, rost[3]: 2, rost[4]: 2}
@@ -691,12 +1204,83 @@ def train_p5_models(
             copies=c_st, ruler_id=r_id, board_win_prob=0.80, avg_opp_power_ratio=1.40, is_post_deploy=True,
         ))
         cf_mg.append(8.0)
+        if royale_king_focus:
+            # Pair D: S12 4/4 strong trait > random 2-soup (bounded in [+3.0, +5.5])
+            c_soup = {"bomber": 2, "goblin": 2, "archer": 2, "princess": 2, "witch": 2, "bandit": 2}
+            c_4tr = cf_rng.choice((
+                {"knight": 2, "giant": 2, "mega_knight": 2, "boss_bandit": 2, "musketeer": 2, "valkyrie": 2},
+                {"archer": 2, "valkyrie": 2, "giant": 2, "archer_queen": 2, "knight": 2, "musketeer": 2},
+            ))
+            cf_cap_lo.append(encode_tournament_state(
+                round_num=5, team_cap=6, hp=hp, lobby_hps=hps, elixir=3,
+                copies=c_soup, ruler_id="royale_king", board_win_prob=0.45, avg_opp_power_ratio=0.95, is_post_deploy=True,
+            ))
+            cf_cap_hi.append(encode_tournament_state(
+                round_num=5, team_cap=6, hp=hp, lobby_hps=hps, elixir=3,
+                copies=c_4tr, ruler_id="royale_king", board_win_prob=0.76, avg_opp_power_ratio=1.25, is_post_deploy=True,
+            ))
+            cf_cap_min.append(3.0)
+            cf_cap_max.append(5.5)
+            # Pair E (anti-hoarding!): late R5-R7 spending elixir into two 3* > hoarding 10 elx at 0 3*
+            rnd_e = cf_rng.choice((5, 6, 7))
+            hp_e = cf_rng.choice((2, 3, 4, 5))
+            c_hoard = {rost[0]: 2, rost[1]: 2, rost[2]: 2, rost[3]: 2, rost[4]: 2}
+            c_spent = {rost[0]: 4, rost[1]: 4, rost[2]: 2, rost[3]: 2, rost[4]: 2}
+            cf_lo.append(encode_tournament_state(
+                round_num=rnd_e, team_cap=6, hp=hp_e, lobby_hps=[hp_e, 5, 4, 0], elixir=10,
+                copies=c_hoard, ruler_id="royale_king", board_win_prob=0.44, avg_opp_power_ratio=0.90, is_post_deploy=True,
+            ))
+            cf_hi.append(encode_tournament_state(
+                round_num=rnd_e, team_cap=6, hp=hp_e, lobby_hps=[hp_e, 5, 4, 0], elixir=1,
+                copies=c_spent, ruler_id="royale_king", board_win_prob=0.78, avg_opp_power_ratio=1.35, is_post_deploy=True,
+            ))
+            cf_mg.append(5.0)
+            # Pair F (causal 2* upgrade & anti-Tier-C-bias!): upgrading ANY 1*->2* (incl. archer/goblin) in [+1.0, +3.0]
+            rnd_f = cf_rng.choice((2, 3, 4, 5))
+            cap_f = min(6, rnd_f + 1)
+            elx_f = cf_rng.randint(2, 8)
+            c_1s = {rost[0]: 1, rost[1]: 2, rost[2]: 1, rost[3]: cf_rng.choice((1, 2))}
+            c_2s = dict(c_1s, **{rost[0]: 2})
+            cf_cap_lo.append(encode_tournament_state(
+                round_num=rnd_f, team_cap=cap_f, hp=hp, lobby_hps=hps, elixir=elx_f,
+                copies=c_1s, ruler_id="royale_king", board_win_prob=base_p, avg_opp_power_ratio=0.95, is_post_deploy=True,
+            ))
+            cf_cap_hi.append(encode_tournament_state(
+                round_num=rnd_f, team_cap=cap_f, hp=hp, lobby_hps=hps, elixir=max(0, elx_f - 1),
+                copies=c_2s, ruler_id="royale_king", board_win_prob=min(0.98, base_p + 0.11), avg_opp_power_ratio=1.12, is_post_deploy=True,
+            ))
+            cf_cap_min.append(1.0)
+            cf_cap_max.append(3.0)
+            # Pair B_bd (bidirectional post-deploy elixir slope bounds: zero inversion, zero hoarding!)
+            rnd_c = cf_rng.choice((2, 3, 4, 5, 6, 7))
+            cap_c = min(6, rnd_c + 1)
+            elx_c = cf_rng.randint(1, 10)
+            cf_cap_lo.append(encode_tournament_state(
+                round_num=rnd_c, team_cap=cap_c, hp=hp, lobby_hps=hps, elixir=elx_c,
+                copies=c_eq, ruler_id="royale_king", board_win_prob=base_p, avg_opp_power_ratio=1.0, is_post_deploy=True,
+            ))
+            cf_cap_hi.append(encode_tournament_state(
+                round_num=rnd_c, team_cap=cap_c, hp=hp, lobby_hps=hps, elixir=elx_c + 2,
+                copies=c_eq, ruler_id="royale_king", board_win_prob=base_p, avg_opp_power_ratio=1.0, is_post_deploy=True,
+            ))
+            cf_cap_min.append(0.60 if rnd_c <= 4 else 0.20)
+            cf_cap_max.append(1.20 if rnd_c <= 4 else 0.55)
 
     CF_lo_t = torch.from_numpy(np.clip((np.stack(cf_lo, axis=0) - feat_mean) / feat_std, -MAX_FEAT_Z, MAX_FEAT_Z))
     CF_hi_t = torch.from_numpy(np.clip((np.stack(cf_hi, axis=0) - feat_mean) / feat_std, -MAX_FEAT_Z, MAX_FEAT_Z))
     CF_mg_t = torch.tensor(cf_mg, dtype=torch.float32)
+    has_cap = len(cf_cap_lo) > 0
+    if has_cap:
+        CF_clo_t = torch.from_numpy(np.clip((np.stack(cf_cap_lo, axis=0) - feat_mean) / feat_std, -MAX_FEAT_Z, MAX_FEAT_Z))
+        CF_chi_t = torch.from_numpy(np.clip((np.stack(cf_cap_hi, axis=0) - feat_mean) / feat_std, -MAX_FEAT_Z, MAX_FEAT_Z))
+        CF_cmin_t = torch.tensor(cf_cap_min, dtype=torch.float32)
+        CF_cmax_t = torch.tensor(cf_cap_max, dtype=torch.float32)
 
-    torch.manual_seed(55)
+    use_kl_anchor = bool(royale_king_focus and prev_net.ready)
+    kl_alpha = 0.30 if use_kl_anchor else 0.0
+    prev_p_tr = prev_net.predict_batch(X_tr)[0].astype(np.float32) if use_kl_anchor else np.full((len(X_tr), 4), 0.25, dtype=np.float32)
+
+    torch.manual_seed(72 if royale_king_focus else 55)
     v_model = nn.Sequential(
         nn.Linear(VALUE_FEAT_DIM, 128),
         nn.ReLU(),
@@ -705,12 +1289,17 @@ def train_p5_models(
         nn.ReLU(),
         nn.Linear(64, 4),
     )
-    opt_v = torch.optim.AdamW(v_model.parameters(), lr=1.4e-3, weight_decay=2.5e-3)
+    opt_v = torch.optim.AdamW(v_model.parameters(), lr=1.3e-3, weight_decay=3.0e-3)
     sch_v = torch.optim.lr_scheduler.CosineAnnealingLR(opt_v, T_max=v_epochs)
     tr_t = torch.from_numpy(TROPHY_VEC)
 
     v_dl = DataLoader(
-        TensorDataset(torch.from_numpy(X_tr_n), torch.from_numpy(y_tr), torch.from_numpy(w_tr_v)),
+        TensorDataset(
+            torch.from_numpy(X_tr_n),
+            torch.from_numpy(y_tr),
+            torch.from_numpy(w_tr_v),
+            torch.from_numpy(prev_p_tr),
+        ),
         batch_size=256,
         shuffle=True,
     )
@@ -720,17 +1309,25 @@ def train_p5_models(
     best_v_state = None
     for ep in range(1, v_epochs + 1):
         v_model.train()
-        for xb, yb, wb in v_dl:
+        for xb, yb, wb, pb_a in v_dl:
             opt_v.zero_grad()
             logits = v_model(xb)
-            probs = torch.softmax(logits, dim=-1)
+            log_p = torch.log_softmax(logits, dim=-1)
+            probs = torch.exp(log_p)
             ev = probs @ tr_t
             ce_per = nn.functional.cross_entropy(logits, yb, reduction="none")
             mse_per = (ev - tr_t[yb]) ** 2
-            loss_data = torch.mean((ce_per + 0.0015 * mse_per) * wb)
+            if use_kl_anchor:
+                kl_per = -torch.sum(pb_a * log_p, dim=-1)
+                loss_data = torch.mean(((1.0 - kl_alpha) * (ce_per + 0.0015 * mse_per) + kl_alpha * kl_per) * wb)
+            else:
+                loss_data = torch.mean((ce_per + 0.0015 * mse_per) * wb)
             ev_lo = torch.softmax(v_model(CF_lo_t), dim=-1) @ tr_t
             ev_hi = torch.softmax(v_model(CF_hi_t), dim=-1) @ tr_t
             loss_mono = 0.08 * torch.mean(torch.relu(CF_mg_t - (ev_hi - ev_lo)) ** 2)
+            if has_cap:
+                de_c = (torch.softmax(v_model(CF_chi_t), dim=-1) - torch.softmax(v_model(CF_clo_t), dim=-1)) @ tr_t
+                loss_mono = loss_mono + 0.08 * torch.mean(torch.relu(CF_cmin_t - de_c) ** 2 + torch.relu(de_c - CF_cmax_t) ** 2)
             loss = loss_data + loss_mono
             loss.backward()
             opt_v.step()
@@ -741,7 +1338,10 @@ def train_p5_models(
             ev_lo_v = torch.softmax(v_model(CF_lo_t), dim=-1) @ tr_t
             ev_hi_v = torch.softmax(v_model(CF_hi_t), dim=-1) @ tr_t
             mono_pen = float(torch.mean(torch.relu(CF_mg_t - (ev_hi_v - ev_lo_v))).item())
-            score_val = v_ce + 0.15 * mono_pen
+            if has_cap:
+                de_cv = (torch.softmax(v_model(CF_chi_t), dim=-1) - torch.softmax(v_model(CF_clo_t), dim=-1)) @ tr_t
+                mono_pen += float(torch.mean(torch.relu(CF_cmin_t - de_cv) + torch.relu(de_cv - CF_cmax_t)).item())
+            score_val = v_ce + 0.12 * mono_pen
             if score_val < best_v_ce:
                 best_v_ce = score_val
                 best_v_state = {k: v.cpu().clone() for k, v in v_model.state_dict().items()}
@@ -963,7 +1563,11 @@ if __name__ == "__main__":
     ap.add_argument("--field-sample-weight", type=float, default=2.0)
     ap.add_argument("--value-out", default=DEFAULT_VALUE_NET_PATH)
     ap.add_argument("--policy-out", default=DEFAULT_POLICY_NET_PATH)
+    ap.add_argument("--prev-value-path", default=DEFAULT_VALUE_NET_PATH)
     ap.add_argument("--promote-only-if-better", action="store_true")
+    ap.add_argument("--royale-king-v3", action="store_true", help="100% Royale King TurnTreeSolver on-policy training")
+    ap.add_argument("--save-data", default=None, help="Optional path to cache collected trajectories")
+    ap.add_argument("--load-data", default=None, help="Optional path to load cached trajectories")
     args = ap.parse_args()
     sys.exit(
         train_p5_models(
@@ -979,7 +1583,11 @@ if __name__ == "__main__":
             workers=args.workers,
             value_out=args.value_out,
             policy_out=args.policy_out,
+            prev_value_path=args.prev_value_path,
             promote_value_only_if_better=args.promote_only_if_better,
             field_sample_weight=args.field_sample_weight,
+            royale_king_focus=args.royale_king_v3,
+            save_data_path=args.save_data,
+            load_data_path=args.load_data,
         )
     )

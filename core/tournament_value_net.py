@@ -20,7 +20,7 @@ import numpy as np
 
 from config.target_comp import _TIER_OF
 from config.traits import TROOP_TRAITS, trait_counts
-from config.unit_costs import sell_value, unit_costs
+from config.unit_costs import is_free_cycle_troop, sell_value, unit_costs
 from core.icm import icm_placement_probs
 
 logger = logging.getLogger(__name__)
@@ -32,9 +32,11 @@ TRAIT_ORDER = tuple(sorted({tr for trs in TROOP_TRAITS.values() for tr in trs}))
 RULER_ORDER = ("royale_king", "barbarian_king", "spirit_empress", "elixir_loong", "goblin_queen")
 RULER_IDX = {r: i for i, r in enumerate(RULER_ORDER)}
 RULER_IDX["empress"] = RULER_IDX["spirit_empress"]
+_STRONG_4TRAITS = frozenset({"tank", "warrior", "ace", "clan", "noble", "forest", "superstar"})
 
-# 37 scalar macro/board/econ/lobby features + 12 trait counts + 5 ruler one-hot + 5 tier counts = 59 dims
-VALUE_FEAT_DIM = 37 + len(TRAIT_ORDER) + len(RULER_ORDER) + 5  # 59
+# Legacy 59 dims + 8 Stockfish v3 Royale King & S12 macro features = 67 dims
+LEGACY_VALUE_FEAT_DIM = 37 + len(TRAIT_ORDER) + len(RULER_ORDER) + 5  # 59
+VALUE_FEAT_DIM = LEGACY_VALUE_FEAT_DIM + 8  # 67
 MIN_FEAT_STD = 0.10
 MAX_FEAT_Z = 4.0
 
@@ -59,6 +61,7 @@ def encode_tournament_state(
     avg_opp_power_ratio: float = 1.0,
     modifier: str = "none",
     is_post_deploy: bool = True,
+    pool_uncontested_ratio: float = 0.5,
 ) -> np.ndarray:
     """Encode complete macro tournament state into a `VALUE_FEAT_DIM`-dim float32 vector."""
     vec = np.zeros((VALUE_FEAT_DIM,), dtype=np.float32)
@@ -175,9 +178,31 @@ def encode_tournament_state(
     vec[base_r + RULER_IDX.get(str(ruler_id or "royale_king"), 0)] = 1.0
 
     # 5 tier star-weighted counts
-    base_t = base_r + len(RULER_ORDER)  # 53
+    base_t = base_r + len(RULER_ORDER)  # 54
     for i, lbl in enumerate(("S", "A", "B", "C", "D")):
         vec[base_t + i] = min(1.0, tier_counts[lbl] / 12.0)
+
+    # Stockfish v3 Royale King & S12 enriched features (indices 59..66)
+    base_v3 = LEGACY_VALUE_FEAT_DIM
+    n_4trait_active = sum(1 for v in tc.values() if v >= 4)
+    n_3of4_strong = sum(1 for tr, v in tc.items() if tr in _STRONG_4TRAITS and v == 3)
+    n_one_away_4s = sum(1 for cnt in copies_clean.values() if cnt == 7)
+    n_2s_deep = sum(1 for nm, cnt in copies_clean.items() if 2 <= cnt < 4 and unit_costs.get(nm, 3) <= 3)
+    deep_2s_ratio = float(n_2s_deep) / float(max(1, n_2s))
+    has_spear_atm = 1.0 if any(is_free_cycle_troop(nm) and cnt == 1 for nm, cnt in copies_clean.items()) else 0.0
+    slots_used = sum(bin(cnt).count("1") for cnt in copies_clean.values())
+    bench_util = min(1.2, float(slots_used) / float(max(1, cap + 5)))
+    is_rk = 1.0 if str(ruler_id or "royale_king") == "royale_king" else 0.0
+    rk_loss_budget = (max(0.0, float(my_hp - 1)) / 9.0) * is_rk
+
+    vec[base_v3 + 0] = min(1.0, float(n_4trait_active) / 2.0)
+    vec[base_v3 + 1] = min(1.0, float(n_3of4_strong) / 2.0)
+    vec[base_v3 + 2] = min(1.0, float(n_one_away_4s) / 2.0)
+    vec[base_v3 + 3] = deep_2s_ratio
+    vec[base_v3 + 4] = has_spear_atm
+    vec[base_v3 + 5] = bench_util
+    vec[base_v3 + 6] = rk_loss_budget
+    vec[base_v3 + 7] = float(np.clip(pool_uncontested_ratio, 0.0, 1.0))
 
     return vec
 
@@ -229,7 +254,14 @@ class TournamentValueNet:
             n = x_batch.shape[0]
             p = np.full((n, 4), 0.25, dtype=np.float32)
             return p, np.zeros((n,), dtype=np.float32), np.full((n,), 0.5, dtype=np.float32)
-        x = np.clip((x_batch.astype(np.float32) - self.mean) / self.std, -MAX_FEAT_Z, MAX_FEAT_Z)
+        xf = x_batch.astype(np.float32)
+        exp_dim = self.mean.shape[0]
+        if xf.shape[1] > exp_dim:
+            xf = xf[:, :exp_dim]
+        elif xf.shape[1] < exp_dim:
+            pad = np.zeros((xf.shape[0], exp_dim - xf.shape[1]), dtype=np.float32)
+            xf = np.concatenate([xf, pad], axis=1)
+        x = np.clip((xf - self.mean) / self.std, -MAX_FEAT_Z, MAX_FEAT_Z)
         h1 = np.maximum(0.0, x @ self.weights["W1"] + self.weights["b1"])
         h2 = np.maximum(0.0, h1 @ self.weights["W2"] + self.weights["b2"])
         logits = h2 @ self.weights["W3"] + self.weights["b3"]
