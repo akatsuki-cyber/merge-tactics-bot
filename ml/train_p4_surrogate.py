@@ -1,14 +1,16 @@
 """
 Train the sub-millisecond Neural Combat Surrogate (`models/combat_surrogate.npz`)
-on real Season 12 battles generated directly by `sim/tournament_lab.py`.
+on Season 12 v2 Rust FastFight battles (`sim/bin/fastfight.exe` with `ABILITY_TIME`
+active), all S12 combat modifiers, multi-ruler Tournament Lab rosters, AND real
+human Field boards (`dev` split of `data/reference/field_s12.json`).
 
-Zero PyTorch dependency: uses fast vectorized NumPy mini-batch AdamW with GELU
-hidden layers (`120 -> 128 -> 64 -> 2`), symmetry augmentation `(A,B)` + `(B,A)`,
-and extracts an 8-prototype meta opponent bank per round (R1..R8) for instant
-single-board strength evaluation during Expectimax tree search!
+Zero PyTorch runtime dependency: trains a symmetry-guaranteed 2-layer GELU MLP
+(`207 -> H1 -> H2 -> 2`) via vectorized NumPy mini-batch AdamW with multi-seed
+soft targets and extracts an on-manifold k-medoids meta opponent bank per round
+(R1..R8) blending v2 Tournament boards + real human Field boards!
 
 Usage:
-    python ml/train_p4_surrogate.py --lobbies 1200 --epochs 28
+    python ml/train_p4_surrogate.py --lobbies 500 --field-duels 24000 --epochs 32 --out scratch/combat_v2.npz
 """
 
 import argparse
@@ -24,7 +26,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from config.strategy_weights import ACTIVE_WEIGHTS, BASELINE_WEIGHTS
+from config.modifiers import SEASON_12_MODIFIERS
+from config.strategy_weights import CHAMPION_WEIGHTS
+from config.unit_costs import unit_costs
 from core.combat_surrogate import (
     DEFAULT_SURROGATE_PATH,
     MATCHUP_FEAT_DIM,
@@ -33,158 +37,273 @@ from core.combat_surrogate import (
     build_matchup_features,
     encode_team,
 )
-from core.turn_search import TurnSearchPlanner
-from sim.tournament_lab import (
-    STARTING_TROOPS,
-    SharedPool,
-    SimPlayer,
-    _grant_round_income,
-    _run_deploy_turn,
-    _seed_for,
-    _select_opponents,
-    simulate_battle,
+from core.expectimax_planner import ExpectimaxPlanner
+from sim.fastfight_bridge import get_default_engine
+from sim.field_env import (
+    DEFAULT_FIELD_PATH,
+    SUPPORTED_RULERS,
+    _board_to_team_spec,
+    load_field_bank,
+    split_field_sessions,
 )
+from sim.psro_league import make_expectimax_spec
+from sim.tournament_lab import play_symmetric_4player_lobby
+
+COMBAT_MODS_V2 = (
+    "none",
+    "none",
+    "none",
+    "none",
+    "none",
+    "none",
+    "none",
+    "bebida_monstruosa",
+    "ultimo_esfuerzo",
+    "cursed_tile",
+    "invisibility_tile",
+    "trait_dummy",
+    "tile_training",
+)
+ALL_21_MODS = ("none",) + tuple(SEASON_12_MODIFIERS)
+ALL_TROOPS = tuple(sorted(unit_costs.keys()))
 
 
-def _collect_chunk(args):
-    """Simulate a slice of 4-player lobbies and record `(emb_a, emb_b, y_win, y_margin, round)`."""
-    start_seed, count = args
-    emb_a_list = []
-    emb_b_list = []
-    y_win_list = []
-    y_margin_list = []
-    round_list = []
+def _surr_ruler(r: str) -> str:
+    if r == "spirit_empress":
+        return "empress"
+    return r if r in ("royale_king", "barbarian_king", "empress") else "royale_king"
 
-    for seed in range(start_seed, start_seed + count):
-        shop_rng = random.Random(_seed_for(seed, 0x510F))
-        pairing_rng = random.Random(_seed_for(seed, 0xA1A1))
-        starter_rng = random.Random(_seed_for(seed, 0x57A7))
-        opponents = _select_opponents(seed, BASELINE_WEIGHTS, None)
-        q_rngs = [random.Random(_seed_for(seed, 0x0E57, i)) for i in range(4)]
-        pool = SharedPool(shop_rng)
 
-        cand = SimPlayer(
-            0,
-            "Candidate_RK",
-            "royale_king",
-            TurnSearchPlanner(None, None, ruler_id="royale_king", weights=ACTIVE_WEIGHTS),
-            elixir=5,
-        )
-        players = [cand] + [
-            SimPlayer(
-                seat,
-                prof.name,
-                prof.ruler_type,
-                TurnSearchPlanner(
-                    None,
-                    None,
-                    ruler_id="standard" if prof.ruler_type in ("barbarian_king", "empress") else "royale_king",
-                    weights=prof.weights,
-                ),
-                elixir=5,
-            )
-            for seat, prof in enumerate(opponents, start=1)
+def _spec_to_emb(spec: dict) -> np.ndarray:
+    units = [
+        (u["name"], int(u.get("star", 1)))
+        for u in (spec.get("units") or ())
+        if u["name"] in unit_costs
+    ]
+    return encode_team(
+        units,
+        ruler_type=_surr_ruler(str(spec.get("ruler") or "royale_king")),
+        rounds_lost=int(spec.get("rounds_lost") or 0),
+        extra_traits=spec.get("extra_traits") or None,
+        num_equipments=len(spec.get("items") or ()),
+        num_dummies=int(spec.get("num_dummies") or 0),
+        undead_kos=int(spec.get("undead_kos") or 0),
+    )
+
+
+def _player_to_spec(p) -> dict:
+    fld = p.select_field()
+    return {
+        "units": [{"name": nm, "star": int(st)} for nm, st in fld],
+        "items": list(p.mods["equipments"]),
+        "extra_traits": dict(p.mods["extra_traits"]),
+        "ruler": p.ruler_type,
+        "rounds_lost": int(p.rounds_lost),
+        "undead_kos": int(p.mods["undead_kos"]),
+        "num_dummies": int(p.mods["num_dummies"]),
+    }
+
+
+def _collect_tournament_chunk(args):
+    """Run multi-ruler v2 FastFight lobbies and collect real round boards + v2 matchups."""
+    start_seed, count, seeds_per_duel = args
+    eng = get_default_engine()
+    rng = random.Random(start_seed * 37 + 11)
+
+    ea_list, eb_list, yw_list, ym_list, rnd_list = [], [], [], [], []
+    rosters_by_round = {r: [] for r in range(1, 9)}
+
+    for idx in range(count):
+        seed = start_seed + idx
+        mod = ALL_21_MODS[idx % len(ALL_21_MODS)]
+        seat_rulers = [SUPPORTED_RULERS[(idx + s_i) % len(SUPPORTED_RULERS)] for s_i in range(4)]
+        seat_specs = [
+            make_expectimax_spec(f"p4v2_s{s_i}_{r_t}", r_t, CHAMPION_WEIGHTS)
+            for s_i, r_t in enumerate(seat_rulers)
         ]
+        captured_pairs = []
 
-        for p in players:
-            st = starter_rng.choice(STARTING_TROOPS)
-            pool.take(st)
-            p.units[st] = 1
-            p.shop = pool.draw_shop(p.unlocked_personal)
-
-        round_num = 1
-        while sum(1 for p in players if p.alive) > 1 and round_num <= 12:
+        def _on_round(rnd, players, match_mod):
             alive = [p for p in players if p.alive]
+            r_key = min(8, max(1, int(rnd)))
+            specs = []
             for p in alive:
-                if round_num > 1:
-                    p.state.next_round()
-                    _grant_round_income(p)
-                _run_deploy_turn(p, pool, q_rngs[p.seat])
+                sp = _player_to_spec(p)
+                if sp["units"]:
+                    specs.append(sp)
+                    if len(rosters_by_round[r_key]) < 500:
+                        rosters_by_round[r_key].append(sp)
+            # Capture all distinct round pairs among alive seats
+            for i in range(len(specs)):
+                for j in range(i + 1, len(specs)):
+                    captured_pairs.append((r_key, match_mod, specs[i], specs[j]))
 
-            pairing_rng.shuffle(alive)
-            pairings = []
-            for i in range(0, len(alive) - 1, 2):
-                pairings.append((alive[i], alive[i + 1], False))
-            if len(alive) % 2 == 1:
-                pairings.append((alive[-1], pairing_rng.choice(alive[:-1]), True))
+        play_symmetric_4player_lobby(
+            seed=seed,
+            seat_specs=seat_specs,
+            match_modifier=mod,
+            use_fastfight=True,
+            round_callback=_on_round,
+        )
 
-            for pidx, (pa, pb, pb_ghost) in enumerate(pairings):
-                fa = pa.select_field()
-                fb = pb.select_field()
-                ea = encode_team(
-                    fa,
-                    ruler_type=pa.ruler_type,
-                    rounds_lost=pa.rounds_lost,
-                    extra_traits=pa.mods["extra_traits"],
-                    num_equipments=len(pa.mods["equipments"]),
-                    num_dummies=pa.mods["num_dummies"],
-                    undead_kos=pa.mods["undead_kos"],
-                )
-                eb = encode_team(
-                    fb,
-                    ruler_type=pb.ruler_type,
-                    rounds_lost=pb.rounds_lost,
-                    extra_traits=pb.mods["extra_traits"],
-                    num_equipments=len(pb.mods["equipments"]),
-                    num_dummies=pb.mods["num_dummies"],
-                    undead_kos=pb.mods["undead_kos"],
-                )
-                winner, surv, gob_a, gob_b, kos_a, kos_b = simulate_battle(
-                    fa, pa.mods, pa.ruler_type, pa.rounds_lost,
-                    fb, pb.mods, pb.ruler_type, pb.rounds_lost,
-                    random.Random(_seed_for(seed, 0xBA771E, round_num, pidx)),
-                )
-                if winner != "draw":
-                    win_a = 1.0 if winner == "A" else 0.0
-                    margin_a = float(surv) if winner == "A" else -float(surv)
-                    emb_a_list.append(ea)
-                    emb_b_list.append(eb)
-                    y_win_list.append(win_a)
-                    y_margin_list.append(margin_a)
-                    round_list.append(round_num)
+        if not captured_pairs:
+            continue
+        k_s = max(1, int(seeds_per_duel))
+        reqs = []
+        for p_i, (r_key, m_mod, sa, sb) in enumerate(captured_pairs):
+            eff_mod = m_mod if m_mod in COMBAT_MODS_V2 else rng.choice(COMBAT_MODS_V2)
+            base_s = seed * 1000 + p_i * 17
+            for k in range(k_s):
+                reqs.append({"team_a": sa, "team_b": sb, "modifier": eff_mod, "seed": base_s + k * 997})
 
-                pa.elixir += gob_a
-                pa.mods["undead_kos"] += kos_a
-                if not pb_ghost:
-                    pb.elixir += gob_b
-                    pb.mods["undead_kos"] += kos_b
-                if winner == "A":
-                    if not pb_ghost:
-                        pb.rounds_lost += 1
-                        dmg = min(6, 1 + surv)
-                        if pb.state.current_hp - dmg <= 0:
-                            pb.alive = False
-                            pb.state.current_hp = 0
-                            for un, uc in pb.units.items():
-                                pool.release(un, uc)
-                        else:
-                            pb.state.current_hp -= dmg
-                            if pb.ruler_type == "royale_king":
-                                pb.elixir += random.Random(
-                                    _seed_for(seed, 0xC0FF, round_num, pb.seat)
-                                ).randint(4, 8)
-                elif winner == "B":
-                    pa.rounds_lost += 1
-                    dmg = min(6, 1 + surv)
-                    if pa.state.current_hp - dmg <= 0:
-                        pa.alive = False
-                        pa.state.current_hp = 0
-                        for un, uc in pa.units.items():
-                            pool.release(un, uc)
-                    else:
-                        pa.state.current_hp -= dmg
-                        if pa.ruler_type == "royale_king":
-                            pa.elixir += random.Random(
-                                _seed_for(seed, 0xC0FF, round_num, pa.seat)
-                            ).randint(4, 8)
-            round_num += 1
+        outs = eng.simulate_batch(reqs)
+        inv_k = 1.0 / float(k_s)
+        for p_i, (r_key, _, sa, sb) in enumerate(captured_pairs):
+            sub = outs[p_i * k_s : (p_i + 1) * k_s]
+            w_avg = sum(1.0 if o["winner"] == "A" else (0.5 if o["winner"] == "draw" else 0.0) for o in sub) * inv_k
+            m_avg = sum(
+                float(o["survivors_a"]) if o["winner"] == "A" else (-float(o["survivors_b"]) if o["winner"] == "B" else 0.0)
+                for o in sub
+            ) * inv_k
+            ea_list.append(_spec_to_emb(sa))
+            eb_list.append(_spec_to_emb(sb))
+            yw_list.append(w_avg)
+            ym_list.append(m_avg)
+            rnd_list.append(r_key)
 
     return (
-        np.asarray(emb_a_list, dtype=np.float32),
-        np.asarray(emb_b_list, dtype=np.float32),
-        np.asarray(y_win_list, dtype=np.float32),
-        np.asarray(y_margin_list, dtype=np.float32),
-        np.asarray(round_list, dtype=np.int32),
+        np.asarray(ea_list, dtype=np.float32),
+        np.asarray(eb_list, dtype=np.float32),
+        np.asarray(yw_list, dtype=np.float32),
+        np.asarray(ym_list, dtype=np.float32),
+        np.asarray(rnd_list, dtype=np.int32),
+        rosters_by_round,
+    )
+
+
+def _sample_synth_spec(rng, rnd):
+    cap = min(7, max(2, rnd + 1))
+    n_u = rng.randint(max(2, cap - 1), cap)
+    chosen = rng.sample(ALL_TROOPS, n_u)
+    units = []
+    for nm in chosen:
+        u = rng.random()
+        if rnd <= 2:
+            st = 2 if u < 0.30 else 1
+        elif rnd <= 4:
+            st = 3 if u < 0.16 else (2 if u < 0.68 else 1)
+        else:
+            st = 4 if u < 0.05 else (3 if u < 0.40 else (2 if u < 0.88 else 1))
+        units.append({"name": nm, "star": st})
+    ruler = rng.choice(SUPPORTED_RULERS)
+    return {
+        "units": units,
+        "items": [["pekka_sword", 0]] if (rnd >= 3 and rng.random() < 0.35) else [],
+        "extra_traits": {},
+        "ruler": ruler,
+        "rounds_lost": rng.randint(0, min(4, rnd)),
+        "undead_kos": rng.randint(0, 14) if rnd >= 3 else 0,
+        "num_dummies": 1 if (rnd >= 3 and rng.random() < 0.16) else 0,
+    }
+
+
+def _collect_field_and_cross_duels(
+    tourney_rosters_by_round,
+    n_field_duels=24000,
+    n_synth_duels=10000,
+    seeds_per_duel=3,
+    seed=42424,
+    field_path=str(DEFAULT_FIELD_PATH),
+):
+    """Generate Rust FastFight v2 battles on real `dev` Field boards + Tournament-vs-Field + Synthetic."""
+    rng = random.Random(seed)
+    eng = get_default_engine()
+    dev_sessions, _ = split_field_sessions(field_path)
+    bank = load_field_bank(field_path)["rows"]
+    field_by_r = {r: [] for r in range(1, 9)}
+    for row in bank:
+        if row["session"] in dev_sessions:
+            r = min(8, max(1, int(row["round"])))
+            field_by_r[r].append(row)
+
+    def _draw_field_spec(r_num):
+        row = rng.choice(field_by_r[r_num])
+        ruler = rng.choice(SUPPORTED_RULERS)
+        sp = _board_to_team_spec(row["board"], ruler=ruler, rounds_lost=rng.randint(0, min(4, r_num)), card_level=16)
+        sp["undead_kos"] = rng.randint(0, 14) if r_num >= 3 else 0
+        return sp
+
+    pairs = []
+    # 1. Field-vs-Field (55%) + Tournament-vs-Field cross-domain (45%)
+    for i in range(n_field_duels):
+        r = rng.randint(1, 8)
+        r_b = max(1, min(8, r + rng.choice((-1, 0, 0, 0, 1))))
+        if i % 10 < 5 or not tourney_rosters_by_round.get(r):
+            sa = _draw_field_spec(r)
+            sb = _draw_field_spec(r_b)
+        else:
+            sa = rng.choice(tourney_rosters_by_round[r])
+            sb = _draw_field_spec(r_b)
+        pairs.append((r, rng.choice(COMBAT_MODS_V2), sa, sb))
+
+    # 2. Diverse synthetic compositions for edge cases (4*, 6-traits, odd caps)
+    for i in range(n_synth_duels):
+        r = rng.randint(1, 8)
+        r_b = max(1, min(8, r + rng.choice((-1, 0, 0, 1))))
+        sa = _sample_synth_spec(rng, r)
+        sb = _sample_synth_spec(rng, r_b) if (i % 2 == 0) else _draw_field_spec(r_b)
+        pairs.append((r, rng.choice(COMBAT_MODS_V2), sa, sb))
+
+    k_s = max(1, int(seeds_per_duel))
+    reqs = []
+    for idx, (_, mod, sa, sb) in enumerate(pairs):
+        b_s = seed * 1000 + idx * 31
+        for k in range(k_s):
+            reqs.append({"team_a": sa, "team_b": sb, "modifier": mod, "seed": b_s + k * 7919})
+
+    t0 = time.perf_counter()
+    outs = []
+    for start in range(0, len(reqs), 5000):
+        outs.extend(eng.simulate_batch(reqs[start : start + 5000]))
+    dt = time.perf_counter() - t0
+    print(
+        f"[P4-v2] Simulated {len(reqs):,} Field+Cross+Synth battles [{eng.backend}] "
+        f"in {dt:.2f}s ({len(reqs)/max(1e-3,dt):.0f} battles/s)"
+    )
+
+    ea_list, eb_list, yw_list, ym_list, rnd_list = [], [], [], [], []
+    inv_k = 1.0 / float(k_s)
+    for idx, (r, _, sa, sb) in enumerate(pairs):
+        sub = outs[idx * k_s : (idx + 1) * k_s]
+        w_avg = sum(1.0 if o["winner"] == "A" else (0.5 if o["winner"] == "draw" else 0.0) for o in sub) * inv_k
+        m_avg = sum(
+            float(o["survivors_a"]) if o["winner"] == "A" else (-float(o["survivors_b"]) if o["winner"] == "B" else 0.0)
+            for o in sub
+        ) * inv_k
+        ea_list.append(_spec_to_emb(sa))
+        eb_list.append(_spec_to_emb(sb))
+        yw_list.append(w_avg)
+        ym_list.append(m_avg)
+        rnd_list.append(r)
+
+    # Build unbiased `dev` Field board embeddings per round (full dev distribution, no top-tail bias)
+    field_embs_by_round = {}
+    for r in range(1, 9):
+        embs_r = []
+        for row in field_by_r[r]:
+            sp = _board_to_team_spec(row["board"], ruler=row.get("ruler") or "royale_king", rounds_lost=0, card_level=16)
+            if sp["units"]:
+                embs_r.append(_spec_to_emb(sp))
+        if embs_r:
+            field_embs_by_round[r] = np.stack(embs_r, axis=0)
+
+    return (
+        np.asarray(ea_list, dtype=np.float32),
+        np.asarray(eb_list, dtype=np.float32),
+        np.asarray(yw_list, dtype=np.float32),
+        np.asarray(ym_list, dtype=np.float32),
+        np.asarray(rnd_list, dtype=np.int32),
+        field_embs_by_round,
     )
 
 
@@ -198,14 +317,36 @@ def _gelu_and_grad(x):
     return y, dy
 
 
-def _kmeans_prototypes(vecs, k=8, seed=42, return_weights=False):
-    """Select `k` real discrete exemplar opponent boards (k-medoids snapped from k-means++).
+def _quantile_medoids(vecs, k=10, return_weights=False):
+    """Select `k` quantile-stratified real discrete boards with zero L2 norm shrinkage.
 
-    Unlike raw Euclidean k-means centroids (which average sparse discrete boards into
-    non-physical dense fractional vectors off the training manifold), snapping each
-    cluster to its nearest real exemplar guarantees every prototype is a genuine
-    valid board, paired with its empirical cluster frequency weight.
+    Stratifies along Lanchester combat power (`vecs[:, 15]`) and snaps each stratum
+    to the real exemplar matching aggregate features `[:40]` tightly and unit IDs
+    `[40:]` softly, preserving exact round strength calibration (`P_win ~ 0.50`).
     """
+    n = vecs.shape[0]
+    if n <= k:
+        w = np.full(n, 1.0 / max(1, n), dtype=np.float32)
+        return (vecs.copy().astype(np.float32), w) if return_weights else vecs.copy().astype(np.float32)
+    order = np.argsort(vecs[:, 15])
+    strata = np.array_split(order, k)
+    medoids = np.empty((k, vecs.shape[1]), dtype=np.float32)
+    weights = np.zeros(k, dtype=np.float32)
+    for j, st_idx in enumerate(strata):
+        members = vecs[st_idx]
+        mu = members.mean(axis=0)
+        d2 = (
+            ((members[:, :40] - mu[:40]) ** 2).sum(axis=1)
+            + 0.15 * ((members[:, 40:] - mu[40:]) ** 2).sum(axis=1)
+        )
+        medoids[j] = members[int(np.argmin(d2))]
+        weights[j] = float(len(st_idx))
+    weights /= max(1e-12, float(weights.sum()))
+    return (medoids, weights) if return_weights else medoids
+
+
+def _kmeans_prototypes(vecs, k=8, seed=42, return_weights=False):
+    """Select `k` real discrete exemplar opponent boards (k-medoids snapped from k-means++)."""
     n = vecs.shape[0]
     if n <= k:
         w = np.full(n, 1.0 / max(1, n), dtype=np.float32)
@@ -226,7 +367,6 @@ def _kmeans_prototypes(vecs, k=8, seed=42, return_weights=False):
             mask = assign == j
             if np.any(mask):
                 centers[j] = vecs[mask].mean(axis=0)
-    # Snap each cluster center to its nearest real discrete exemplar board (on-manifold medoid)
     medoids = np.empty_like(centers, dtype=np.float32)
     weights = np.zeros(k, dtype=np.float32)
     for j in range(k):
@@ -245,58 +385,101 @@ def _kmeans_prototypes(vecs, k=8, seed=42, return_weights=False):
 
 
 def train_surrogate(
-    lobbies=1200,
-    start_seed=10000,
-    epochs=28,
-    h1=128,
-    h2=64,
+    lobbies=480,
+    field_duels=24000,
+    synth_duels=10000,
+    seeds_per_duel=3,
+    start_seed=12000,
+    epochs=32,
+    h1=160,
+    h2=80,
     batch_size=512,
     lr=2.5e-3,
-    weight_decay=1e-4,
+    weight_decay=5e-4,
+    meta_k=10,
+    meta_field_share=0.25,
+    field_path=str(DEFAULT_FIELD_PATH),
     out_path=DEFAULT_SURROGATE_PATH,
 ):
     t0 = time.perf_counter()
     workers = min(4, max(1, os.cpu_count() or 2))
-    chunk = max(25, lobbies // (workers * 2))
+    chunk = max(20, lobbies // (workers * 2))
     tasks = []
     cur = start_seed
     rem = lobbies
     while rem > 0:
         n = min(chunk, rem)
-        tasks.append((cur, n))
+        tasks.append((cur, n, seeds_per_duel))
         cur += n
         rem -= n
 
-    print(f"[P4] Generating battles from {lobbies} lobbies on {workers} workers...")
+    print(f"[P4-v2] Collecting multi-ruler v2 FastFight lobbies ({lobbies} lobbies on {workers} workers)...")
     with ProcessPoolExecutor(max_workers=workers) as ex:
-        parts = list(ex.map(_collect_chunk, tasks))
+        parts = list(ex.map(_collect_tournament_chunk, tasks))
 
-    ea = np.concatenate([p[0] for p in parts], axis=0)
-    eb = np.concatenate([p[1] for p in parts], axis=0)
-    yw = np.concatenate([p[2] for p in parts], axis=0)
-    ym = np.concatenate([p[3] for p in parts], axis=0)
-    rnd = np.concatenate([p[4] for p in parts], axis=0)
+    ea_t = np.concatenate([p[0] for p in parts if len(p[0])], axis=0)
+    eb_t = np.concatenate([p[1] for p in parts if len(p[1])], axis=0)
+    yw_t = np.concatenate([p[2] for p in parts if len(p[2])], axis=0)
+    ym_t = np.concatenate([p[3] for p in parts if len(p[3])], axis=0)
+    rnd_t = np.concatenate([p[4] for p in parts if len(p[4])], axis=0)
+
+    tourney_rosters = {r: [] for r in range(1, 9)}
+    for p in parts:
+        for r, lst in p[5].items():
+            tourney_rosters[r].extend(lst)
+    print(f"[P4-v2] Collected {len(yw_t):,} Tournament v2 duels in {time.perf_counter()-t0:.1f}s")
+
+    ea_f, eb_f, yw_f, ym_f, rnd_f, field_embs_by_r = _collect_field_and_cross_duels(
+        tourney_rosters,
+        n_field_duels=field_duels,
+        n_synth_duels=synth_duels,
+        seeds_per_duel=seeds_per_duel,
+        field_path=field_path,
+    )
+
+    ea = np.concatenate([ea_t, ea_f], axis=0)
+    eb = np.concatenate([eb_t, eb_f], axis=0)
+    yw = np.concatenate([yw_t, yw_f], axis=0)
+    ym = np.concatenate([ym_t, ym_f], axis=0)
+    rnd = np.concatenate([rnd_t, rnd_f], axis=0)
     n_raw = len(yw)
-    print(f"[P4] Collected {n_raw:,} unique battles in {time.perf_counter()-t0:.1f}s")
+    print(f"[P4-v2] Total dataset: {n_raw:,} multi-seed v2 matchups (Tournament={len(yw_t):,}, Field+Cross+Synth={len(yw_f):,})")
 
     # Train/val split BEFORE symmetry augmentation (zero leakage between (A,B) and (B,A)!)
     rng = np.random.default_rng(12345)
     perm = rng.permutation(n_raw)
-    split = int(n_raw * 0.85)
+    split = int(n_raw * 0.88)
     tr_idx, va_idx = perm[:split], perm[split:]
 
-    # Build round-indexed meta opponent bank from training set (real discrete medoids + weights!)
+    # Build round-indexed meta opponent bank blending v2 Tournament boards (75%) + real dev Field boards (25%)
+    # via unbiased quantile-stratified medoids (prevents R5-R8 power inflation & L2 shrinkage).
     meta_bank = {}
     meta_weights = {}
+    k_field = int(round(meta_k * float(meta_field_share)))
+    k_tourn = max(1, meta_k - k_field)
     for r in range(1, 9):
-        mask = rnd[tr_idx] == r
-        if np.sum(mask) >= 16:
-            pool_r = np.concatenate([ea[tr_idx][mask], eb[tr_idx][mask]], axis=0)
-            meds, mw = _kmeans_prototypes(pool_r, k=8, seed=100 + r, return_weights=True)
+        t_mask = rnd_t == r
+        t_pool = (
+            np.concatenate([ea_t[t_mask], eb_t[t_mask]], axis=0)
+            if np.sum(t_mask) >= 8
+            else np.empty((0, TEAM_FEAT_DIM), dtype=np.float32)
+        )
+        f_pool = field_embs_by_r.get(r, np.empty((0, TEAM_FEAT_DIM), dtype=np.float32))
+        if len(t_pool) >= 4 and len(f_pool) >= 4 and k_field > 0:
+            mt, wt = _quantile_medoids(t_pool, k=k_tourn, return_weights=True)
+            mf, wf = _quantile_medoids(f_pool, k=k_field, return_weights=True)
+            meds = np.concatenate([mt, mf], axis=0)
+            mw = np.concatenate([wt * (1.0 - meta_field_share), wf * meta_field_share], axis=0)
+            mw /= max(1e-12, float(mw.sum()))
+            meta_bank[r] = meds
+            meta_weights[r] = mw
+        elif len(t_pool) >= 4 or len(f_pool) >= 4:
+            pool_r = t_pool if len(t_pool) >= len(f_pool) else f_pool
+            meds, mw = _quantile_medoids(pool_r, k=meta_k, return_weights=True)
             meta_bank[r] = meds
             meta_weights[r] = mw
 
-    # Symmetry augmentation on training set: add both (A, B, y) and (B, A, 1-y)
+    # Symmetry augmentation on training set: (A, B, y) and (B, A, 1-y)
     X_tr = np.concatenate(
         [
             build_matchup_features(ea[tr_idx], eb[tr_idx]),
@@ -314,7 +497,6 @@ def train_surrogate(
     ea_va, eb_va = ea[va_idx], eb[va_idx]
     yw_va, ym_va = yw[va_idx], ym[va_idx]
 
-    # Xavier/He initialization for (120 -> h1 -> h2 -> 2)
     W1 = (rng.standard_normal((MATCHUP_FEAT_DIM, h1)) * np.sqrt(2.0 / MATCHUP_FEAT_DIM)).astype(np.float32)
     b1 = np.zeros(h1, dtype=np.float32)
     W2 = (rng.standard_normal((h1, h2)) * np.sqrt(2.0 / h1)).astype(np.float32)
@@ -331,10 +513,9 @@ def train_surrogate(
     best_acc = 0.0
     best_weights = None
 
-    print(f"[P4] Training MLP ({MATCHUP_FEAT_DIM}->{h1}->{h2}->2) on {n_tr:,} symmetric samples...")
+    print(f"[P4-v2] Training MLP ({MATCHUP_FEAT_DIM}->{h1}->{h2}->2) on {n_tr:,} symmetric samples...")
     t_tr = time.perf_counter()
     for ep in range(1, epochs + 1):
-        # Cosine LR decay
         lr_cur = lr * (0.05 + 0.95 * 0.5 * (1.0 + np.cos(np.pi * (ep - 1) / max(1, epochs))))
         order = rng.permutation(n_tr)
         for start in range(0, n_tr, batch_size):
@@ -344,7 +525,6 @@ def train_surrogate(
             ymb = ym_tr[idx]
             bs = float(len(idx))
 
-            # Forward
             z1 = xb @ W1 + b1
             a1, da1 = _gelu_and_grad(z1)
             z2 = a1 @ W2 + b2
@@ -355,12 +535,10 @@ def train_surrogate(
             p_win = 1.0 / (1.0 + np.exp(-logits))
             pred_m = out[:, 1]
 
-            # Joint loss: BCE(win) + 0.08 * Huber/MSE(margin)
             d_out = np.empty_like(out)
             d_out[:, 0] = (p_win - ywb) / bs
             d_out[:, 1] = 0.08 * np.clip(pred_m - ymb, -2.5, 2.5) / bs
 
-            # Backprop
             gW3 = a2.T @ d_out + weight_decay * W3
             gb3 = d_out.sum(axis=0)
             da2_loss = (d_out @ W3.T) * da2
@@ -379,13 +557,13 @@ def train_surrogate(
                 v_adam[i] = 0.999 * v_adam[i] + 0.001 * (g * g)
                 p -= lr_cur * (m_adam[i] / bc1) / (np.sqrt(v_adam[i] / bc2) + 1e-8)
 
-        # Holdout validation (symmetrized)
         surr = NeuralCombatSurrogate(weights_path=None)
         surr.W1, surr.b1, surr.W2, surr.b2, surr.W3, surr.b3 = W1, b1, W2, b2, W3, b3
         surr.x_mean, surr.x_std = x_mean, x_std
         surr.ready = True
         p_va, m_va = surr.predict_batch(ea_va, eb_va)
-        acc = float(((p_va >= 0.5).astype(np.float32) == yw_va).mean())
+        dec = yw_va != 0.5
+        acc = float(((p_va[dec] >= 0.5).astype(np.float32) == (yw_va[dec] > 0.5).astype(np.float32)).mean())
         brier = float(((p_va - yw_va) ** 2).mean())
         mae_m = float(np.abs(m_va - ym_va).mean())
         if brier < best_brier:
@@ -406,7 +584,6 @@ def train_surrogate(
     surr.ready = True
     surr.save(out_path)
 
-    # Benchmark inference speed & symmetry bias
     p_ab, _ = surr.predict_batch(ea_va[:500], eb_va[:500])
     p_ba, _ = surr.predict_batch(eb_va[:500], ea_va[:500])
     sym_err = float(np.max(np.abs((p_ab + p_ba) - 1.0)))
@@ -424,28 +601,41 @@ def train_surrogate(
     size_kb = os.path.getsize(out_path) / 1024.0
     print("=" * 72)
     print(f"[OK] Saved {out_path} ({size_kb:.1f} KB) in {time.perf_counter()-t_tr:.1f}s")
-    print(f"     Holdout W/L accuracy : {best_acc*100:.2f}% (n={len(yw_va):,} unseen duels)")
+    print(f"     Holdout W/L accuracy : {best_acc*100:.2f}% | Brier={best_brier:.4f} (n={len(yw_va):,})")
+    print(f"     Meta bank rounds     : {sorted(meta_bank.keys())} (k={meta_k}, field_share={meta_field_share:.2f})")
     print(f"     Max symmetry bias    : {sym_err:.2e} (exact 0.0)")
     print(f"     Latency (1 duel)     : {dt_single:.3f} ms")
-    print(f"     Latency (16 boards vs 8 meta = 128 duels): {dt_batch16:.3f} ms")
+    print(f"     Latency (16 vs meta) : {dt_batch16:.3f} ms")
     print("=" * 72)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Train P4 Neural Combat Surrogate")
-    parser.add_argument("--lobbies", type=int, default=1200)
-    parser.add_argument("--epochs", type=int, default=28)
+    parser = argparse.ArgumentParser(description="Train P4/v2 Neural Combat Surrogate on Rust FastFight v2 + Field")
+    parser.add_argument("--lobbies", type=int, default=480)
+    parser.add_argument("--field-duels", type=int, default=24000)
+    parser.add_argument("--synth-duels", type=int, default=10000)
+    parser.add_argument("--seeds-per-duel", type=int, default=3)
+    parser.add_argument("--epochs", type=int, default=32)
     parser.add_argument("--h1", type=int, default=160)
     parser.add_argument("--h2", type=int, default=80)
     parser.add_argument("--weight-decay", type=float, default=5e-4)
+    parser.add_argument("--meta-k", type=int, default=10)
+    parser.add_argument("--meta-field-share", type=float, default=0.25)
+    parser.add_argument("--field-path", default=str(DEFAULT_FIELD_PATH))
     parser.add_argument("--out", default=DEFAULT_SURROGATE_PATH)
     args = parser.parse_args()
     train_surrogate(
         lobbies=args.lobbies,
+        field_duels=args.field_duels,
+        synth_duels=args.synth_duels,
+        seeds_per_duel=args.seeds_per_duel,
         epochs=args.epochs,
         h1=args.h1,
         h2=args.h2,
         weight_decay=args.weight_decay,
+        meta_k=args.meta_k,
+        meta_field_share=args.meta_field_share,
+        field_path=args.field_path,
         out_path=args.out,
     )
 

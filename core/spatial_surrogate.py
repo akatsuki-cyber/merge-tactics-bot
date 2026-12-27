@@ -23,6 +23,7 @@ import os
 
 import numpy as np
 
+from config.modifiers import normalize_modifier_id
 from config.traits import TROOP_TRAITS, trait_counts
 from config.unit_costs import unit_costs
 from config.unit_roles import troop_role
@@ -65,11 +66,20 @@ RULER_ORDER = (
 RULER_TO_IDX = {r: i for i, r in enumerate(RULER_ORDER)}
 RULER_TO_IDX["empress"] = RULER_TO_IDX["spirit_empress"]
 
-MOD_ORDER = ("none", "bebida_monstruosa", "ultimo_esfuerzo")
+MOD_ORDER = (
+    "none",
+    "bebida_monstruosa",
+    "ultimo_esfuerzo",
+    "cursed_tile",
+    "invisibility_tile",
+    "trait_dummy",
+    "tile_training",
+)
+_LEGACY_GLOBAL_DIM = 24
 
 # 31 troop + 3 star + 4 pos + 12 bound items + 2 role = 52 features/unit
 UNIT_FEAT_DIM = NUM_TROOP_SLOTS + 3 + 4 + len(EQUIPMENT_ORDER) + 2  # 52
-GLOBAL_FEAT_DIM = 5 + 5 + 2 + 2 + 4 + 6  # 24
+GLOBAL_FEAT_DIM = 5 + 5 + 2 + 2 + (len(MOD_ORDER) + 1) + 6  # 28
 DMG_BINS = tuple(range(-7, 8))  # 15 bins: -7..-1 (A loses HP), 0 (draw), +1..+7 (B loses HP)
 NUM_DMG_BINS = len(DMG_BINS)
 
@@ -193,14 +203,15 @@ def encode_matchup_spatial(team_a_spec, team_b_spec, match_modifier="none"):
     glob[12] = min(1.0, float(team_a_spec.get("undead_kos") or 0) / 20.0)
     glob[13] = min(1.0, float(team_b_spec.get("undead_kos") or 0) / 20.0)
 
-    mod = str(match_modifier or "none")
+    mod = normalize_modifier_id(match_modifier)
     if mod in MOD_ORDER:
         glob[14 + MOD_ORDER.index(mod)] = 1.0
     else:
-        glob[17] = 1.0
+        glob[14 + len(MOD_ORDER)] = 1.0
 
-    glob[18], glob[19], glob[20] = sum_a
-    glob[21], glob[22], glob[23] = sum_b
+    sum_base = 14 + len(MOD_ORDER) + 1
+    glob[sum_base + 0], glob[sum_base + 1], glob[sum_base + 2] = sum_a
+    glob[sum_base + 3], glob[sum_base + 4], glob[sum_base + 5] = sum_b
     return tok_a, mask_a, tok_b, mask_b, glob
 
 
@@ -262,12 +273,25 @@ class SpatialCombatSurrogate:
             mb_list.append(mb)
             g_list.append(g)
 
+        g_arr = np.stack(g_list, axis=0)
+        # Gracefully adapt if loading a legacy 24-dim ONNX backup model
+        try:
+            exp_gdim = self._sess.get_inputs()[4].shape[1]
+            if isinstance(exp_gdim, int) and exp_gdim == _LEGACY_GLOBAL_DIM and g_arr.shape[1] != _LEGACY_GLOBAL_DIM:
+                legacy_g = np.zeros((g_arr.shape[0], _LEGACY_GLOBAL_DIM), dtype=np.float32)
+                legacy_g[:, :17] = g_arr[:, :17]
+                legacy_g[:, 17] = np.clip(g_arr[:, 17 : 14 + len(MOD_ORDER) + 1].sum(axis=1), 0.0, 1.0)
+                legacy_g[:, 18:24] = g_arr[:, 14 + len(MOD_ORDER) + 1 : 14 + len(MOD_ORDER) + 7]
+                g_arr = legacy_g
+        except Exception:
+            pass
+
         feeds = {
             "team_a": np.stack(ta_list, axis=0),
             "mask_a": np.stack(ma_list, axis=0),
             "team_b": np.stack(tb_list, axis=0),
             "mask_b": np.stack(mb_list, axis=0),
-            "globals": np.stack(g_list, axis=0),
+            "globals": g_arr,
         }
         win_logits, dmg_logits, gob_pred = self._sess.run(None, feeds)
         win_probs = _sigmoid(win_logits.reshape(-1))

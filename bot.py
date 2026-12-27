@@ -1608,6 +1608,17 @@ def main():
         bot._log_match_summary()
         if hasattr(bot, "flight_recorder") and bot.flight_recorder is not None:
             bot.flight_recorder.close()
+        if not args.observe and os.environ.get("MT_AUTO_ENRICH_FIELD", "1") != "0":
+            try:
+                from utils.extract_field_boards import sync_live_boards_to_field_bank
+
+                added_fb = sync_live_boards_to_field_bank()
+                if added_fb > 0:
+                    logger.info(
+                        f"[FIELD] auto-enriched field_s12.json with +{added_fb} live board(s)"
+                    )
+            except Exception as e:
+                logger.debug(f"[FIELD] auto-enrich skipped: {e}")
         if hasattr(bot, "async_runner") and bot.async_runner is not None:
             bot.async_runner.close()
         if hasattr(bot.adb, "close"):

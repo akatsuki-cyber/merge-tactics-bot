@@ -419,6 +419,7 @@ class FlightRecorder:
                 "board_count": meta["board_count"],
                 "bench_count": meta["bench_count"],
                 "board_map": meta["board_map"],
+                "copies": meta["copies"],
                 "onnx_board": meta["onnx_board"],
                 "onnx_bench": meta["onnx_bench"],
                 "note": meta["note"],

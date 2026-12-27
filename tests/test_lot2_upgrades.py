@@ -219,7 +219,11 @@ class TestLot2Upgrades(unittest.TestCase):
     def test_ruler_macro_tempo_pressures_spirit_empress(self):
         planner = ExpectimaxPlanner(
             None, None, ruler_id="royale_king", weights=ACTIVE_WEIGHTS,
-            expectimax_config=ExpectimaxConfig(enable_ruler_macro_tempo=True, strong_board_hold_p=0.70),
+            expectimax_config=ExpectimaxConfig(
+                enable_ruler_macro_tempo=True,
+                strong_board_hold_p=0.70,
+                enable_bellman_stopping=False,
+            ),
         )
 
         class _FakeSurr:

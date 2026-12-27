@@ -291,6 +291,10 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         surrogate=None,
         surrogate_path=DEFAULT_SURROGATE_PATH,
         dataset_collector=None,
+        value_net=None,
+        value_net_path=None,
+        policy_net=None,
+        policy_net_path=None,
     ):
         super().__init__(
             reader,
@@ -307,11 +311,20 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         self.surrogate = (
             surrogate if surrogate is not None else get_shared_surrogate(surrogate_path)
         )
+        vnet = (
+            value_net
+            if value_net is not None
+            else (get_shared_value_net(value_net_path) if value_net_path is not None else get_shared_value_net())
+        )
         self.bellman = BellmanExpectimaxEngine(
-            value_net=get_shared_value_net(),
+            value_net=vnet,
             surrogate=self.surrogate,
         )
-        self.policy_net = get_shared_policy_net()
+        self.policy_net = (
+            policy_net
+            if policy_net is not None
+            else (get_shared_policy_net(policy_net_path) if policy_net_path is not None else get_shared_policy_net())
+        )
         if self.board_manager is not None:
             self.board_manager.surrogate = self.surrogate
 
@@ -398,11 +411,25 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             undead_kos=int(getattr(state, "undead_kos", 0)),
         )
 
+    def _live_scout_opp_emb(self, state):
+        """Return opponent embedding ONLY when live current-round `scout_intel` is observed."""
+        if not self.expectimax_config.use_lobby_opponents:
+            return None
+        intel = getattr(state, "scout_intel", None) or {}
+        enemy_units = intel.get("enemy_units") or []
+        if len(enemy_units) >= 3:
+            field = [(e["name"], int(e.get("star", 1))) for e in enemy_units if e.get("name")]
+            if field:
+                return encode_team(field)
+        return None
+
     def _batch_card_deltas(self, cards, state):
         """Compute `(base_p_win, {card_name: (dp_win, dmargin)})` in ONE surrogate batch (~0.15 ms)."""
         if not self.surrogate or not self.surrogate.ready or not cards:
             return 0.5, {}
-        opp_emb = self._scouted_opp_emb(state)
+        # Use live current-round scouted opponent when observed; otherwise evaluate
+        # against calibrated round `meta_bank` (never stale pre-deploy pool copies!).
+        opp_emb = self._live_scout_opp_emb(state)
         base_emb = self._encode_state_board(state.copies, state)
         embs = [base_emb]
         seen_names = []
@@ -645,8 +672,10 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                     undead_kos=u_kos,
                 )
             )
+        # Permanent sale decision: use live current-round scouted opponent when observed,
+        # else full round `meta_bank` (`opp_emb=None`) — never stale pre-deploy pool copies!
         p_wins, margins = self.surrogate.evaluate_boards_vs_meta(
-            np.stack(embs, axis=0), round_num=state.round_num, opp_emb=self._scouted_opp_emb(state)
+            np.stack(embs, axis=0), round_num=state.round_num, opp_emb=self._live_scout_opp_emb(state)
         )
         # Keep the board with HIGHEST remaining win probability (smallest loss from selling `v`)
         # Tie-break by lower star & non-plan troop so we keep scaling pairs!
@@ -695,8 +724,8 @@ class ExpectimaxPlanner(TurnSearchPlanner):
         n_eq = len((mods or {}).get("equipments") or ())
         n_dum = int((mods or {}).get("num_dummies") or 0)
         u_kos = int((mods or {}).get("undead_kos") or 0)
-        opp_emb = self._scouted_opp_emb(state)
-
+        # Permanent liquidation decision: use live current-round scouted opponent when
+        # observed, else calibrated round `meta_bank` (never stale pre-deploy pool copies!).
         opt_field = select_optimal_field(
             units_dict,
             state,
@@ -709,7 +738,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             num_equipments=n_eq,
             num_dummies=n_dum,
             undead_kos=u_kos,
-            opp_emb=opp_emb,
+            opp_emb=self._live_scout_opp_emb(state),
             power_weights=power_weights,
             two_pass=ecfg.lineup_two_pass,
             exact_subset_limit=ecfg.exact_subset_limit,
@@ -786,10 +815,17 @@ class ExpectimaxPlanner(TurnSearchPlanner):
 
         icm = self._icm_for(state) if ecfg.enable_icm_tempo else None
         urg = icm.urgency if icm is not None else 1.0
-        if use_surr_shop:
-            base_p, deltas = self._batch_card_deltas(affordable, state)
-        else:
-            base_p, deltas = None, {}
+        base_p = None
+        deltas = None
+
+        def _ensure_deltas():
+            nonlocal base_p, deltas
+            if deltas is None:
+                if use_surr_shop:
+                    base_p, deltas = self._batch_card_deltas(affordable, state)
+                else:
+                    deltas = {}
+            return deltas
 
         active = state.active_troops()
         carries = state.carry_troops()
@@ -837,10 +873,11 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             )
         ]
         if instant_3s:
+            d_i3 = _ensure_deltas() if (use_surr_shop and len(instant_3s) >= 2 and ecfg.w_surr_merge != 0.0) else {}
             instant_3s.sort(
                 key=lambda c: (
                     self._merge_sort_key(c, state, tracker)[0],
-                    -(deltas.get(c.name, (0.0, 0.0))[0] * ecfg.w_surr_merge * urg) if use_surr_shop else 0.0,
+                    -(d_i3.get(c.name, (0.0, 0.0))[0] * ecfg.w_surr_merge * urg) if d_i3 else 0.0,
                     self._merge_sort_key(c, state, tracker)[1],
                 )
             )
@@ -1012,11 +1049,13 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                     for c, lg in zip(keep_merges, logits_m):
                         policy_merge_logits[c.name] = float(lg)
 
+                d_m = _ensure_deltas() if (use_surr_shop and len(keep_merges) >= 2 and ecfg.w_surr_merge != 0.0) else {}
+
                 def _surr_merge_key(c):
                     base_k = self._merge_sort_key(c, state, tracker)
                     bonus = 0.0
-                    if use_surr_shop and ecfg.w_surr_merge != 0.0:
-                        dp, dm = deltas.get(c.name, (0.0, 0.0))
+                    if d_m:
+                        dp, dm = d_m.get(c.name, (0.0, 0.0))
                         bonus += urg * (ecfg.w_surr_merge * dp + ecfg.w_margin_new * dm)
                     if c.name in bell_merge_q:
                         bonus += ecfg.bellman_rerank_weight * bell_merge_q[c.name]
@@ -1066,15 +1105,18 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                 return sell_merges[0], "merge_sell"
 
         # 3. Dynamic New Troop Selection (preserves validated economy; optional cost-efficiency tiebreak)
-        new_cards = [c for c in affordable if c.name not in state.copies]
+        new_cards = [c for c in affordable if c.name not in state.copies and not is_free_cycle_troop(c.name)]
+        d_new = (
+            _ensure_deltas()
+            if (use_surr_shop and new_cards and (ecfg.w_surr_new_eff != 0.0 or ecfg.w_margin_new != 0.0))
+            else {}
+        )
         scored = []
         for c in new_cards:
-            if is_free_cycle_troop(c.name):
-                continue
             base_sc = self._score_new_card(c, state, tracker=tracker)
             eff_bonus = 0.0
-            if use_surr_shop and ecfg.w_surr_new_eff != 0.0:
-                dp, dm = deltas.get(c.name, (0.0, 0.0))
+            if d_new:
+                dp, dm = d_new.get(c.name, (0.0, 0.0))
                 eff_bonus = urg * (ecfg.w_surr_new_eff * (dp / max(2.0, float(c.cost))) + ecfg.w_margin_new * dm)
             comp = thresholds_completed(active, c.name)
             scored.append((base_sc + eff_bonus, base_sc, comp, c))
@@ -1158,10 +1200,12 @@ class ExpectimaxPlanner(TurnSearchPlanner):
             return best_free, "cycle"
 
         mod = self._modifier(state)
-        if base_p is None and ecfg.enable_icm_tempo:
+        live_opp = self._live_scout_opp_emb(state)
+        if (base_p is None or live_opp is None) and ecfg.enable_icm_tempo:
             if self.surrogate is not None and self.surrogate.ready:
-                # Always evaluate tempo strength `base_p` against the calibrated post-deploy
-                # `meta_bank[round_num]` (`opp_emb=None`), never pre-deploy enemy boards!
+                # Always evaluate tempo strength `base_p` against live scouted enemy
+                # board (if present) or calibrated post-deploy `meta_bank[round_num]`
+                # (`opp_emb=None`), never stale pre-deploy `pool_tracker` boards!
                 r_id = self._surrogate_ruler_id()
                 ex_traits = getattr(state, "extra_traits", None)
                 n_eq = len(getattr(state, "equipped_items", ()) or ())
@@ -1180,7 +1224,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                         num_equipments=n_eq,
                         num_dummies=n_dum,
                         undead_kos=u_kos,
-                        opp_emb=None,
+                        opp_emb=live_opp,
                         two_pass=False,
                         exact_subset_limit=28,
                         margin_weight=ecfg.lineup_margin_w,
@@ -1197,7 +1241,7 @@ class ExpectimaxPlanner(TurnSearchPlanner):
                 else:
                     base_emb = self._encode_state_board(state.copies, state)
                 p_arr, _ = self.surrogate.evaluate_boards_vs_meta(
-                    base_emb[None, :], round_num=state.round_num, opp_emb=None
+                    base_emb[None, :], round_num=state.round_num, opp_emb=live_opp
                 )
                 base_p = float(p_arr[0])
             else:

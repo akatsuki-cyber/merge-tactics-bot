@@ -225,6 +225,24 @@ class TestP4ExpectimaxPlanner(unittest.TestCase):
         victim = p.choose_sell_victim(["valkyrie", "bomber"], st.copies, st, team_cap=6)
         self.assertEqual(victim, "bomber")
 
+    def test_live_scout_opp_emb_ignores_stale_pool_copies(self):
+        p = ExpectimaxPlanner(None, None, ruler_id="royale_king")
+        p.pool_tracker.update_opponent(1, {"knight": 2, "musketeer": 2, "valkyrie": 2}, round_num=4)
+        st = RunState(round_num=5)
+        # Without live current-round scout_intel, _live_scout_opp_emb must return None (use calibrated meta_bank)
+        self.assertIsNone(p._live_scout_opp_emb(st))
+        # With >= 3 live scouted enemy units, returns valid 1D team embedding
+        st.scout_intel = {
+            "enemy_units": [
+                {"name": "giant", "star": 2},
+                {"name": "pekka", "star": 2},
+                {"name": "musketeer", "star": 3},
+            ]
+        }
+        emb = p._live_scout_opp_emb(st)
+        self.assertIsNotNone(emb)
+        self.assertEqual(emb.ndim, 1)
+
 
 class TestP4TopBarAllPlayersHP(unittest.TestCase):
     def test_all_players_hp_reads_cyan_red_and_dead_slots(self):

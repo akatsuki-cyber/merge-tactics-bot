@@ -88,6 +88,28 @@ def compute_paired_stats(base_rows: list[dict], cand_rows: list[dict]) -> dict:
     base_place = sum(float(r["place"]) for r in base_rows) / n
     cand_place = sum(float(r["place"]) for r in cand_rows) / n
 
+    per_ruler = {}
+    if all("ruler" in r for r in base_rows):
+        rulers_seen = sorted({str(r["ruler"]) for r in base_rows})
+        for rl in rulers_seen:
+            b_rl = [r for r in base_rows if str(r["ruler"]) == rl]
+            c_rl = [r for r in cand_rows if str(r["ruler"]) == rl]
+            nr = len(b_rl)
+            if nr == 0 or len(c_rl) != nr:
+                continue
+            bt = sum(float(r["trophies"]) for r in b_rl) / nr
+            ct = sum(float(r["trophies"]) for r in c_rl) / nr
+            per_ruler[rl] = {
+                "n": nr,
+                "base_trophies": round(bt, 3),
+                "cand_trophies": round(ct, 3),
+                "delta_trophies": round(ct - bt, 3),
+                "base_top1": round(sum(1 for r in b_rl if r["place"] == 1) / nr, 4),
+                "cand_top1": round(sum(1 for r in c_rl if r["place"] == 1) / nr, 4),
+                "base_top2": round(sum(1 for r in b_rl if r["place"] <= 2) / nr, 4),
+                "cand_top2": round(sum(1 for r in c_rl if r["place"] <= 2) / nr, 4),
+            }
+
     return {
         "n": n,
         "base_trophies": round(base_troph, 3),
@@ -101,12 +123,24 @@ def compute_paired_stats(base_rows: list[dict], cand_rows: list[dict]) -> dict:
         "cand_place": round(cand_place, 3),
         "top1": top1,
         "top2": top2,
+        "per_ruler": per_ruler,
         "strict_win": bool(delta_troph > 0.0 and ci95_low > 0.0 and top2["lower95"] > -0.03),
     }
 
 
-def make_expectimax_factory(expectimax_config: ExpectimaxConfig | None = None, weights=CHAMPION_WEIGHTS):
+def make_expectimax_factory(
+    expectimax_config: ExpectimaxConfig | None = None,
+    weights=CHAMPION_WEIGHTS,
+    *,
+    surrogate_path: str | None = None,
+    value_net_path: str | None = None,
+    policy_net_path: str | None = None,
+):
     """Return a multi-ruler `planner_factory(ruler_id)` for CRN comparisons."""
+    from core.combat_surrogate import DEFAULT_SURROGATE_PATH
+
+    s_path = surrogate_path if surrogate_path is not None else DEFAULT_SURROGATE_PATH
+
     def _factory(ruler_id: str, *_args, **_kwargs):
         return ExpectimaxPlanner(
             None,
@@ -114,6 +148,9 @@ def make_expectimax_factory(expectimax_config: ExpectimaxConfig | None = None, w
             ruler_id=ruler_id,
             weights=weights,
             expectimax_config=expectimax_config,
+            surrogate_path=s_path,
+            value_net_path=value_net_path,
+            policy_net_path=policy_net_path,
         )
     return _factory
 
@@ -127,21 +164,26 @@ def run_paired_tournament_ab(
     weights=CHAMPION_WEIGHTS,
     opponent_mode="mixed",
     match_modifier="none",
+    modifiers=None,
+    use_fastfight: bool = False,
 ) -> dict:
     """Run strictly paired CRN A/B across `sim/tournament_lab.py` multi-ruler lobbies."""
     base_rows = []
     cand_rows = []
     ruler_list = tuple(rulers)
+    mod_list = tuple(modifiers) if modifiers else None
     for idx, s in enumerate(seeds):
         r = ruler_list[idx % len(ruler_list)]
+        mod = mod_list[idx % len(mod_list)] if mod_list else match_modifier
         b_res = play_4player_lobby(
             seed=int(s),
             candidate_weights=weights,
             candidate_ruler=r,
             candidate_planner_factory=lambda _w, _r=r: base_factory(_r),
             opponent_mode=opponent_mode,
-            match_modifier=match_modifier,
+            match_modifier=mod,
             scouting_mode="fair_symmetric",
+            use_fastfight=use_fastfight,
         )
         c_res = play_4player_lobby(
             seed=int(s),
@@ -149,11 +191,12 @@ def run_paired_tournament_ab(
             candidate_ruler=r,
             candidate_planner_factory=lambda _w, _r=r: cand_factory(_r),
             opponent_mode=opponent_mode,
-            match_modifier=match_modifier,
+            match_modifier=mod,
             scouting_mode="fair_symmetric",
+            use_fastfight=use_fastfight,
         )
-        base_rows.append({"seed": int(s), "ruler": r, "place": b_res["place"], "trophies": b_res["trophies"]})
-        cand_rows.append({"seed": int(s), "ruler": r, "place": c_res["place"], "trophies": c_res["trophies"]})
+        base_rows.append({"seed": int(s), "ruler": r, "modifier": mod, "place": b_res["place"], "trophies": b_res["trophies"]})
+        cand_rows.append({"seed": int(s), "ruler": r, "modifier": mod, "place": c_res["place"], "trophies": c_res["trophies"]})
     return compute_paired_stats(base_rows, cand_rows)
 
 
@@ -167,6 +210,9 @@ def run_paired_field_ab(
     split="all",
     execution_noise=True,
     scout_noise=True,
+    match_modifier="none",
+    modifiers=None,
+    field_path=None,
     base_env_kwargs=None,
     cand_env_kwargs=None,
 ) -> dict:
@@ -174,15 +220,21 @@ def run_paired_field_ab(
     base_rows = []
     cand_rows = []
     ruler_list = tuple(rulers)
+    mod_list = tuple(modifiers) if modifiers else None
     b_kw = dict(base_env_kwargs or {})
     c_kw = dict(cand_env_kwargs or {})
+    if field_path is not None:
+        b_kw.setdefault("path", str(field_path))
+        c_kw.setdefault("path", str(field_path))
     for idx, s in enumerate(seeds):
         r = ruler_list[idx % len(ruler_list)]
+        mod = mod_list[idx % len(mod_list)] if mod_list else match_modifier
         b_out = FieldLobbyEnv(
             seed=int(s),
             hero_ruler=r,
             planner_factory=base_factory,
             weights=weights,
+            match_modifier=mod,
             split=split,
             execution_noise=execution_noise,
             scout_noise=scout_noise,
@@ -193,6 +245,7 @@ def run_paired_field_ab(
             hero_ruler=r,
             planner_factory=cand_factory,
             weights=weights,
+            match_modifier=mod,
             split=split,
             execution_noise=execution_noise,
             scout_noise=scout_noise,

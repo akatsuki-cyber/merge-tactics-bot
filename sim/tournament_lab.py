@@ -1782,12 +1782,12 @@ def play_4player_lobby(
         mod_prof = get_modifier(match_modifier)
         if mod_prof.start_with_dummy:
             for p in players:
-                p.num_dummies += 1
+                p.mods["num_dummies"] += 1
                 p.state.num_dummies += 1
         if mod_prof.grants_starting_equipment:
             for p in players:
-                p.equipments.append("maidens_shield")
-                p.state.equipped_items.append("maidens_shield")
+                p.mods["equipments"].append("maidens_shield")
+                p.state.equipped_items.append(("maidens_shield", None))
 
     for p in players:
         st = starter_rng.choice(STARTING_TROOPS)

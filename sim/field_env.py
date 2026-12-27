@@ -226,6 +226,9 @@ class FieldLobbyEnv:
         use_last_look: bool = False,
         last_look_fn=None,
         max_rounds: int = 12,
+        pre_deploy_callback=None,
+        round_callback=None,
+        action_callback=None,
     ):
         self.seed = int(seed)
         self.hero_ruler = str(hero_ruler)
@@ -241,6 +244,9 @@ class FieldLobbyEnv:
         self.use_last_look = bool(use_last_look)
         self.last_look_fn = last_look_fn
         self.max_rounds = int(max_rounds)
+        self.pre_deploy_callback = pre_deploy_callback
+        self.round_callback = round_callback
+        self.action_callback = action_callback
 
         if split == "dev":
             sessions, _ = split_field_sessions(self.path)
@@ -339,6 +345,8 @@ class FieldLobbyEnv:
                 for i, n in enumerate(hero.shop)
             ]
             choice, tag = hero.planner.choose_action(cards, hero.elixir, hero.state)
+            if self.action_callback is not None:
+                self.action_callback(hero, cards, choice, tag, self.match_modifier)
 
             if choice is None and hero.planner.ruler.enable_active_selling:
                 wanted = hero.planner._wanted_unaffordable_card(cards, hero.elixir, hero.state)
@@ -508,11 +516,11 @@ class FieldLobbyEnv:
             hero.state.modifier = self.match_modifier
             mod_prof = get_modifier(self.match_modifier)
             if mod_prof.start_with_dummy:
-                hero.num_dummies += 1
+                hero.mods["num_dummies"] += 1
                 hero.state.num_dummies += 1
             if mod_prof.grants_starting_equipment:
-                hero.equipments.append("maidens_shield")
-                hero.state.equipped_items.append("maidens_shield")
+                hero.mods["equipments"].append("maidens_shield")
+                hero.state.equipped_items.append(("maidens_shield", None))
 
         st = starter_rng.choice(STARTING_TROOPS)
         pool.take(st)
@@ -594,7 +602,13 @@ class FieldLobbyEnv:
                         opp_c[u["name"]] = opp_c.get(u["name"], 0) + _copies_for_star(u["star"])
                     pt.update_opponent(f"seat_{nxt.seat}", opp_c, round_num=round_num)
 
+            if self.pre_deploy_callback is not None:
+                self.pre_deploy_callback(round_num, hero, rivals, self.match_modifier)
+
             self._run_hero_deploy(hero, pool, q_rng, exec_rng, round_num)
+
+            if self.round_callback is not None:
+                self.round_callback(round_num, hero, rivals, self.match_modifier)
 
             # Resolve pairings via 2D Hex FastFight
             for p_idx, (pa, pb, pb_is_ghost) in enumerate(pairings):

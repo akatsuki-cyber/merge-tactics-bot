@@ -62,6 +62,23 @@ class TestStockfishP3Models(unittest.TestCase):
         self.assertEqual(g[8], 1.0)   # elixir_loong for Team B (5 + 3)
         self.assertEqual(g[16], 1.0)  # ultimo_esfuerzo (14 + 2)
 
+    def test_spatial_encoder_encodes_all_7_v2_combat_modifiers(self):
+        self.assertEqual(GLOBAL_FEAT_DIM, 28)
+        team = {"units": [{"name": "knight", "star": 2, "row": 0, "col": 2}]}
+        expected_slots = {
+            "none": 14,
+            "bebida_monstruosa": 15,
+            "ultimo_esfuerzo": 16,
+            "cursed_tile": 17,
+            "invisibility_tile": 18,
+            "trait_dummy": 19,
+            "tile_training": 20,
+        }
+        for mod, idx in expected_slots.items():
+            _, _, _, _, g = encode_matchup_spatial(team, team, match_modifier=mod)
+            self.assertEqual(g[idx], 1.0, f"Modifier {mod} must activate slot {idx}")
+            self.assertEqual(float(g[14:21].sum()), 1.0)
+
     def test_signed_damage_bin_mapping(self):
         self.assertEqual(signed_damage_to_bin(0, 0), 7)
         self.assertEqual(signed_damage_to_bin(0, 5), 12)
