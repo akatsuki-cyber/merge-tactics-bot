@@ -5,7 +5,7 @@ Game phase detection templates and related constants.
 # Template file paths for game phases
 PHASE_TEMPLATES = {
     'init_battle': 'templates/battle.png',
-    'phase_deploy': 'templates/deploy_phase.png', 
+    'phase_deploy': 'templates/deploy_phase.png',
     'phase_battle': 'templates/battle_phase.png',
     'play_again': 'templates/play_again.png',
     'quit': 'templates/quit.png',
@@ -18,7 +18,7 @@ PHASE_TEMPLATES = {
 # Game state constants
 GAME_STATES = {
     'IDLE': 'idle',
-    'DEPLOY': 'deploy', 
+    'DEPLOY': 'deploy',
     'BATTLE': 'battle',
     'REWARD': 'reward',
     'MENU': 'menu'
